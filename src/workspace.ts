@@ -1,0 +1,395 @@
+import { randomUUID } from 'node:crypto';
+import type { Db } from './db.js';
+import type { ConnectionRow } from './admin.js';
+import type { Principal } from './auth.js';
+import type { ConnectorPool } from './connectors/pool.js';
+import type { QueryResult } from './connectors/types.js';
+import { UserError } from './errors.js';
+import { checkParamDefs, resolveParams, type ParamDef } from './params.js';
+import type { DatasetInfo } from './dashboards/validate.js';
+import { checkReadOnlySql } from './sql-guard.js';
+
+/**
+ * The operations a person (or an AI acting for them) can perform inside their
+ * active team. The MCP server calls these today; the web interface and the
+ * built-in chat will call the same ones. Messages are written for the model.
+ */
+
+export interface Services {
+  db: Db;
+  pool: ConnectorPool;
+}
+
+export const TOOL_ROW_LIMIT = { default: 200, max: 2_000 };
+/** Rows a dashboard data source may load. */
+export const RENDER_ROW_LIMIT = 5_000;
+/** Dashboard data is reused for this long, per team, dataset version and parameters. */
+const RENDER_CACHE_MS = 5 * 60_000;
+const RENDER_CACHE_SIZE = 300;
+const renderCache = new Map<string, { result: QueryResult; expires: number }>();
+const DATASET_NAME = /^[a-z][a-z0-9_]{0,62}$/;
+const MAX_RESULT_CHARS = 120_000;
+
+interface DatasetRow {
+  id: string;
+  name: string;
+  description: string;
+  sql: string;
+  parameters: ParamDef[];
+  columns: { name: string; type: string }[];
+  connection_id: string;
+  connection_name: string;
+  updated_at: Date | string;
+}
+
+export interface QueryOutput {
+  columns: { name: string; type: string }[];
+  rows: unknown[][];
+  row_count: number;
+  truncated: boolean;
+  elapsed_ms: number;
+  note?: string;
+}
+
+function clampRows(requested: number | undefined, connectionMax: number): number {
+  const max = Math.min(TOOL_ROW_LIMIT.max, connectionMax);
+  return Math.max(1, Math.min(requested ?? TOOL_ROW_LIMIT.default, max));
+}
+
+/** Keeps a result small enough for a model's context. */
+function toOutput(result: QueryResult): QueryOutput {
+  const out: QueryOutput = {
+    columns: result.columns.map(({ name, type }) => ({ name, type })),
+    rows: result.rows,
+    row_count: result.rows.length,
+    truncated: result.truncated,
+    elapsed_ms: result.elapsedMs,
+  };
+  let size = JSON.stringify(out.rows).length;
+  if (size > MAX_RESULT_CHARS) {
+    let keep = out.rows.length;
+    while (keep > 1 && size > MAX_RESULT_CHARS) {
+      keep = Math.floor(keep / 2);
+      size = JSON.stringify(out.rows.slice(0, keep)).length;
+    }
+    out.rows = out.rows.slice(0, keep);
+    out.row_count = keep;
+    out.truncated = true;
+    out.note = 'Rows were cut to keep the answer small. Aggregate, filter or select fewer columns.';
+  } else if (result.truncated) {
+    out.note = 'There are more rows. Aggregate or filter instead of paging through raw rows.';
+  }
+  return out;
+}
+
+export class Workspace {
+  readonly #s: Services;
+  readonly who: Principal;
+
+  constructor(services: Services, who: Principal) {
+    this.#s = services;
+    this.who = who;
+  }
+
+  async #connections(): Promise<ConnectionRow[]> {
+    return this.#s.db.query<ConnectionRow>('SELECT * FROM connections WHERE team_id = $1 ORDER BY name', [this.who.teamId]);
+  }
+
+  async #connection(name?: string): Promise<ConnectionRow> {
+    const all = await this.#connections();
+    if (!all.length) {
+      throw new UserError('Your team has no database connections yet. Ask your team lead to add one.');
+    }
+    const names = all.map((c) => `"${c.name}"`).join(', ');
+    let conn: ConnectionRow | undefined;
+    if (name) {
+      conn = all.find((c) => c.name === name);
+      if (!conn) throw new UserError(`There is no connection named "${name}" in your team. Available: ${names}.`);
+    } else if (all.length === 1) {
+      conn = all[0];
+    } else {
+      throw new UserError(`Your team has several connections (${names}). Say which one with "connection".`);
+    }
+    if (!conn!.databases.length) {
+      throw new UserError(`Connection "${conn!.name}" has no databases enabled yet. Ask your team lead to choose them.`);
+    }
+    return conn!;
+  }
+
+  #database(conn: ConnectionRow, database?: string): string {
+    if (database) {
+      if (!conn.databases.includes(database)) {
+        throw new UserError(
+          `This team can only read the databases ${conn.databases.map((d) => `"${d}"`).join(', ')} on "${conn.name}". "${database}" is not one of them.`,
+        );
+      }
+      return database;
+    }
+    if (conn.databases.length === 1) return conn.databases[0]!;
+    throw new UserError(`Say which database: ${conn.databases.map((d) => `"${d}"`).join(', ')}.`);
+  }
+
+  async #logged<T extends QueryResult>(
+    entry: { connectionId: string; datasetId?: string; source: string; sql: string; params?: Record<string, unknown> },
+    run: () => Promise<T>,
+  ): Promise<T> {
+    const started = performance.now();
+    let result: T | undefined;
+    let error: string | undefined;
+    try {
+      result = await run();
+      return result;
+    } catch (err) {
+      error = err instanceof Error ? err.message : String(err);
+      throw err;
+    } finally {
+      await this.#s.db
+        .query(
+          `INSERT INTO query_log (team_id, user_id, connection_id, dataset_id, source, sql, params, row_count, duration_ms, error)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+          [
+            this.who.teamId,
+            this.who.userId,
+            entry.connectionId,
+            entry.datasetId ?? null,
+            entry.source,
+            entry.sql,
+            entry.params ? JSON.stringify(entry.params) : null,
+            result ? result.rows.length : null,
+            Math.round(performance.now() - started),
+            error ? error.slice(0, 2000) : null,
+          ],
+        )
+        .catch((err: unknown) => console.error('[query_log]', err));
+    }
+  }
+
+  async info() {
+    const conns = await this.#connections();
+    const datasets = await this.#s.db.query<{ name: string; description: string }>(
+      'SELECT name, description FROM datasets WHERE team_id = $1 ORDER BY name',
+      [this.who.teamId],
+    );
+    return {
+      you: { name: this.who.userName, email: this.who.email, role: this.who.role },
+      team: { name: this.who.teamName, id: `${this.who.organizationSlug}/${this.who.teamSlug}` },
+      can_save_datasets: this.who.role !== 'viewer',
+      sql_dialect: 'ClickHouse',
+      connections: conns.map((c) => ({
+        name: c.name,
+        kind: c.kind,
+        databases: c.databases,
+        query_timeout_s: Math.round(c.settings.timeoutMs / 1000),
+      })),
+      datasets,
+    };
+  }
+
+  async listTables(input: { connection?: string; database?: string }) {
+    const conn = await this.#connection(input.connection);
+    const databases = input.database ? [this.#database(conn, input.database)] : conn.databases;
+    const tables = await this.#s.pool.get(conn).listTables(databases);
+    return { connection: conn.name, tables };
+  }
+
+  async describeTable(input: { connection?: string; database?: string; table: string; sample_rows?: number }) {
+    const conn = await this.#connection(input.connection);
+    const database = this.#database(conn, input.database);
+    const connector = this.#s.pool.get(conn);
+    const columns = await connector.describeTable(database, input.table);
+    if (!columns.length) {
+      throw new UserError(`Table "${database}.${input.table}" was not found. Use list_tables to see the available tables.`);
+    }
+    const n = Math.max(0, Math.min(input.sample_rows ?? 5, 20));
+    const sample = n > 0 ? await connector.sampleRows(database, input.table, n) : undefined;
+    return {
+      connection: conn.name,
+      database,
+      table: input.table,
+      columns,
+      ...(sample ? { sample_rows: sample.rows } : {}),
+    };
+  }
+
+  async runQuery(
+    input: { connection?: string; sql: string; params?: Record<string, unknown>; max_rows?: number },
+    signal?: AbortSignal,
+  ): Promise<QueryOutput> {
+    const conn = await this.#connection(input.connection);
+    const sql = checkReadOnlySql(input.sql, conn.databases);
+    const maxRows = clampRows(input.max_rows, conn.settings.maxRows);
+    const result = await this.#logged(
+      { connectionId: conn.id, source: 'run_query', sql, ...(input.params ? { params: input.params } : {}) },
+      () =>
+        this.#s.pool.get(conn).query(sql, {
+          maxRows,
+          timeoutMs: conn.settings.timeoutMs,
+          ...(input.params ? { params: input.params } : {}),
+          ...(signal ? { signal } : {}),
+        }),
+    );
+    return toOutput(result);
+  }
+
+  async listDatasets() {
+    const rows = await this.#s.db.query<DatasetRow>(
+      `SELECT d.id, d.name, d.description, d.sql, d.parameters, d.columns, d.connection_id,
+              c.name AS connection_name, d.updated_at
+         FROM datasets d JOIN connections c ON c.id = d.connection_id
+        WHERE d.team_id = $1 ORDER BY d.name`,
+      [this.who.teamId],
+    );
+    return {
+      datasets: rows.map((d) => ({
+        name: d.name,
+        description: d.description,
+        connection: d.connection_name,
+        parameters: d.parameters,
+        columns: d.columns,
+        sql: d.sql,
+        updated_at: new Date(d.updated_at).toISOString(),
+      })),
+    };
+  }
+
+  async saveDataset(
+    input: { name: string; description?: string; connection?: string; sql: string; parameters?: ParamDef[] },
+    signal?: AbortSignal,
+  ) {
+    if (this.who.role === 'viewer') {
+      throw new UserError(
+        'Your role in this team is viewer: you can read and run datasets but not create or change them. Ask your team lead for the editor role.',
+      );
+    }
+    if (!DATASET_NAME.test(input.name)) {
+      throw new UserError(
+        `Invalid dataset name "${input.name}". Use lowercase letters, digits and underscores, starting with a letter (e.g. sales_by_campaign).`,
+      );
+    }
+    const conn = await this.#connection(input.connection);
+    const sql = checkReadOnlySql(input.sql, conn.databases);
+    const parameters = input.parameters ?? [];
+    checkParamDefs(sql, parameters);
+    for (const p of parameters) {
+      if (p.default === undefined && p.required !== false) {
+        throw new UserError(
+          `Give parameter "${p.name}" a default value (or mark it required: false with a Nullable placeholder) so the dataset can be checked and previewed.`,
+        );
+      }
+    }
+    const values = resolveParams(parameters, {});
+    const trial = await this.#logged(
+      { connectionId: conn.id, source: 'save_dataset', sql, params: values },
+      () =>
+        this.#s.pool.get(conn).query(sql, {
+          params: values,
+          maxRows: 5,
+          timeoutMs: conn.settings.timeoutMs,
+          ...(signal ? { signal } : {}),
+        }),
+    );
+    const columns = trial.columns.map(({ name, type }) => ({ name, type }));
+    const rows = await this.#s.db.query<{ created: boolean }>(
+      `INSERT INTO datasets (id, team_id, connection_id, name, description, sql, parameters, columns, created_by, updated_by)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9)
+       ON CONFLICT (team_id, name) DO UPDATE SET
+         connection_id = EXCLUDED.connection_id,
+         description = EXCLUDED.description,
+         sql = EXCLUDED.sql,
+         parameters = EXCLUDED.parameters,
+         columns = EXCLUDED.columns,
+         updated_by = EXCLUDED.updated_by,
+         updated_at = now()
+       RETURNING (xmax = 0) AS created`,
+      [
+        randomUUID(),
+        this.who.teamId,
+        conn.id,
+        input.name,
+        input.description?.trim() ?? '',
+        sql,
+        JSON.stringify(parameters),
+        JSON.stringify(columns),
+        this.who.userId,
+      ],
+    );
+    return {
+      name: input.name,
+      status: rows[0]?.created ? 'created' : 'updated',
+      connection: conn.name,
+      columns,
+      preview_rows: trial.rows,
+    };
+  }
+
+  async #execDataset(
+    name: string,
+    params: Record<string, unknown>,
+    rowLimit: (connectionMax: number) => number,
+    source: string,
+    signal?: AbortSignal,
+  ): Promise<{ values: Record<string, unknown>; result: QueryResult }> {
+    const rows = await this.#s.db.query<DatasetRow>(
+      `SELECT d.id, d.name, d.description, d.sql, d.parameters, d.columns, d.connection_id,
+              c.name AS connection_name, d.updated_at
+         FROM datasets d JOIN connections c ON c.id = d.connection_id
+        WHERE d.team_id = $1 AND d.name = $2`,
+      [this.who.teamId, name],
+    );
+    const ds = rows[0];
+    if (!ds) throw new UserError(`There is no dataset named "${name}" in your team. Use list_datasets.`);
+    const conn = await this.#connection(ds.connection_name);
+    const sql = checkReadOnlySql(ds.sql, conn.databases);
+    const values = resolveParams(ds.parameters, params);
+    const result = await this.#logged({ connectionId: conn.id, datasetId: ds.id, source, sql, params: values }, () =>
+      this.#s.pool.get(conn).query(sql, {
+        params: values,
+        maxRows: rowLimit(conn.settings.maxRows),
+        timeoutMs: conn.settings.timeoutMs,
+        ...(signal ? { signal } : {}),
+      }),
+    );
+    return { values, result };
+  }
+
+  async runDataset(input: { name: string; params?: Record<string, unknown>; max_rows?: number }, signal?: AbortSignal) {
+    const { values, result } = await this.#execDataset(
+      input.name,
+      input.params ?? {},
+      (max) => clampRows(input.max_rows, max),
+      'run_dataset',
+      signal,
+    );
+    return { dataset: input.name, params: values, ...toOutput(result) };
+  }
+
+  /**
+   * Rows for a dashboard data source: more than a tool call returns, never
+   * trimmed for size. Results are reused for a few minutes for the same team,
+   * dataset version and parameters, unless `fresh` is asked for.
+   */
+  async datasetRows(name: string, params: Record<string, unknown>, signal?: AbortSignal, options: { fresh?: boolean } = {}): Promise<QueryResult> {
+    const stamp = await this.#s.db.query<{ updated_at: Date | string }>('SELECT updated_at FROM datasets WHERE team_id = $1 AND name = $2', [
+      this.who.teamId,
+      name,
+    ]);
+    const key = `${this.who.teamId}|${name}|${stamp[0] ? new Date(stamp[0].updated_at).toISOString() : ''}|${JSON.stringify(params)}`;
+    if (!options.fresh) {
+      const hit = renderCache.get(key);
+      if (hit && hit.expires > Date.now()) return hit.result;
+    }
+    const { result } = await this.#execDataset(name, params, (max) => Math.min(RENDER_ROW_LIMIT, max), 'dashboard', signal);
+    renderCache.set(key, { result, expires: Date.now() + RENDER_CACHE_MS });
+    if (renderCache.size > RENDER_CACHE_SIZE) renderCache.delete(renderCache.keys().next().value!);
+    return result;
+  }
+
+  /** Columns and parameters of every dataset, for validating dashboards. */
+  async datasetInfo(): Promise<Map<string, DatasetInfo>> {
+    const rows = await this.#s.db.query<{ name: string; columns: DatasetInfo['columns']; parameters: ParamDef[] }>(
+      'SELECT name, columns, parameters FROM datasets WHERE team_id = $1',
+      [this.who.teamId],
+    );
+    return new Map(rows.map((r) => [r.name, { columns: r.columns, parameters: r.parameters }]));
+  }
+}

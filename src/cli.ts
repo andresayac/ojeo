@@ -1,0 +1,337 @@
+import { createInterface } from 'node:readline';
+import { parseArgs } from 'node:util';
+import { loadConfig, loadDotEnv } from './config.js';
+import { isUserError, UserError } from './errors.js';
+import { openRuntime, type Runtime } from './runtime.js';
+import {
+  addAreaMember,
+  CONNECTION_DEFAULTS,
+  createArea,
+  createConnection,
+  createOrganization,
+  createTeam,
+  renameTeam,
+  createToken,
+  createUser,
+  getConnection,
+  overview,
+  removeMember,
+  revokeToken,
+  ROLES,
+  setConnectionDatabases,
+  setMember,
+  setPassword,
+  setPluginEnabled,
+  type Role,
+} from './admin.js';
+import { createClickHouseConnector } from './connectors/clickhouse.js';
+
+const HELP = `Dashboard platform administration
+
+Usage: npm run cli -- <command> [options]
+
+  show                                   Organizations, teams, members, areas, connections, plugins, tokens
+  org create --name <text> [--id <id>]
+  team create --org <id> --name <text> [--id <id>]
+  team rename --team <org/team> [--id <id>] [--name <text>]
+  user create --email <email> --name <text>
+  user password --email <email>          Asks for the new password (or reads USER_PASSWORD)
+  member set --team <org/team> --email <email> --role lead|editor|viewer
+  member remove --team <org/team> --email <email>
+  area create --team <org/team> --name <text> [--id <id>]
+  area add --team <org/team> --area <id> --email <email>
+  token create --team <org/team> --email <email> [--name <text>]
+  token revoke --prefix <pt_...>
+  connection create --team <org/team> --name <id> --url <http://host:8123> --user <user>
+                    [--databases <db1,db2>] [--timeout <seconds>] [--rows <n>]
+                    Asks for the password (or reads CONNECTION_PASSWORD).
+  connection databases --team <org/team> --name <id> --databases <db1,db2>
+  connection test --team <org/team> --name <id>
+  plugin list
+  plugin enable --team <org/team> --plugin <name>
+  plugin disable --team <org/team> --plugin <name>
+
+With the embedded database, stop the server before running these commands.`;
+
+type Flags = Record<string, string | undefined>;
+
+function need(flags: Flags, name: string): string {
+  const value = flags[name]?.trim();
+  if (!value) throw new UserError(`Missing --${name}.`);
+  return value;
+}
+
+/** Comma or space separated. PowerShell turns an unquoted a,b,c into "a b c". */
+function list(value: string | undefined): string[] {
+  return (value ?? '')
+    .split(/[\s,]+/)
+    .map((v) => v.trim())
+    .filter(Boolean);
+}
+
+function positiveInt(value: string | undefined, name: string): number | undefined {
+  if (value === undefined) return undefined;
+  const n = Number(value);
+  if (!Number.isInteger(n) || n <= 0) throw new UserError(`--${name} must be a positive whole number.`);
+  return n;
+}
+
+async function askHidden(question: string): Promise<string> {
+  const stdin = process.stdin;
+  if (!stdin.isTTY) {
+    const rl = createInterface({ input: stdin });
+    for await (const line of rl) {
+      rl.close();
+      return line;
+    }
+    return '';
+  }
+  process.stdout.write(question);
+  return new Promise((resolve, reject) => {
+    let value = '';
+    const cleanup = () => {
+      stdin.off('data', onData);
+      stdin.setRawMode(false);
+      stdin.pause();
+      process.stdout.write('\n');
+    };
+    const onData = (chunk: string) => {
+      for (const ch of chunk) {
+        if (ch === '\r' || ch === '\n') {
+          cleanup();
+          resolve(value);
+          return;
+        }
+        if (ch === '\u0003') {
+          cleanup();
+          reject(new UserError('Cancelled.'));
+          return;
+        }
+        if (ch === '\u007f' || ch === '\b') value = value.slice(0, -1);
+        else value += ch;
+      }
+    };
+    stdin.setRawMode(true);
+    stdin.setEncoding('utf8');
+    stdin.resume();
+    stdin.on('data', onData);
+  });
+}
+
+/** Compares what the credential reaches with what the team will use. */
+function reportDatabases(reachable: string[], chosen: string[]) {
+  console.log(`The credential reaches ${reachable.length} database(s): ${reachable.join(', ') || '(none)'}`);
+  const missing = chosen.filter((d) => !reachable.includes(d));
+  if (missing.length) throw new UserError(`The credential does not reach: ${missing.join(', ')}.`);
+  const extra = reachable.filter((d) => !chosen.includes(d));
+  if (chosen.length && extra.length) {
+    console.log(
+      `Warning: the credential also reaches ${extra.join(', ')}. The platform will only use ${chosen.join(', ')}, ` +
+        'but real isolation depends on the credential: create a database user that only sees this team\'s databases.',
+    );
+  }
+}
+
+async function run(rt: Runtime, command: string, action: string | undefined, flags: Flags) {
+  const key = action ? `${command} ${action}` : command;
+  switch (key) {
+    case 'show': {
+      const data = await overview(rt.db);
+      if (!data.organizations.length) console.log('No organizations yet. Start with: org create --name "My company"');
+      for (const org of data.organizations) {
+        console.log(`\n${org.name} (${org.slug})`);
+        if (!org.teams.length) console.log('  No teams.');
+        for (const team of org.teams) {
+          console.log(`  Team ${team.name} (${org.slug}/${team.slug})`);
+          for (const m of team.members) console.log(`    · ${m.name} <${m.email}>: ${m.role}`);
+          for (const a of team.areas) console.log(`    Area ${a.name} (${a.slug}): ${a.members} member(s)`);
+          for (const c of team.connections) {
+            console.log(`    Connection ${c.name}: ${c.kind} ${c.url} as ${c.username}; databases: ${c.databases.join(', ') || '(none chosen)'}`);
+          }
+          if (team.plugins.length) console.log(`    Plugins: ${team.plugins.join(', ')}`);
+          for (const t of team.tokens) {
+            const used = t.lastUsedAt ? `used ${new Date(t.lastUsedAt).toISOString()}` : 'never used';
+            console.log(`    Token ${t.prefix}… of ${t.email} ("${t.name}"): ${t.revoked ? 'revoked' : used}`);
+          }
+        }
+      }
+      if (data.people.length) {
+        console.log(`\nPeople: ${data.people.map((p) => `${p.name} <${p.email}>${p.has_password ? '' : ' (no password)'}`).join(', ')}`);
+      }
+      return;
+    }
+    case 'org create': {
+      const org = await createOrganization(rt.db, { name: need(flags, 'name'), ...(flags.id ? { slug: flags.id } : {}) });
+      console.log(`Organization created: ${org.name} (${org.slug})`);
+      return;
+    }
+    case 'team create': {
+      const team = await createTeam(rt.db, { organization: need(flags, 'org'), name: need(flags, 'name'), ...(flags.id ? { slug: flags.id } : {}) });
+      console.log(`Team created: ${team.name} (${team.ref})`);
+      return;
+    }
+    case 'team rename': {
+      if (!flags.id && !flags.name) throw new UserError('Give a new --id, a new --name, or both.');
+      const team = await renameTeam(rt.db, {
+        team: need(flags, 'team'),
+        ...(flags.id ? { slug: flags.id } : {}),
+        ...(flags.name ? { name: flags.name } : {}),
+      });
+      console.log(`Team renamed: ${team.name} (${team.ref})`);
+      return;
+    }
+    case 'user create': {
+      const user = await createUser(rt.db, { email: need(flags, 'email'), name: need(flags, 'name') });
+      console.log(`Person created: ${user.name} <${user.email}>. Set a password with: user password --email ${user.email}`);
+      return;
+    }
+    case 'user password': {
+      const email = need(flags, 'email');
+      const password = process.env['USER_PASSWORD'] ?? (await askHidden(`New password for ${email}: `));
+      await setPassword(rt.db, { email, password });
+      console.log('Password set. Open sessions of this person were closed.');
+      return;
+    }
+    case 'member set': {
+      const role = need(flags, 'role').toLowerCase() as Role;
+      if (!ROLES.includes(role)) throw new UserError(`The role must be one of: ${ROLES.join(', ')}.`);
+      const m = await setMember(rt.db, { team: need(flags, 'team'), email: need(flags, 'email'), role });
+      console.log(`${m.email} is ${role} in ${m.team}.`);
+      return;
+    }
+    case 'member remove': {
+      await removeMember(rt.db, { team: need(flags, 'team'), email: need(flags, 'email') });
+      console.log('Member removed. Their tokens for that team stop working.');
+      return;
+    }
+    case 'area create': {
+      const area = await createArea(rt.db, { team: need(flags, 'team'), name: need(flags, 'name'), ...(flags.id ? { slug: flags.id } : {}) });
+      console.log(`Area created: ${area.name} (${area.slug})`);
+      return;
+    }
+    case 'area add': {
+      await addAreaMember(rt.db, { team: need(flags, 'team'), area: need(flags, 'area'), email: need(flags, 'email') });
+      console.log('Added to the area.');
+      return;
+    }
+    case 'token create': {
+      const t = await createToken(rt.db, { team: need(flags, 'team'), email: need(flags, 'email'), ...(flags.name ? { name: flags.name } : {}) });
+      console.log('Token created. Copy it now: it is not shown again.\n');
+      console.log(`  ${t.token}\n`);
+      console.log('To connect Claude Code:');
+      console.log(`  claude mcp add --transport http dashboards ${rt.config.publicUrl}/mcp --header "Authorization: Bearer ${t.token}"`);
+      return;
+    }
+    case 'token revoke': {
+      await revokeToken(rt.db, need(flags, 'prefix'));
+      console.log('Token revoked.');
+      return;
+    }
+    case 'connection create': {
+      const team = need(flags, 'team');
+      const name = need(flags, 'name');
+      const url = need(flags, 'url');
+      const username = need(flags, 'user');
+      const databases = list(flags.databases);
+      const timeoutS = positiveInt(flags.timeout, 'timeout');
+      const maxRows = positiveInt(flags.rows, 'rows');
+      const password = process.env['CONNECTION_PASSWORD'] ?? (await askHidden(`Password for ${username}: `));
+      const probe = createClickHouseConnector(
+        { url, username, timeoutMs: 30_000, maxRows: CONNECTION_DEFAULTS.maxRows, maxConcurrent: 1 },
+        password,
+      );
+      let reachable: string[];
+      try {
+        reachable = await probe.listDatabases();
+      } catch (err) {
+        throw new UserError(`Could not connect to ${url} as ${username}. ${err instanceof Error ? err.message : err}`);
+      } finally {
+        await probe.close();
+      }
+      reportDatabases(reachable, databases);
+      await createConnection(rt.db, rt.box, {
+        team,
+        name,
+        kind: 'clickhouse',
+        url,
+        username,
+        password,
+        databases,
+        ...(timeoutS ? { timeoutMs: timeoutS * 1000 } : {}),
+        ...(maxRows ? { maxRows } : {}),
+      });
+      console.log(`Connection "${name}" saved in ${team}. The password is stored encrypted.`);
+      if (!databases.length) {
+        console.log(`Choose the databases the team will use: npm run cli -- connection databases --team ${team} --name ${name} --databases <db1,db2>`);
+      }
+      return;
+    }
+    case 'connection databases': {
+      const team = need(flags, 'team');
+      const name = need(flags, 'name');
+      const databases = list(need(flags, 'databases'));
+      const conn = await getConnection(rt.db, team, name);
+      reportDatabases(await rt.pool.get(conn).listDatabases(), databases);
+      await setConnectionDatabases(rt.db, { team, name, databases });
+      console.log(`Team ${team} will use: ${databases.join(', ')}.`);
+      return;
+    }
+    case 'connection test': {
+      const conn = await getConnection(rt.db, need(flags, 'team'), need(flags, 'name'));
+      const connector = rt.pool.get(conn);
+      reportDatabases(await connector.listDatabases(), conn.databases);
+      const tables = await connector.listTables(conn.databases);
+      console.log(`Connection works. Tables visible to the team: ${tables.length}.`);
+      return;
+    }
+    case 'plugin list': {
+      const plugins = rt.plugins.list();
+      if (!plugins.length) console.log(`No plugins found in ${rt.config.pluginsDir}.`);
+      for (const p of plugins) {
+        console.log(`${p.name} ${p.version}${p.builtin ? ' (built in)' : ''}: ${p.title}. Components: ${p.components.map((c) => c.tag).join(', ')}`);
+      }
+      return;
+    }
+    case 'plugin enable':
+    case 'plugin disable': {
+      const enabled = action === 'enable';
+      await setPluginEnabled(rt.db, rt.plugins, { team: need(flags, 'team'), plugin: need(flags, 'plugin'), enabled });
+      console.log(`Plugin ${flags.plugin} ${enabled ? 'enabled' : 'disabled'} for ${flags.team}.`);
+      return;
+    }
+    default:
+      throw new UserError(`Unknown command: ${key || '(empty)'}\n\n${HELP}`);
+  }
+}
+
+async function main() {
+  const { positionals, values } = parseArgs({
+    allowPositionals: true,
+    strict: true,
+    options: Object.fromEntries(
+      ['name', 'id', 'org', 'email', 'team', 'role', 'prefix', 'url', 'user', 'databases', 'timeout', 'rows', 'area', 'plugin'].map((k) => [
+        k,
+        { type: 'string' as const },
+      ]),
+    ),
+  });
+  const [command, action] = positionals;
+  if (!command || command === 'help') {
+    console.log(HELP);
+    return;
+  }
+  loadDotEnv();
+  const rt = await openRuntime(loadConfig());
+  try {
+    await run(rt, command, action, values as Flags);
+  } finally {
+    await rt.close();
+  }
+}
+
+main().catch((err: unknown) => {
+  if (isUserError(err)) console.error(err.message);
+  else if (err instanceof Error && /Unknown option|Unexpected argument/.test(err.message)) console.error(`${err.message}\n\n${HELP}`);
+  else console.error(err instanceof Error ? err.message : err);
+  process.exitCode = 1;
+});

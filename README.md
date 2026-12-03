@@ -1,0 +1,150 @@
+# Dashboard platform (provisional name)
+
+An open source platform to build dashboards and analyze data with AI, with organizations, teams and permissions. What is being built and why: [docs/requirements.md](docs/requirements.md).
+
+## Status
+
+Delivery 1: phases 1, 2 and 3 done. The admin screens, password recovery and the Docker installation are still to do.
+
+**Phase 1, MCP server and data**
+
+- Each team has its own ClickHouse connection and only uses the databases its lead chooses.
+- Personal tokens tie a person to a team. They stop working when revoked or when the person leaves the team.
+- Read-only queries with row and time limits. Every query is logged.
+- Datasets: named, reusable queries with typed parameters.
+
+**Phase 2, structure and components**
+
+- Dashboards are live pages: HTML blocks with data bindings, loops and rules, written by the AI and checked by the platform before saving (see `get_dashboard_guide`).
+- Components come from plugins. The built-in `core` plugin has key figures, bar and line charts and tables; `funnel` is an example plugin that teams enable.
+- Pages are drawn in a sandboxed frame with no access to the session or the network; they only get the data of their own datasets, run with the permissions of the viewer.
+- Web app: sign-in, active team switch, "Mine / Team / Shared with me" with search and areas, the dashboard viewer with filters, drafts and published versions, publishing for the team, and personal tokens to connect Claude.
+- MCP tools for dashboards: guide, components, validate, save drafts, edit one block. Only a person can publish.
+
+**Phase 3, report features**
+
+- List filters: choices come from a dataset column, with counts, and reach datasets as array parameters.
+- Conditions in component attributes (for example, highlight rows where `no_leads_with_spend == 1`).
+- New components: `pt-tree` (nested levels that expand and collapse, with % of total and % of parent), and in `pt-table` details under a cell, chips, row highlights and a dense layout for many columns.
+- Dashboard data is cached for 5 minutes per team, dataset version and parameters. **Refresh** skips the cache.
+
+**Still to do in delivery 1**
+
+- Admin screens (organizations, teams, invitations) and password recovery by email; today the command line covers them.
+- Installation with `docker compose up`.
+
+## Try it
+
+Node 22 or later.
+
+```bash
+npm install
+npm run build:web
+npm run cli -- org create --name "My company" --id acme
+npm run cli -- team create --org acme --name "Sales"
+npm run cli -- user create --email you@example.com --name "Your name"
+npm run cli -- user password --email you@example.com
+npm run cli -- member set --team acme/sales --email you@example.com --role lead
+npm run cli -- connection create --team acme/sales --name replica --url http://HOST:8123 --user USER --databases db1,db2
+npm run dev
+```
+
+Open http://127.0.0.1:4000, sign in, and use **Connect Claude** to create a token and get the command for Claude Code:
+
+```bash
+claude mcp add --transport http dashboards http://127.0.0.1:4000/mcp --header "Authorization: Bearer pt_..."
+```
+
+Then ask Claude for a dashboard. It explores the data, saves datasets and a draft; you review the draft in the web app and publish it.
+
+To call the MCP tools without Claude: `PLATFORM_TOKEN=pt_... npm run mcp:try -- --list`.
+
+Without `DATABASE_URL` an embedded PostgreSQL keeps its files in `./data`. Only one process can open it: stop the server before using `npm run cli`.
+
+## Command line
+
+| Command | What it does |
+|---|---|
+| `show` | Organizations, teams, members, areas, connections, plugins and tokens |
+| `org create`, `team create`, `team rename` | Create an organization or a team, or change a team's id or name |
+| `user create`, `user password` | Create a person and set their password |
+| `member set`, `member remove` | Give a role in a team (lead, editor, viewer) or remove it |
+| `area create`, `area add` | Create an area in a team and add people to it |
+| `token create`, `token revoke` | Personal tokens for the MCP server |
+| `connection create`, `connection databases`, `connection test` | Team connections and the databases they use |
+| `plugin list`, `plugin enable`, `plugin disable` | Installed plugins and which teams use them |
+
+Run `npm run cli -- help` for the options.
+
+## The connection credential is the boundary
+
+What a connection's credential cannot reach does not exist for that team or its AI. Create one database user per team, read-only and limited to its databases:
+
+```sql
+CREATE USER reader_sales IDENTIFIED WITH sha256_password BY '...' SETTINGS readonly = 2;
+GRANT SELECT ON sales_db.* TO reader_sales;
+```
+
+With `readonly = 2` the platform also applies its time limit on the server. With `readonly = 1` it still works, but only the platform enforces the limit.
+
+The platform also:
+
+- accepts only read queries, one at a time;
+- blocks table functions that read outside the connection (`url`, `remote`, `file`, `s3`…), internal `system` tables and the `SETTINGS` clause;
+- only lets queries name the team's chosen databases;
+- limits rows, time and concurrent queries per connection;
+- encrypts each connection password (AES-256-GCM) and never shows it to the AI;
+- warns when a credential reaches more databases than the ones chosen.
+
+## Configuration
+
+Copy `.env.example` to `.env`.
+
+| Variable | Purpose |
+|---|---|
+| `HOST`, `PORT` | Where the server listens. Default `127.0.0.1:4000` |
+| `PUBLIC_URL` | Address people use, for links. Default `http://HOST:PORT` |
+| `ALLOWED_HOSTS` | Host names accepted when `HOST` is not local |
+| `DATABASE_URL` | PostgreSQL for the platform. Without it, the embedded one is used |
+| `DATA_DIR` | Folder of the embedded database and the development key |
+| `SECRET_KEY` | Encryption key (32 bytes, base64). Required with `NODE_ENV=production` |
+| `PLUGINS_DIR` | Folder with the installed plugins. Default `./plugins` |
+| `TIMEZONE` | Time zone that defines "today" for date filters. Default `UTC` |
+| `LOCALE` | Number and date format in dashboards. Default `en-US` |
+
+## Plugins
+
+A plugin is a folder in `plugins/` with a `plugin.json` manifest and a browser script. See [plugins/README.md](plugins/README.md).
+
+## Tests
+
+`npm test` runs the suite without external services: SQL checks, template language, dashboard validation, the web API with sessions and permissions, and the MCP server end to end with two teams.
+
+Against a test ClickHouse (never production: it creates and drops `pt_*` objects):
+
+```bash
+docker run -d --name ch-test -p 127.0.0.1:18123:8123 -e CLICKHOUSE_USER=admin -e CLICKHOUSE_PASSWORD=admin -e CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT=1 clickhouse/clickhouse-server:25.8
+CLICKHOUSE_TEST_URL=http://127.0.0.1:18123 CLICKHOUSE_TEST_USER=admin CLICKHOUSE_TEST_PASSWORD=admin npm test
+```
+
+`npm run typecheck` checks the server and the web app.
+
+## Where things are
+
+| Path | Contents |
+|---|---|
+| `src/mcp.ts` | MCP tools |
+| `src/workspace.ts` | What a person can do with data in their team |
+| `src/dashboards/` | Dashboard format, validation, drafts, publishing and data |
+| `src/shared/template.ts` | Template language shared by the server and the frame |
+| `src/http/` | Web API, static files and the sandboxed frame |
+| `src/connectors/` | Data connectors: ClickHouse now, MySQL next |
+| `src/admin.ts`, `src/cli.ts` | Administration |
+| `web/src/` | Web app (React) |
+| `web/frame/` | Script that draws dashboards inside the frame |
+| `plugins/` | Installed plugins |
+| `docs/` | Requirements |
+
+## License
+
+To be decided: see "Open decisions" in the requirements.

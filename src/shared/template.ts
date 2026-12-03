@@ -1,0 +1,308 @@
+/**
+ * The dashboard template language, shared by the server (validation) and the
+ * isolated frame (rendering). Keep this file free of Node and DOM APIs.
+ *
+ *   Blocks      <section data-block="Sales" data-width="half">…</section>
+ *   Bindings    {{sales.total}}  {{sales.total|sum|num}}  {{r.campaign}}  {{filters.period.from|date}}
+ *   Loops       <tr data-each="r in sales">…</tr>
+ *   Rules       data-if="r.sales > 200"   data-when="r.rate < 7" data-when-style="color: var(--bad)"
+ *   Components  <pt-bar-chart data="sales" x="campaign" y="total"></pt-bar-chart>
+ */
+
+export const WIDTHS = { full: 12, 'two-thirds': 8, half: 6, third: 4, quarter: 3 } as const;
+export type Width = keyof typeof WIDTHS;
+
+export const FORMATS = ['num', 'int', 'dec1', 'dec2', 'pct', 'ratio', 'eur', 'usd', 'compact', 'date', 'datetime', 'month', 'text'] as const;
+export type Format = (typeof FORMATS)[number];
+
+export const FORMAT_HELP: Record<Format, string> = {
+  num: 'number with grouping, up to 2 decimals',
+  int: 'whole number',
+  dec1: 'one decimal',
+  dec2: 'two decimals',
+  pct: 'value that already is a percentage (8.4 → 8.4 %)',
+  ratio: 'fraction shown as a percentage (0.084 → 8.4 %)',
+  eur: 'euros',
+  usd: 'US dollars',
+  compact: 'short form (12.3K)',
+  date: 'date from YYYY-MM-DD',
+  datetime: 'date and time from YYYY-MM-DD HH:MM:SS',
+  month: 'month and year',
+  text: 'as is',
+};
+
+export const AGGREGATES = ['sum', 'avg', 'min', 'max', 'count', 'first', 'last'] as const;
+export type Aggregate = (typeof AGGREGATES)[number];
+
+export const IDENT = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+/** {{ path | pipe | pipe }} */
+export const BINDING = /\{\{\s*([^{}|]+?)\s*((?:\|\s*[A-Za-z0-9_]+\s*)*)\}\}/g;
+
+export interface Binding {
+  path: string[];
+  aggregate?: Aggregate;
+  format?: Format;
+}
+
+export function isFormat(value: string): value is Format {
+  return (FORMATS as readonly string[]).includes(value);
+}
+
+export function isAggregate(value: string): value is Aggregate {
+  return (AGGREGATES as readonly string[]).includes(value);
+}
+
+/** Parses the inside of a binding. Returns an error message when it is not valid. */
+export function parseBinding(expression: string, pipes: string): Binding | string {
+  const path = expression.split('.').map((p) => p.trim());
+  if (!path.length || path.some((p) => !IDENT.test(p))) {
+    return `"{{${expression}}}" is not a valid reference. Write source.column, e.g. {{sales.total}}; give columns plain names with AS in the dataset SQL.`;
+  }
+  const binding: Binding = { path };
+  const parts = pipes
+    .split('|')
+    .map((p) => p.trim())
+    .filter(Boolean);
+  for (const part of parts) {
+    if (isAggregate(part)) {
+      if (binding.aggregate || binding.format) return `In {{${expression}|…}}, put one aggregate (${AGGREGATES.join(', ')}) before the format.`;
+      binding.aggregate = part;
+    } else if (isFormat(part)) {
+      if (binding.format) return `In {{${expression}|…}}, use only one format.`;
+      binding.format = part;
+    } else {
+      return `Unknown "${part}" in {{${expression}|${part}}}. Formats: ${FORMATS.join(', ')}. Aggregates: ${AGGREGATES.join(', ')}.`;
+    }
+  }
+  return binding;
+}
+
+export const EACH = /^\s*([A-Za-z_][A-Za-z0-9_]*)\s+in\s+([A-Za-z_][A-Za-z0-9_]*)\s*$/;
+
+const CONDITION =
+  /^\s*([A-Za-z_][\w.]*)\s*(<=|>=|==|!=|<|>)\s*(-?\d+(?:\.\d+)?|'[^']{0,60}'|[A-Za-z_][\w.]*)\s*$/;
+
+export type Operand = { kind: 'number'; value: number } | { kind: 'string'; value: string } | { kind: 'path'; value: string[] };
+export interface Condition {
+  left: string[];
+  op: '<' | '<=' | '>' | '>=' | '==' | '!=';
+  right: Operand;
+}
+
+/** A condition is a reference, an operator and a number, a 'text' or another reference. */
+export function parseCondition(text: string): Condition | null {
+  const m = CONDITION.exec(text);
+  if (!m) return null;
+  const [, left, op, right] = m as unknown as [string, string, Condition['op'], string];
+  let operand: Operand;
+  if (/^-?\d/.test(right)) operand = { kind: 'number', value: Number(right) };
+  else if (right.startsWith("'")) operand = { kind: 'string', value: right.slice(1, -1) };
+  else operand = { kind: 'path', value: right.split('.') };
+  return { left: left.split('.'), op, right: operand };
+}
+
+export function compare(a: unknown, op: Condition['op'], b: unknown): boolean {
+  if (a === undefined || a === null || b === undefined || b === null) return false;
+  const numeric = a !== '' && b !== '' && Number.isFinite(Number(a)) && Number.isFinite(Number(b));
+  const x = numeric ? Number(a) : String(a);
+  const y = numeric ? Number(b) : String(b);
+  switch (op) {
+    case '<':
+      return x < y;
+    case '<=':
+      return x <= y;
+    case '>':
+      return x > y;
+    case '>=':
+      return x >= y;
+    case '==':
+      return x === y;
+    default:
+      return x !== y;
+  }
+}
+
+// ---- Styles -----------------------------------------------------------------
+
+const STYLE_PROPERTY =
+  /^(color|background|background-color|font-size|font-weight|font-style|font-variant-numeric|text-align|text-transform|text-decoration|letter-spacing|line-height|white-space|padding(-(top|right|bottom|left|inline|block))?|margin(-(top|right|bottom|left|inline|block))?|border(-(top|right|bottom|left))?(-(color|width|style))?|border-radius|width|max-width|min-width|height|max-height|min-height|display|gap|row-gap|column-gap|flex|flex-direction|flex-wrap|flex-grow|flex-shrink|flex-basis|align-items|align-self|justify-content|grid-template-columns|grid-column|opacity|vertical-align|overflow|overflow-x)$/;
+const STYLE_VALUE = /^[\w\s#.,%()\-/+*'"]+$/;
+
+/** Returns the problems in a style attribute. Values may contain bindings such as width: {{r.share}}%. */
+export function checkStyle(style: string): string[] {
+  const errors: string[] = [];
+  const withoutBindings = style.replace(BINDING, '0');
+  for (const decl of withoutBindings.split(';')) {
+    if (!decl.trim()) continue;
+    const i = decl.indexOf(':');
+    if (i < 1) {
+      errors.push(`"${decl.trim()}" is not a CSS declaration (property: value).`);
+      continue;
+    }
+    const prop = decl.slice(0, i).trim().toLowerCase();
+    const value = decl.slice(i + 1).trim();
+    if (!STYLE_PROPERTY.test(prop)) {
+      errors.push(`The style property "${prop}" is not allowed. Use layout, spacing, color and typography properties; no positioning.`);
+    } else if (!value || value.length > 120 || !STYLE_VALUE.test(value) || /url|expression|import|javascript|@/i.test(value)) {
+      errors.push(`The value of "${prop}" is not allowed: "${value}". No url(), imports or special characters.`);
+    }
+  }
+  return errors;
+}
+
+// ---- Date ranges --------------------------------------------------------------
+
+export const DATE_PRESETS = ['today', 'yesterday', 'last_7_days', 'last_30_days', 'this_month', 'last_month', 'this_year', 'custom'] as const;
+export type DatePreset = (typeof DATE_PRESETS)[number];
+const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
+
+export function isIsoDate(value: unknown): value is string {
+  if (typeof value !== 'string' || !ISO_DATE.test(value)) return false;
+  const d = new Date(`${value}T00:00:00Z`);
+  return !Number.isNaN(d.getTime()) && d.toISOString().startsWith(value);
+}
+
+/** Today's date (YYYY-MM-DD) in a time zone. */
+export function todayIn(timeZone: string, now = new Date()): string {
+  return new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(now);
+}
+
+function shift(date: string, days: number): string {
+  const d = new Date(`${date}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + days);
+  return d.toISOString().slice(0, 10);
+}
+
+export interface DateRange {
+  preset: DatePreset;
+  from: string;
+  to: string;
+}
+
+/** Inclusive date range for a preset. `custom` needs from and to. */
+export function resolveDateRange(preset: DatePreset, today: string, custom?: { from?: string; to?: string }): DateRange {
+  const [y, m] = today.split('-');
+  const firstOfMonth = `${y}-${m}-01`;
+  switch (preset) {
+    case 'today':
+      return { preset, from: today, to: today };
+    case 'yesterday':
+      return { preset, from: shift(today, -1), to: shift(today, -1) };
+    case 'last_7_days':
+      return { preset, from: shift(today, -6), to: today };
+    case 'last_30_days':
+      return { preset, from: shift(today, -29), to: today };
+    case 'this_month':
+      return { preset, from: firstOfMonth, to: today };
+    case 'last_month': {
+      const lastDay = shift(firstOfMonth, -1);
+      return { preset, from: `${lastDay.slice(0, 7)}-01`, to: lastDay };
+    }
+    case 'this_year':
+      return { preset, from: `${y}-01-01`, to: today };
+    case 'custom': {
+      const from = custom?.from;
+      const to = custom?.to;
+      if (!isIsoDate(from) || !isIsoDate(to)) throw new Error('A custom range needs from and to as YYYY-MM-DD.');
+      return from <= to ? { preset, from, to } : { preset, from: to, to: from };
+    }
+  }
+}
+
+// ---- Values -------------------------------------------------------------------
+
+export function toNumber(value: unknown): number | null {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+  if (typeof value === 'string' && value.trim() !== '') {
+    const n = Number(value);
+    return Number.isFinite(n) ? n : null;
+  }
+  if (typeof value === 'boolean') return value ? 1 : 0;
+  return null;
+}
+
+export function aggregate(values: unknown[], fn: Aggregate): unknown {
+  if (fn === 'count') return values.filter((v) => v !== null && v !== undefined && v !== '').length;
+  if (fn === 'first') return values[0];
+  if (fn === 'last') return values[values.length - 1];
+  const nums = values.map(toNumber).filter((n): n is number => n !== null);
+  if (!nums.length) return null;
+  switch (fn) {
+    case 'sum':
+      return nums.reduce((a, b) => a + b, 0);
+    case 'avg':
+      return nums.reduce((a, b) => a + b, 0) / nums.length;
+    case 'min':
+      return Math.min(...nums);
+    case 'max':
+      return Math.max(...nums);
+  }
+}
+
+const formatters = new Map<string, Intl.NumberFormat | Intl.DateTimeFormat>();
+
+function numberFormat(locale: string, key: string, options: Intl.NumberFormatOptions): Intl.NumberFormat {
+  const id = `${locale}|${key}`;
+  let f = formatters.get(id) as Intl.NumberFormat | undefined;
+  if (!f) {
+    try {
+      f = new Intl.NumberFormat(locale, { useGrouping: 'always', ...options } as Intl.NumberFormatOptions);
+    } catch {
+      f = new Intl.NumberFormat(locale, options);
+    }
+    formatters.set(id, f);
+  }
+  return f;
+}
+
+function dateFormat(locale: string, key: string, options: Intl.DateTimeFormatOptions): Intl.DateTimeFormat {
+  const id = `${locale}|${key}`;
+  let f = formatters.get(id) as Intl.DateTimeFormat | undefined;
+  if (!f) {
+    f = new Intl.DateTimeFormat(locale, { timeZone: 'UTC', ...options });
+    formatters.set(id, f);
+  }
+  return f;
+}
+
+export const EMPTY_VALUE = '–';
+
+/** Formats a value for display. Dates are formatted as written (no time zone shift). */
+export function formatValue(value: unknown, format: Format | undefined, locale: string): string {
+  if (value === null || value === undefined || value === '') return EMPTY_VALUE;
+  if (!format || format === 'text') {
+    if (typeof value === 'number') return numberFormat(locale, 'num', { maximumFractionDigits: 2 }).format(value);
+    return String(value);
+  }
+  if (format === 'date' || format === 'datetime' || format === 'month') {
+    const text = String(value);
+    const d = new Date(text.length <= 10 ? `${text}T00:00:00Z` : `${text.replace(' ', 'T')}Z`);
+    if (Number.isNaN(d.getTime())) return text;
+    if (format === 'date') return dateFormat(locale, 'date', { day: 'numeric', month: 'short', year: 'numeric' }).format(d);
+    if (format === 'month') return dateFormat(locale, 'month', { month: 'long', year: 'numeric' }).format(d);
+    return dateFormat(locale, 'datetime', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }).format(d);
+  }
+  const n = toNumber(value);
+  if (n === null) return String(value);
+  switch (format) {
+    case 'num':
+      return numberFormat(locale, 'num', { maximumFractionDigits: 2 }).format(n);
+    case 'int':
+      return numberFormat(locale, 'int', { maximumFractionDigits: 0 }).format(n);
+    case 'dec1':
+      return numberFormat(locale, 'dec1', { minimumFractionDigits: 1, maximumFractionDigits: 1 }).format(n);
+    case 'dec2':
+      return numberFormat(locale, 'dec2', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(n);
+    case 'pct':
+      return numberFormat(locale, 'pct', { style: 'percent', minimumFractionDigits: 1, maximumFractionDigits: 1 }).format(n / 100);
+    case 'ratio':
+      return numberFormat(locale, 'pct', { style: 'percent', minimumFractionDigits: 1, maximumFractionDigits: 1 }).format(n);
+    case 'eur':
+      return numberFormat(locale, 'eur', { style: 'currency', currency: 'EUR', maximumFractionDigits: 2 }).format(n);
+    case 'usd':
+      return numberFormat(locale, 'usd', { style: 'currency', currency: 'USD', maximumFractionDigits: 2 }).format(n);
+    case 'compact':
+      return numberFormat(locale, 'compact', { notation: 'compact', maximumFractionDigits: 1 }).format(n);
+  }
+}

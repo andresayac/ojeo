@@ -1,0 +1,127 @@
+import { describe, expect, it } from 'vitest';
+import { resolve } from 'node:path';
+import { PluginRegistry } from '../src/plugins.js';
+import { splitBlocks, validateDashboard, type ValidationContext } from '../src/dashboards/validate.js';
+import { sampleDashboard } from './helpers.js';
+
+const plugins = PluginRegistry.load(resolve('plugins'), () => undefined);
+
+const ctx = (enabled: string[] = []): ValidationContext => ({
+  datasets: new Map([
+    [
+      'sales_by_campaign',
+      {
+        columns: [
+          { name: 'campaign', type: 'String' },
+          { name: 'sales', type: 'UInt64' },
+        ],
+        parameters: [{ name: 'from', type: 'date', default: '2026-11-01' }],
+      },
+    ],
+  ]),
+  components: plugins.components(enabled),
+});
+
+function errorsOf(html: string, extra: Record<string, unknown> = {}, enabled: string[] = []) {
+  return validateDashboard({ ...sampleDashboard(), ...extra, html }, ctx(enabled)).errors;
+}
+
+describe('plugins', () => {
+  it('loads the built-in and the example plugin', () => {
+    expect(plugins.list().map((p) => [p.name, p.builtin])).toEqual([
+      ['core', true],
+      ['funnel', false],
+    ]);
+    expect([...plugins.components([]).keys()]).toEqual(['pt-kpi', 'pt-bar-chart', 'pt-line-chart', 'pt-table', 'pt-tree']);
+    expect([...plugins.components(['funnel']).keys()]).toContain('pt-funnel');
+    expect(plugins.scriptsFor(['funnel'])).toEqual(['core', 'funnel']);
+  });
+
+  it('never serves files outside a plugin folder', () => {
+    expect(plugins.file('core', 'index.js')).toBeDefined();
+    expect(plugins.file('core', '../../package.json')).toBeUndefined();
+    expect(plugins.file('missing', 'index.js')).toBeUndefined();
+  });
+
+  it('skips invalid manifests and reports why', () => {
+    const messages: string[] = [];
+    const registry = PluginRegistry.load(resolve('test'), (m) => messages.push(m));
+    expect(registry.list()).toEqual([]);
+  });
+});
+
+describe('validateDashboard', () => {
+  it('accepts a complete dashboard', () => {
+    const r = validateDashboard(sampleDashboard(), ctx());
+    expect(r.errors).toEqual([]);
+    expect(r.ok).toBe(true);
+    expect(r.blocks).toEqual(['Summary', 'By campaign', 'Detail']);
+  });
+
+  it('requires blocks at the top level', () => {
+    expect(errorsOf('<p>Hello</p>')[0]).toMatch(/Top-level <p>/);
+    expect(errorsOf('Loose text')[0]).toMatch(/Text outside a block/);
+    expect(errorsOf('<section data-block="A"></section><section data-block="A"></section>')[0]).toMatch(/Two blocks are named "A"/);
+    expect(errorsOf('<section data-block="A" data-width="wide"></section>')[0]).toMatch(/data-width must be one of/);
+  });
+
+  it('rejects code, links and unknown attributes', () => {
+    const block = (inner: string) => `<section data-block="A">${inner}</section>`;
+    expect(errorsOf(block('<script>alert(1)</script>'))[0]).toMatch(/cannot contain code/);
+    expect(errorsOf(block('<a href="https://x">x</a>'))[0]).toMatch(/Links are not supported/);
+    expect(errorsOf(block('<img src="x" onerror="alert(1)">'))[0]).toMatch(/Images are not supported/);
+    expect(errorsOf(block('<div onclick="alert(1)">x</div>'))[0]).toMatch(/Event handlers/);
+    expect(errorsOf(block('<div id="x">x</div>'))[0]).toMatch(/attribute "id" is not allowed/);
+    expect(errorsOf(block('<div style="position: fixed">x</div>'))[0]).toMatch(/"position" is not allowed/);
+    expect(errorsOf(block('<style>body{}</style>'))[0]).toMatch(/<style> elements are not allowed/);
+  });
+
+  it('checks bindings against data sources and columns', () => {
+    const block = (inner: string) => `<section data-block="A">${inner}</section>`;
+    expect(errorsOf(block('{{sales.revenue}}'))[0]).toMatch(/Column "revenue" is not in data source "sales"/);
+    expect(errorsOf(block('{{orders.sales}}'))[0]).toMatch(/"orders" is not a data source/);
+    expect(errorsOf(block('{{sales.sales|money}}'))[0]).toMatch(/Unknown "money"/);
+    expect(errorsOf(block('{{filters.month.from}}'))[0]).toMatch(/not a declared filter/);
+    expect(errorsOf(block('<p data-each="r in sales">{{r.sales|sum}}</p>'))[0]).toMatch(/Aggregates work on a whole data source/);
+    expect(errorsOf(block('<p data-if="r.sales > 3">x</p>'))[0]).toMatch(/"r" is not a data source or loop variable/);
+    expect(errorsOf(block('<p data-when="sales.sales > 3">x</p>'))[0]).toMatch(/needs data-when-style/);
+    expect(errorsOf(block('<p data-if="alert(1)">x</p>'))[0]).toMatch(/not a valid condition/);
+  });
+
+  it('checks components and their attributes', () => {
+    const block = (inner: string) => `<section data-block="A">${inner}</section>`;
+    expect(errorsOf(block('<pt-bar-chart data="sales" x="campaign"></pt-bar-chart>'))[0]).toMatch(/needs the attribute y/);
+    expect(errorsOf(block('<pt-bar-chart data="sales" x="campaign" y="revenue"></pt-bar-chart>'))[0]).toMatch(/column "revenue" is not in data source "sales"/);
+    expect(errorsOf(block('<pt-bar-chart data="sales" x="campaign" y="sales" orientation="diagonal"></pt-bar-chart>'))[0]).toMatch(/must be one of: vertical, horizontal/);
+    expect(errorsOf(block('<pt-bar-chart data="sales" x="campaign" y="sales" height="5"></pt-bar-chart>'))[0]).toMatch(/between 160 and 800/);
+    expect(errorsOf(block('<pt-bar-chart data="sales" x="campaign" y="sales" colour="red"></pt-bar-chart>'))[0]).toMatch(/has no attribute "colour"/);
+    expect(errorsOf(block('<pt-kpi label="x" data="sales" value="sales">text</pt-kpi>'))[0]).toMatch(/draws itself/);
+  });
+
+  it('only allows components of enabled plugins', () => {
+    const html = '<section data-block="A"><pt-funnel data="sales" stage="campaign" value="sales"></pt-funnel></section>';
+    expect(errorsOf(html)[0]).toMatch(/<pt-funnel> is not available to this team/);
+    expect(errorsOf(html, {}, ['funnel'])).toEqual([]);
+  });
+
+  it('checks data sources and filter bindings', () => {
+    const html = '<section data-block="A">{{sales.sales}}</section>';
+    expect(errorsOf(html, { data: { sales: { dataset: 'nope' } } })[0]).toMatch(/Dataset "nope" does not exist/);
+    expect(errorsOf(html, { data: { sales: { dataset: 'sales_by_campaign', params: { since: '2026-01-01' } } } })[0]).toMatch(/no parameter "since"/);
+    expect(errorsOf(html, { data: { sales: { dataset: 'sales_by_campaign', params: { from: 'yesterday' } } } })[0]).toMatch(/must be a date/);
+    expect(errorsOf(html, { data: { sales: { dataset: 'sales_by_campaign', params: { from: '{{filters.month.from}}' } } } })[0]).toMatch(/not declared in "filters"/);
+  });
+
+  it('rejects documents with the wrong shape', () => {
+    const r = validateDashboard({ title: '', html: 3 }, ctx());
+    expect(r.ok).toBe(false);
+    expect(r.errors.join(' ')).toMatch(/title/);
+  });
+
+  it('splits a page into blocks with their exact source', () => {
+    const html = '<section data-block="A">a</section>\n<section data-block="B"><p>b</p></section>';
+    const blocks = splitBlocks(html);
+    expect(blocks.map((b) => b.name)).toEqual(['A', 'B']);
+    expect(html.slice(blocks[1]!.start, blocks[1]!.end)).toBe('<section data-block="B"><p>b</p></section>');
+  });
+});

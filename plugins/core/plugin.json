@@ -1,0 +1,302 @@
+{
+  "name": "core",
+  "version": "0.3.0",
+  "title": "Core components",
+  "description": "Key figures, bar and line charts, tables and hierarchical breakdowns. Built in and available to every team.",
+  "entry": "index.js",
+  "components": [
+    {
+      "tag": "pt-kpi",
+      "title": "Key figure",
+      "description": "One large number with a label and an optional note, from a data source. Put several inside an element with class=\"kpis\" to make a row of figures.",
+      "attributes": {
+        "label": {
+          "type": "string",
+          "required": true,
+          "description": "Text above the number."
+        },
+        "data": {
+          "type": "data",
+          "required": true,
+          "description": "Data source the number comes from."
+        },
+        "value": {
+          "type": "column",
+          "of": "data",
+          "required": true,
+          "description": "Column with the value."
+        },
+        "aggregate": {
+          "type": "enum",
+          "values": [
+            "first",
+            "sum",
+            "avg",
+            "min",
+            "max",
+            "count",
+            "last"
+          ],
+          "default": "first",
+          "description": "How the rows become one number. Default: the first row's value."
+        },
+        "format": {
+          "type": "format",
+          "description": "How to show the number."
+        },
+        "note": {
+          "type": "string",
+          "description": "Small text under the number. May contain bindings, e.g. {{totals.change|pct}} vs previous period."
+        },
+        "tone": {
+          "type": "enum",
+          "values": [
+            "neutral",
+            "good",
+            "bad",
+            "warn"
+          ],
+          "default": "neutral",
+          "description": "Color of the number when it states a status."
+        }
+      },
+      "example": "<pt-kpi label=\"Sales\" data=\"totals\" value=\"sales\" format=\"num\" note=\"Confirmed orders\"></pt-kpi>"
+    },
+    {
+      "tag": "pt-bar-chart",
+      "title": "Bar chart",
+      "description": "Compares values across categories. One bar per row; several y columns make grouped (or stacked) bars. Horizontal bars suit long category names and rankings.",
+      "attributes": {
+        "data": {
+          "type": "data",
+          "required": true,
+          "description": "Data source, one row per category."
+        },
+        "x": {
+          "type": "column",
+          "of": "data",
+          "required": true,
+          "description": "Column with the category names."
+        },
+        "y": {
+          "type": "columns",
+          "of": "data",
+          "required": true,
+          "description": "Column(s) with the values, comma separated. Each column is a series."
+        },
+        "labels": {
+          "type": "string",
+          "description": "Series names to show, comma separated, in the order of y. Default: the column names."
+        },
+        "orientation": {
+          "type": "enum",
+          "values": [
+            "vertical",
+            "horizontal"
+          ],
+          "default": "vertical",
+          "description": "Bar direction."
+        },
+        "stacked": {
+          "type": "boolean",
+          "default": false,
+          "description": "Stack the series instead of grouping them."
+        },
+        "sort": {
+          "type": "enum",
+          "values": [
+            "none",
+            "asc",
+            "desc"
+          ],
+          "default": "none",
+          "description": "Order bars by the first value column."
+        },
+        "limit": {
+          "type": "number",
+          "min": 1,
+          "max": 200,
+          "description": "Show only the first N categories (after sorting)."
+        },
+        "format": {
+          "type": "format",
+          "description": "How to show the values."
+        },
+        "title": {
+          "type": "string",
+          "description": "Chart title."
+        },
+        "height": {
+          "type": "number",
+          "min": 160,
+          "max": 800,
+          "default": 280,
+          "description": "Height in pixels."
+        }
+      },
+      "example": "<pt-bar-chart data=\"by_campaign\" x=\"campaign\" y=\"sales\" orientation=\"horizontal\" sort=\"desc\" format=\"num\" title=\"Sales by campaign\"></pt-bar-chart>"
+    },
+    {
+      "tag": "pt-line-chart",
+      "title": "Line chart",
+      "description": "Shows how values change over time or another ordered axis. Either several y columns (one line each), or one y column split into lines by a series column (long format: one row per date and series).",
+      "attributes": {
+        "data": {
+          "type": "data",
+          "required": true,
+          "description": "Data source ordered by x."
+        },
+        "x": {
+          "type": "column",
+          "of": "data",
+          "required": true,
+          "description": "Column with the x values, usually a date."
+        },
+        "y": {
+          "type": "columns",
+          "of": "data",
+          "required": true,
+          "description": "Column(s) with the values, comma separated. With series, only one column."
+        },
+        "series": {
+          "type": "column",
+          "of": "data",
+          "description": "Column whose values split the rows into lines, e.g. campaign. Up to 8 lines; the rest are grouped as Other."
+        },
+        "labels": {
+          "type": "string",
+          "description": "Line names, comma separated, in the order of y (without series)."
+        },
+        "area": {
+          "type": "boolean",
+          "default": false,
+          "description": "Fill the area under a single line."
+        },
+        "format": {
+          "type": "format",
+          "description": "How to show the values."
+        },
+        "title": {
+          "type": "string",
+          "description": "Chart title."
+        },
+        "height": {
+          "type": "number",
+          "min": 160,
+          "max": 800,
+          "default": 280,
+          "description": "Height in pixels."
+        }
+      },
+      "example": "<pt-line-chart data=\"daily\" x=\"day\" y=\"leads\" series=\"campaign\" format=\"num\" title=\"Leads per day\"></pt-line-chart>"
+    },
+    {
+      "tag": "pt-table",
+      "title": "Table",
+      "description": "Rows of a data source as a table the viewer can sort and search. Numbers align right and use the formats you give.",
+      "attributes": {
+        "data": {
+          "type": "data",
+          "required": true,
+          "description": "Data source."
+        },
+        "columns": {
+          "type": "columns",
+          "of": "data",
+          "description": "Columns to show, comma separated, in order. Default: all."
+        },
+        "headers": {
+          "type": "string",
+          "description": "Header texts, comma separated, in the order of columns. Default: the column names."
+        },
+        "formats": {
+          "type": "string",
+          "description": "Formats per column, e.g. leads:num,rate:pct,cost:eur."
+        },
+        "search": {
+          "type": "boolean",
+          "default": false,
+          "description": "Show a search box."
+        },
+        "dense": {
+          "type": "boolean",
+          "default": false,
+          "description": "Smaller text and padding, for tables with many columns."
+        },
+        "max-rows": {
+          "type": "number",
+          "min": 1,
+          "max": 1000,
+          "default": 50,
+          "description": "Rows shown before a Show all button."
+        },
+        "title": {
+          "type": "string",
+          "description": "Table title."
+        },
+        "details": {
+          "type": "string",
+          "description": "Second line under a cell, as column:other_column pairs separated by commas, e.g. campaign:campaign_id."
+        },
+        "chips": {
+          "type": "columns",
+          "of": "data",
+          "description": "Columns shown as small labels."
+        },
+        "highlight": {
+          "type": "condition",
+          "of": "data",
+          "description": "Rows that match get a warning background, e.g. leads == 0."
+        }
+      },
+      "example": "<pt-table data=\"by_campaign\" columns=\"brand,source,campaign,leads,sales,rate\" headers=\"Brand,Source,Campaign,Leads,Sales,Conversion\" formats=\"leads:num,sales:num,rate:pct\" details=\"campaign:campaign_id\" chips=\"source\" highlight=\"leads == 0\" search=\"true\"></pt-table>"
+    },
+    {
+      "tag": "pt-tree",
+      "title": "Breakdown tree",
+      "description": "A hierarchy of totals, such as a funnel by levels: each level adds up the ones below. Rows are grouped by the level columns in order; empty values skip that level. Shows the value, its share of the total and of its parent, and a bar. The viewer can fold and unfold levels.",
+      "attributes": {
+        "data": {
+          "type": "data",
+          "required": true,
+          "description": "Data source at the finest level: one row per combination of level values."
+        },
+        "levels": {
+          "type": "columns",
+          "of": "data",
+          "required": true,
+          "description": "Level columns from top to bottom, comma separated."
+        },
+        "value": {
+          "type": "column",
+          "of": "data",
+          "required": true,
+          "description": "Column added up at every level."
+        },
+        "root": {
+          "type": "string",
+          "description": "Label of the total row at the top. Without it there is no total row."
+        },
+        "format": {
+          "type": "format",
+          "description": "How to show the values. Default: num."
+        },
+        "open-levels": {
+          "type": "number",
+          "min": 1,
+          "max": 10,
+          "description": "Levels unfolded at first. Default: all."
+        },
+        "headers": {
+          "type": "string",
+          "description": "Header texts for level, value, share of total and share of parent, comma separated."
+        },
+        "title": {
+          "type": "string",
+          "description": "Title."
+        }
+      },
+      "example": "<pt-tree data=\"levels\" levels=\"stage,status,branch,detail\" value=\"leads\" root=\"All leads\" headers=\"Level,Leads,% of all,% of level\"></pt-tree>"
+    }
+  ]
+}

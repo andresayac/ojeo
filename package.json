@@ -1,0 +1,51 @@
+{
+  "name": "dashboard-platform",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Open source platform to build dashboards and analyze data with AI (provisional name)",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "dev": "tsx watch src/main.ts",
+    "dev:web": "vite",
+    "start": "node dist/main.js",
+    "build": "npm run build:server && npm run build:web",
+    "build:server": "tsc -p tsconfig.build.json",
+    "build:web": "node -e \"require('fs').rmSync('dist/web',{recursive:true,force:true})\" && vite build && vite build -c vite.frame.config.ts",
+    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p web/tsconfig.json",
+    "test": "vitest run",
+    "cli": "tsx src/cli.ts",
+    "mcp:try": "tsx scripts/try-mcp.ts"
+  },
+  "dependencies": {
+    "@clickhouse/client": "^1.25.0",
+    "@electric-sql/pglite": "^0.6.1",
+    "@hono/node-server": "^2.1.11",
+    "@modelcontextprotocol/hono": "^2.0.2",
+    "@modelcontextprotocol/node": "^2.1.2",
+    "@modelcontextprotocol/server": "^2.4.0",
+    "echarts": "^6.1.0",
+    "hono": "^4.13.23",
+    "htmlparser2": "^12.0.0",
+    "pg": "^8.23.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@fontsource-variable/inter": "^5.3.0",
+    "@fontsource/space-grotesk": "^5.3.0",
+    "@modelcontextprotocol/client": "^2.4.0",
+    "@types/node": "^26.6.11",
+    "@types/pg": "^8.23.1",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.1",
+    "vitest": "^5.1.2"
+  }
+}

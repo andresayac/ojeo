@@ -1,0 +1,372 @@
+import { randomUUID } from 'node:crypto';
+import type { Principal } from '../auth.js';
+import { UserError } from '../errors.js';
+import type { PluginRegistry } from '../plugins.js';
+import { DATE_PRESETS, isIsoDate, resolveDateRange, todayIn, type DatePreset, type DateRange } from '../shared/template.js';
+import { Workspace, type Services } from '../workspace.js';
+import { splitBlocks, validateDashboard, type DashboardDoc, type ValidationContext, type ValidationResult } from './validate.js';
+
+/**
+ * Dashboards of the active team: listing, drafts and versions, block edits,
+ * publishing and loading their data with the viewer's permissions.
+ * Called by the MCP tools and by the web API.
+ */
+
+export interface PlatformServices extends Services {
+  plugins: PluginRegistry;
+  timeZone: string;
+}
+
+export type Visibility = 'private' | 'team';
+export type FilterValues = Record<string, string | string[] | undefined>;
+export type VersionKind = 'draft' | 'published';
+
+interface DashboardRow {
+  id: string;
+  team_id: string;
+  slug: string;
+  title: string;
+  owner_id: string;
+  owner_name: string;
+  visibility: Visibility;
+  draft_version: number;
+  published_version: number | null;
+  area_slug: string | null;
+  area_name: string | null;
+  updated_at: Date | string;
+}
+
+const SLUG = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+const SELECT = `SELECT d.id, d.team_id, d.slug, d.title, d.owner_id, u.name AS owner_name, d.visibility,
+                       d.draft_version, d.published_version, a.slug AS area_slug, a.name AS area_name, d.updated_at
+                  FROM dashboards d
+                  JOIN users u ON u.id = d.owner_id
+                  LEFT JOIN areas a ON a.id = d.area_id`;
+
+export class Dashboards {
+  readonly #s: PlatformServices;
+  readonly #who: Principal;
+  readonly #ws: Workspace;
+
+  constructor(services: PlatformServices, who: Principal) {
+    this.#s = services;
+    this.#who = who;
+    this.#ws = new Workspace(services, who);
+  }
+
+  // ---- permissions ---------------------------------------------------------
+
+  #isOwner(d: DashboardRow) {
+    return d.owner_id === this.#who.userId;
+  }
+
+  canEdit(d: DashboardRow): boolean {
+    return this.#isOwner(d) || (d.visibility === 'team' && this.#who.role !== 'viewer');
+  }
+
+  canView(d: DashboardRow, kind: VersionKind): boolean {
+    if (kind === 'published') return d.published_version !== null && (this.#isOwner(d) || d.visibility === 'team');
+    return this.canEdit(d);
+  }
+
+  canPublish(d: DashboardRow, visibility: Visibility): boolean {
+    if (!this.canEdit(d)) return false;
+    return visibility === 'private' ? this.#isOwner(d) : this.#who.role !== 'viewer';
+  }
+
+  // ---- reading ---------------------------------------------------------------
+
+  async #enabledPlugins(): Promise<string[]> {
+    const rows = await this.#s.db.query<{ plugin: string }>('SELECT plugin FROM team_plugins WHERE team_id = $1', [this.#who.teamId]);
+    return rows.map((r) => r.plugin);
+  }
+
+  async components() {
+    return [...this.#s.plugins.components(await this.#enabledPlugins()).values()];
+  }
+
+  /** Plugin scripts the dashboard frame must load for this team. */
+  async pluginScripts(): Promise<string[]> {
+    return this.#s.plugins.scriptsFor(await this.#enabledPlugins());
+  }
+
+  async context(): Promise<ValidationContext> {
+    const [datasets, enabled] = await Promise.all([this.#ws.datasetInfo(), this.#enabledPlugins()]);
+    return { datasets, components: this.#s.plugins.components(enabled) };
+  }
+
+  async #find(slug: string): Promise<DashboardRow | undefined> {
+    const rows = await this.#s.db.query<DashboardRow>(`${SELECT} WHERE d.team_id = $1 AND d.slug = $2`, [this.#who.teamId, slug]);
+    return rows[0];
+  }
+
+  /** A dashboard the caller may see. Others in the team look exactly like missing ones. */
+  async #visible(slug: string): Promise<DashboardRow> {
+    const d = await this.#find(slug);
+    if (!d || !(this.canView(d, 'published') || this.canView(d, 'draft'))) {
+      throw new UserError(`There is no dashboard "${slug}" that you can see in this team. Use list_dashboards.`, 'not_found');
+    }
+    return d;
+  }
+
+  #summary(d: DashboardRow) {
+    return {
+      name: d.slug,
+      title: d.title,
+      owner: d.owner_name,
+      mine: this.#isOwner(d),
+      visibility: d.visibility,
+      area: d.area_slug ? { id: d.area_slug, name: d.area_name } : null,
+      published: d.published_version !== null,
+      unpublished_changes: d.published_version === null || d.draft_version > d.published_version,
+      can_edit: this.canEdit(d),
+      updated_at: new Date(d.updated_at).toISOString(),
+    };
+  }
+
+  /**
+   * mine: dashboards I own. team: dashboards published for the team.
+   * shared: dashboards other teams shared with me (sharing arrives later).
+   */
+  async list(input: { scope?: 'mine' | 'team' | 'shared' | 'all'; query?: string; area?: string } = {}) {
+    const scope = input.scope ?? 'all';
+    if (scope === 'shared') return { dashboards: [] };
+    const where = ['d.team_id = $1'];
+    const params: unknown[] = [this.#who.teamId];
+    if (scope === 'mine') {
+      params.push(this.#who.userId);
+      where.push(`d.owner_id = $${params.length}`);
+    } else if (scope === 'team') {
+      where.push(`d.visibility = 'team' AND d.published_version IS NOT NULL`);
+    }
+    if (input.query?.trim()) {
+      params.push(`%${input.query.trim().toLowerCase()}%`);
+      where.push(`(lower(d.title) LIKE $${params.length} OR d.slug LIKE $${params.length})`);
+    }
+    if (input.area) {
+      params.push(input.area);
+      where.push(`a.slug = $${params.length}`);
+    }
+    const rows = await this.#s.db.query<DashboardRow>(`${SELECT} WHERE ${where.join(' AND ')} ORDER BY d.updated_at DESC`, params);
+    return {
+      dashboards: rows.filter((d) => this.canView(d, 'published') || this.canView(d, 'draft')).map((d) => this.#summary(d)),
+    };
+  }
+
+  async get(slug: string, kind?: VersionKind) {
+    const d = await this.#visible(slug);
+    const chosen: VersionKind = kind ?? (this.canView(d, 'published') ? 'published' : 'draft');
+    if (!this.canView(d, chosen)) {
+      throw new UserError(
+        chosen === 'published' ? `Dashboard "${slug}" has not been published yet.` : `You cannot see the draft of "${slug}".`,
+        'not_found',
+      );
+    }
+    const version = chosen === 'published' ? d.published_version! : d.draft_version;
+    const rows = await this.#s.db.query<{ doc: DashboardDoc; created_at: Date | string; author: string | null }>(
+      `SELECT v.doc, v.created_at, u.name AS author
+         FROM dashboard_versions v LEFT JOIN users u ON u.id = v.author_id
+        WHERE v.dashboard_id = $1 AND v.version = $2`,
+      [d.id, version],
+    );
+    const v = rows[0]!;
+    return {
+      ...this.#summary(d),
+      version: { kind: chosen, number: version, author: v.author, saved_at: new Date(v.created_at).toISOString() },
+      can_publish_team: this.canPublish(d, 'team'),
+      can_publish_private: this.canPublish(d, 'private'),
+      doc: v.doc,
+    };
+  }
+
+  async validate(doc: unknown): Promise<ValidationResult> {
+    return validateDashboard(doc, await this.context());
+  }
+
+  #invalid(result: ValidationResult): UserError {
+    return new UserError(
+      `The dashboard was not saved because it has ${result.errors.length} problem(s):\n- ${result.errors.join('\n- ')}`,
+    );
+  }
+
+  async #areaId(area: string | undefined): Promise<string | null | undefined> {
+    if (area === undefined) return undefined;
+    if (area === '') return null;
+    const rows = await this.#s.db.query<{ id: string }>('SELECT id FROM areas WHERE team_id = $1 AND slug = $2', [this.#who.teamId, area]);
+    if (!rows[0]) {
+      const all = await this.#s.db.query<{ slug: string }>('SELECT slug FROM areas WHERE team_id = $1 ORDER BY slug', [this.#who.teamId]);
+      throw new UserError(`There is no area "${area}" in this team. Areas: ${all.map((a) => a.slug).join(', ') || 'none'}.`);
+    }
+    return rows[0].id;
+  }
+
+  /** Saves a new draft version, creating the dashboard if needed. Drafts are never published by this call. */
+  async save(input: { name: string; doc: unknown; area?: string; source: 'mcp' | 'web' }) {
+    if (!SLUG.test(input.name) || input.name.length > 60) {
+      throw new UserError(`Invalid dashboard name "${input.name}". Use lowercase letters, digits and hyphens, e.g. lead-funnel.`);
+    }
+    const result = await this.validate(input.doc);
+    if (!result.ok || !result.doc) throw this.#invalid(result);
+    const doc = result.doc;
+    const areaId = await this.#areaId(input.area);
+    const existing = await this.#find(input.name);
+    if (existing && !this.canEdit(existing)) {
+      throw new UserError(`The name "${input.name}" is already used in this team by a dashboard you cannot edit. Choose another name.`, 'forbidden');
+    }
+    const saved = await this.#s.db.transaction(async (tx) => {
+      if (!existing) {
+        const id = randomUUID();
+        await tx.query(
+          `INSERT INTO dashboards (id, team_id, area_id, slug, title, owner_id, draft_version)
+           VALUES ($1, $2, $3, $4, $5, $6, 1)`,
+          [id, this.#who.teamId, areaId ?? null, input.name, doc.title, this.#who.userId],
+        );
+        await tx.query(
+          'INSERT INTO dashboard_versions (dashboard_id, version, doc, author_id, source) VALUES ($1, 1, $2, $3, $4)',
+          [id, JSON.stringify(doc), this.#who.userId, input.source],
+        );
+        return { status: 'created' as const, version: 1 };
+      }
+      const next = existing.draft_version + 1;
+      await tx.query(
+        'INSERT INTO dashboard_versions (dashboard_id, version, doc, author_id, source) VALUES ($1, $2, $3, $4, $5)',
+        [existing.id, next, JSON.stringify(doc), this.#who.userId, input.source],
+      );
+      await tx.query(
+        `UPDATE dashboards SET draft_version = $2, title = $3, updated_at = now()${areaId !== undefined ? ', area_id = $4' : ''} WHERE id = $1`,
+        areaId !== undefined ? [existing.id, next, doc.title, areaId] : [existing.id, next, doc.title],
+      );
+      return { status: 'updated' as const, version: next };
+    });
+    return { name: input.name, ...saved, blocks: result.blocks, warnings: result.warnings };
+  }
+
+  /** Replaces, inserts or removes one block of the latest draft and saves it as a new draft. */
+  async editBlock(input: {
+    name: string;
+    action: 'replace' | 'insert_after' | 'insert_before' | 'remove';
+    block: string;
+    html?: string;
+    source: 'mcp' | 'web';
+  }) {
+    const current = await this.get(input.name, 'draft').catch(async (err: unknown) => {
+      const d = await this.#find(input.name);
+      if (d && !this.canEdit(d)) throw new UserError(`You cannot edit "${input.name}".`, 'forbidden');
+      throw err;
+    });
+    const html = current.doc.html;
+    const blocks = splitBlocks(html);
+    const target = blocks.find((b) => b.name === input.block);
+    if (!target) {
+      throw new UserError(`There is no block "${input.block}" in "${input.name}". Blocks: ${blocks.map((b) => `"${b.name}"`).join(', ')}.`);
+    }
+    if (input.action !== 'remove' && !input.html?.trim()) throw new UserError('Send the html of the block.');
+    const piece = `\n${input.html?.trim() ?? ''}\n`;
+    let next: string;
+    switch (input.action) {
+      case 'replace':
+        next = html.slice(0, target.start) + piece.trim() + html.slice(target.end);
+        break;
+      case 'insert_after':
+        next = html.slice(0, target.end) + piece + html.slice(target.end);
+        break;
+      case 'insert_before':
+        next = html.slice(0, target.start) + piece + html.slice(target.start);
+        break;
+      case 'remove':
+        next = html.slice(0, target.start) + html.slice(target.end);
+        break;
+    }
+    return this.save({ name: input.name, doc: { ...current.doc, html: next }, source: input.source });
+  }
+
+  /** Makes the latest draft the published version, for the owner only or for the whole team. */
+  async publish(name: string, visibility: Visibility) {
+    const d = await this.#visible(name);
+    if (!this.canPublish(d, visibility)) {
+      throw new UserError(
+        visibility === 'team'
+          ? 'Publishing for the team needs the editor or lead role in this team.'
+          : 'Only the owner can keep a dashboard private.',
+        'forbidden',
+      );
+    }
+    await this.#s.db.query(
+      'UPDATE dashboards SET published_version = draft_version, visibility = $2, updated_at = now() WHERE id = $1',
+      [d.id, visibility],
+    );
+    return { name, visibility, version: d.draft_version };
+  }
+
+  // ---- data -------------------------------------------------------------------
+
+  /**
+   * Resolves the filters from query values. Date range: <filter>=<preset>, or
+   * custom with <filter>.from / <filter>.to. List: <filter>=<value>, repeated.
+   */
+  resolveFilters(doc: DashboardDoc, values: FilterValues): Record<string, DateRange | string[]> {
+    const today = todayIn(this.#s.timeZone);
+    const out: Record<string, DateRange | string[]> = {};
+    const first = (key: string) => {
+      const v = values[key];
+      return Array.isArray(v) ? v[0] : v;
+    };
+    for (const f of doc.filters ?? []) {
+      if (f.type === 'list') {
+        const v = values[f.name];
+        out[f.name] = (Array.isArray(v) ? v : v ? [v] : []).filter((x) => x !== '').slice(0, 200);
+        continue;
+      }
+      const requested = first(f.name);
+      const preset: DatePreset =
+        requested && (DATE_PRESETS as readonly string[]).includes(requested) ? (requested as DatePreset) : (f.default ?? 'last_30_days');
+      const from = first(`${f.name}.from`);
+      const to = first(`${f.name}.to`);
+      out[f.name] =
+        preset === 'custom' && isIsoDate(from) && isIsoDate(to)
+          ? resolveDateRange('custom', today, { from, to })
+          : resolveDateRange(preset === 'custom' ? (f.default ?? 'last_30_days') : preset, today);
+    }
+    return out;
+  }
+
+  /** Runs every data source of a dashboard version with the viewer's permissions. */
+  async data(name: string, kind: VersionKind | undefined, values: FilterValues, signal?: AbortSignal, options: { fresh?: boolean } = {}) {
+    const dashboard = await this.get(name, kind);
+    const filters = this.resolveFilters(dashboard.doc, values);
+    const entries = Object.entries(dashboard.doc.data ?? {});
+    const results = await Promise.allSettled(
+      entries.map(([, entry]) => {
+        const params: Record<string, unknown> = {};
+        for (const [param, value] of Object.entries(entry.params ?? {})) {
+          const m = typeof value === 'string' ? /^\{\{\s*filters\.(\w+)(?:\.(from|to))?\s*\}\}$/.exec(value) : null;
+          if (!m) {
+            params[param] = value;
+            continue;
+          }
+          const resolved = filters[m[1]!];
+          params[param] = Array.isArray(resolved) ? resolved : resolved?.[(m[2] ?? 'from') as 'from' | 'to'];
+        }
+        return this.#ws.datasetRows(entry.dataset, params, signal, { fresh: Boolean(options.fresh) });
+      }),
+    );
+    const data: Record<string, { columns: { name: string; type: string }[]; rows: unknown[][]; truncated: boolean } | { error: string }> = {};
+    entries.forEach(([source], i) => {
+      const r = results[i]!;
+      if (r.status === 'fulfilled') {
+        data[source] = { columns: r.value.columns.map(({ name: n, type }) => ({ name: n, type })), rows: r.value.rows, truncated: r.value.truncated };
+      } else {
+        const err = r.reason;
+        data[source] = { error: err instanceof UserError ? err.message : 'The data could not be loaded.' };
+        if (!(err instanceof UserError)) console.error('[dashboard data]', err);
+      }
+    });
+    return {
+      name,
+      version: dashboard.version,
+      filters,
+      data,
+      loaded_at: new Date().toISOString(),
+    };
+  }
+}

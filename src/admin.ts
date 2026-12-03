@@ -1,0 +1,353 @@
+import { randomUUID } from 'node:crypto';
+import type { Db } from './db.js';
+import { newToken, type SecretBox } from './crypto.js';
+import { UserError } from './errors.js';
+import type { ConnectionSettings } from './connectors/types.js';
+import type { PluginRegistry } from './plugins.js';
+import { hashPassword } from './sessions.js';
+
+/**
+ * Administration of organizations, teams, areas, people, tokens, connections
+ * and plugins. Used by the command line today and by the admin screens later.
+ */
+
+export type Role = 'lead' | 'editor' | 'viewer';
+export const ROLES: readonly Role[] = ['lead', 'editor', 'viewer'];
+
+const SLUG = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+const CONNECTION_NAME = /^[a-z0-9][a-z0-9_-]{0,47}$/;
+const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+export const MIN_PASSWORD_LENGTH = 10;
+
+export const CONNECTION_DEFAULTS = { timeoutMs: 60_000, maxRows: 10_000, maxConcurrent: 4 };
+
+export function slugify(text: string): string {
+  return text
+    .normalize('NFD')
+    .replace(/[̀-ͯ]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 48);
+}
+
+function isUniqueViolation(err: unknown): boolean {
+  return typeof err === 'object' && err !== null && (err as { code?: unknown }).code === '23505';
+}
+
+function checkSlug(slug: string): string {
+  if (!SLUG.test(slug)) throw new UserError(`Invalid id "${slug}". Use lowercase letters, digits and hyphens.`);
+  return slug;
+}
+
+export interface TeamRef {
+  id: string;
+  slug: string;
+  name: string;
+  organizationId: string;
+  organizationSlug: string;
+}
+
+export async function findTeam(db: Db, ref: string): Promise<TeamRef> {
+  const [orgSlug, teamSlug, extra] = ref.split('/');
+  if (!orgSlug || !teamSlug || extra !== undefined) {
+    throw new UserError('Name the team as organization/team, for example: acme/sales.');
+  }
+  const rows = await db.query<{ id: string; slug: string; name: string; organization_id: string; organization_slug: string }>(
+    `SELECT t.id, t.slug, t.name, o.id AS organization_id, o.slug AS organization_slug
+       FROM teams t JOIN organizations o ON o.id = t.organization_id
+      WHERE o.slug = $1 AND t.slug = $2`,
+    [orgSlug, teamSlug],
+  );
+  const row = rows[0];
+  if (!row) throw new UserError(`Team "${ref}" does not exist.`);
+  return { id: row.id, slug: row.slug, name: row.name, organizationId: row.organization_id, organizationSlug: row.organization_slug };
+}
+
+async function findUserId(db: Db, email: string): Promise<string> {
+  const rows = await db.query<{ id: string }>('SELECT id FROM users WHERE email = $1', [email.trim().toLowerCase()]);
+  if (!rows[0]) throw new UserError(`Nobody has the email ${email}.`);
+  return rows[0].id;
+}
+
+async function isMember(db: Db, teamId: string, userId: string): Promise<boolean> {
+  return (await db.query('SELECT 1 FROM team_members WHERE team_id = $1 AND user_id = $2', [teamId, userId])).length > 0;
+}
+
+export async function createOrganization(db: Db, input: { name: string; slug?: string }) {
+  const name = input.name.trim();
+  if (!name) throw new UserError('The organization needs a name.');
+  const slug = checkSlug(input.slug ?? slugify(name));
+  const id = randomUUID();
+  try {
+    await db.query('INSERT INTO organizations (id, slug, name) VALUES ($1, $2, $3)', [id, slug, name]);
+  } catch (err) {
+    if (isUniqueViolation(err)) throw new UserError(`Organization "${slug}" already exists.`);
+    throw err;
+  }
+  return { id, slug, name };
+}
+
+export async function createTeam(db: Db, input: { organization: string; name: string; slug?: string }) {
+  const name = input.name.trim();
+  if (!name) throw new UserError('The team needs a name.');
+  const orgs = await db.query<{ id: string }>('SELECT id FROM organizations WHERE slug = $1', [input.organization]);
+  if (!orgs[0]) throw new UserError(`Organization "${input.organization}" does not exist.`);
+  const slug = checkSlug(input.slug ?? slugify(name));
+  const id = randomUUID();
+  try {
+    await db.query('INSERT INTO teams (id, organization_id, slug, name) VALUES ($1, $2, $3, $4)', [id, orgs[0].id, slug, name]);
+  } catch (err) {
+    if (isUniqueViolation(err)) throw new UserError(`Team "${input.organization}/${slug}" already exists.`);
+    throw err;
+  }
+  return { id, slug, name, ref: `${input.organization}/${slug}` };
+}
+
+/** Changes a team's id, its name, or both. Members, tokens, connections and dashboards stay with the team. */
+export async function renameTeam(db: Db, input: { team: string; slug?: string; name?: string }) {
+  const team = await findTeam(db, input.team);
+  const slug = input.slug === undefined ? team.slug : checkSlug(input.slug);
+  const name = input.name === undefined ? team.name : input.name.trim();
+  if (!name) throw new UserError('The team needs a name.');
+  try {
+    await db.query('UPDATE teams SET slug = $1, name = $2 WHERE id = $3', [slug, name, team.id]);
+  } catch (err) {
+    if (isUniqueViolation(err)) throw new UserError(`Team "${team.organizationSlug}/${slug}" already exists.`);
+    throw err;
+  }
+  return { id: team.id, slug, name, ref: `${team.organizationSlug}/${slug}` };
+}
+
+export async function createUser(db: Db, input: { email: string; name: string }) {
+  const email = input.email.trim().toLowerCase();
+  const name = input.name.trim();
+  if (!EMAIL.test(email)) throw new UserError(`Invalid email: ${input.email}`);
+  if (!name) throw new UserError('The person needs a name.');
+  const id = randomUUID();
+  try {
+    await db.query('INSERT INTO users (id, email, name) VALUES ($1, $2, $3)', [id, email, name]);
+  } catch (err) {
+    if (isUniqueViolation(err)) throw new UserError(`Someone already has the email ${email}.`);
+    throw err;
+  }
+  return { id, email, name };
+}
+
+export async function setPassword(db: Db, input: { email: string; password: string }) {
+  if (input.password.length < MIN_PASSWORD_LENGTH) {
+    throw new UserError(`The password needs at least ${MIN_PASSWORD_LENGTH} characters.`);
+  }
+  const userId = await findUserId(db, input.email);
+  await db.query('UPDATE users SET password_hash = $2 WHERE id = $1', [userId, await hashPassword(input.password)]);
+  // A new password closes every open session.
+  await db.query('DELETE FROM sessions WHERE user_id = $1', [userId]);
+}
+
+export async function setMember(db: Db, input: { team: string; email: string; role: Role }) {
+  if (!ROLES.includes(input.role)) throw new UserError(`The role must be one of: ${ROLES.join(', ')}.`);
+  const team = await findTeam(db, input.team);
+  const userId = await findUserId(db, input.email);
+  await db.query(
+    `INSERT INTO team_members (team_id, user_id, role) VALUES ($1, $2, $3)
+     ON CONFLICT (team_id, user_id) DO UPDATE SET role = EXCLUDED.role`,
+    [team.id, userId, input.role],
+  );
+  return { team: `${team.organizationSlug}/${team.slug}`, email: input.email, role: input.role };
+}
+
+export async function removeMember(db: Db, input: { team: string; email: string }) {
+  const team = await findTeam(db, input.team);
+  const userId = await findUserId(db, input.email);
+  const rows = await db.query('DELETE FROM team_members WHERE team_id = $1 AND user_id = $2 RETURNING user_id', [team.id, userId]);
+  if (!rows.length) throw new UserError(`${input.email} is not a member of "${input.team}".`);
+  await db.query('DELETE FROM area_members WHERE user_id = $1 AND area_id IN (SELECT id FROM areas WHERE team_id = $2)', [userId, team.id]);
+}
+
+export async function createArea(db: Db, input: { team: string; name: string; slug?: string }) {
+  const team = await findTeam(db, input.team);
+  const name = input.name.trim();
+  if (!name) throw new UserError('The area needs a name.');
+  const slug = checkSlug(input.slug ?? slugify(name));
+  try {
+    await db.query('INSERT INTO areas (id, team_id, slug, name) VALUES ($1, $2, $3, $4)', [randomUUID(), team.id, slug, name]);
+  } catch (err) {
+    if (isUniqueViolation(err)) throw new UserError(`Area "${slug}" already exists in "${input.team}".`);
+    throw err;
+  }
+  return { slug, name };
+}
+
+export async function addAreaMember(db: Db, input: { team: string; area: string; email: string }) {
+  const team = await findTeam(db, input.team);
+  const userId = await findUserId(db, input.email);
+  if (!(await isMember(db, team.id, userId))) throw new UserError(`${input.email} is not a member of "${input.team}".`);
+  const areas = await db.query<{ id: string }>('SELECT id FROM areas WHERE team_id = $1 AND slug = $2', [team.id, input.area]);
+  if (!areas[0]) throw new UserError(`Area "${input.area}" does not exist in "${input.team}".`);
+  await db.query('INSERT INTO area_members (area_id, user_id) VALUES ($1, $2) ON CONFLICT DO NOTHING', [areas[0].id, userId]);
+}
+
+export async function createToken(db: Db, input: { team: string; email: string; name?: string }) {
+  const team = await findTeam(db, input.team);
+  const userId = await findUserId(db, input.email);
+  if (!(await isMember(db, team.id, userId))) {
+    throw new UserError(`${input.email} is not a member of "${input.team}". Add them first with: member set.`);
+  }
+  return issueToken(db, { userId, teamId: team.id, name: input.name });
+}
+
+/** Creates a personal token. The token itself is returned once and never stored. */
+export async function issueToken(db: Db, input: { userId: string; teamId: string; name?: string | undefined }) {
+  const { token, prefix, hash } = newToken();
+  await db.query(
+    'INSERT INTO api_tokens (id, user_id, team_id, name, prefix, token_hash) VALUES ($1, $2, $3, $4, $5, $6)',
+    [randomUUID(), input.userId, input.teamId, input.name?.trim().slice(0, 80) || 'Personal token', prefix, hash],
+  );
+  return { token, prefix };
+}
+
+export async function listTokens(db: Db, input: { userId: string; teamId: string }) {
+  return db.query<{ prefix: string; name: string; created_at: Date; last_used_at: Date | null }>(
+    `SELECT prefix, name, created_at, last_used_at FROM api_tokens
+      WHERE user_id = $1 AND team_id = $2 AND revoked_at IS NULL ORDER BY created_at DESC`,
+    [input.userId, input.teamId],
+  );
+}
+
+export async function revokeToken(db: Db, prefix: string, owner?: { userId: string }) {
+  const rows = await db.query(
+    `UPDATE api_tokens SET revoked_at = now()
+      WHERE prefix = $1 AND revoked_at IS NULL ${owner ? 'AND user_id = $2' : ''} RETURNING id`,
+    owner ? [prefix, owner.userId] : [prefix],
+  );
+  if (!rows.length) throw new UserError(`There is no active token starting with ${prefix}.`);
+  return rows.length;
+}
+
+export async function setPluginEnabled(db: Db, plugins: PluginRegistry, input: { team: string; plugin: string; enabled: boolean }) {
+  const team = await findTeam(db, input.team);
+  const plugin = plugins.get(input.plugin);
+  if (!plugin) {
+    throw new UserError(`Plugin "${input.plugin}" is not installed. Installed: ${plugins.list().map((p) => p.name).join(', ') || 'none'}.`);
+  }
+  if (plugin.builtin) throw new UserError(`"${plugin.name}" is built in and always enabled.`);
+  if (input.enabled) {
+    await db.query('INSERT INTO team_plugins (team_id, plugin) VALUES ($1, $2) ON CONFLICT DO NOTHING', [team.id, plugin.name]);
+  } else {
+    await db.query('DELETE FROM team_plugins WHERE team_id = $1 AND plugin = $2', [team.id, plugin.name]);
+  }
+}
+
+export interface ConnectionInput {
+  team: string;
+  name: string;
+  kind: 'clickhouse';
+  url: string;
+  username: string;
+  password: string;
+  databases?: string[];
+  timeoutMs?: number;
+  maxRows?: number;
+  maxConcurrent?: number;
+}
+
+export interface ConnectionRow {
+  id: string;
+  team_id: string;
+  name: string;
+  kind: string;
+  settings: Omit<ConnectionSettings, 'defaultDatabase'>;
+  secret: string;
+  databases: string[];
+  updated_at: Date | string;
+}
+
+export async function createConnection(db: Db, box: SecretBox, input: ConnectionInput) {
+  const team = await findTeam(db, input.team);
+  if (!CONNECTION_NAME.test(input.name)) {
+    throw new UserError(`Invalid connection name "${input.name}". Use lowercase letters, digits, hyphens and underscores.`);
+  }
+  let url: URL;
+  try {
+    url = new URL(input.url);
+  } catch {
+    throw new UserError(`Invalid address: ${input.url}. Example: http://10.0.0.5:8123`);
+  }
+  if (url.username || url.password) throw new UserError('Do not put a user or password inside the address.');
+  const settings = {
+    url: url.toString().replace(/\/$/, ''),
+    username: input.username,
+    timeoutMs: input.timeoutMs ?? CONNECTION_DEFAULTS.timeoutMs,
+    maxRows: input.maxRows ?? CONNECTION_DEFAULTS.maxRows,
+    maxConcurrent: input.maxConcurrent ?? CONNECTION_DEFAULTS.maxConcurrent,
+  };
+  const id = randomUUID();
+  try {
+    await db.query(
+      `INSERT INTO connections (id, team_id, name, kind, settings, secret, databases)
+       VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+      [id, team.id, input.name, input.kind, JSON.stringify(settings), box.seal(input.password), input.databases ?? []],
+    );
+  } catch (err) {
+    if (isUniqueViolation(err)) throw new UserError(`The team already has a connection named "${input.name}".`);
+    throw err;
+  }
+  return { id, team: `${team.organizationSlug}/${team.slug}`, name: input.name };
+}
+
+export async function getConnection(db: Db, teamRef: string, name: string): Promise<ConnectionRow> {
+  const team = await findTeam(db, teamRef);
+  const rows = await db.query<ConnectionRow>('SELECT * FROM connections WHERE team_id = $1 AND name = $2', [team.id, name]);
+  if (!rows[0]) throw new UserError(`Team "${teamRef}" has no connection named "${name}".`);
+  return rows[0];
+}
+
+export async function setConnectionDatabases(db: Db, input: { team: string; name: string; databases: string[] }) {
+  const conn = await getConnection(db, input.team, input.name);
+  await db.query('UPDATE connections SET databases = $1, updated_at = now() WHERE id = $2', [input.databases, conn.id]);
+}
+
+export async function overview(db: Db) {
+  const orgs = await db.query<{ id: string; slug: string; name: string }>('SELECT id, slug, name FROM organizations ORDER BY slug');
+  const teams = await db.query<{ id: string; organization_id: string; slug: string; name: string }>(
+    'SELECT id, organization_id, slug, name FROM teams ORDER BY slug',
+  );
+  const members = await db.query<{ team_id: string; email: string; name: string; role: Role }>(
+    'SELECT m.team_id, u.email, u.name, m.role FROM team_members m JOIN users u ON u.id = m.user_id ORDER BY u.email',
+  );
+  const areas = await db.query<{ team_id: string; slug: string; name: string; members: number }>(
+    `SELECT a.team_id, a.slug, a.name, count(m.user_id)::int AS members
+       FROM areas a LEFT JOIN area_members m ON m.area_id = a.id GROUP BY a.id ORDER BY a.slug`,
+  );
+  const connections = await db.query<ConnectionRow>('SELECT * FROM connections ORDER BY name');
+  const plugins = await db.query<{ team_id: string; plugin: string }>('SELECT team_id, plugin FROM team_plugins ORDER BY plugin');
+  const tokens = await db.query<{ team_id: string; prefix: string; name: string; email: string; last_used_at: Date | null; revoked_at: Date | null }>(
+    `SELECT k.team_id, k.prefix, k.name, u.email, k.last_used_at, k.revoked_at
+       FROM api_tokens k JOIN users u ON u.id = k.user_id ORDER BY k.created_at`,
+  );
+  const people = await db.query<{ email: string; name: string; has_password: boolean }>(
+    'SELECT email, name, password_hash IS NOT NULL AS has_password FROM users ORDER BY email',
+  );
+  return {
+    people,
+    organizations: orgs.map((o) => ({
+      slug: o.slug,
+      name: o.name,
+      teams: teams
+        .filter((t) => t.organization_id === o.id)
+        .map((t) => ({
+          slug: t.slug,
+          name: t.name,
+          members: members.filter((m) => m.team_id === t.id).map(({ email, name, role }) => ({ email, name, role })),
+          areas: areas.filter((a) => a.team_id === t.id).map(({ slug, name, members: n }) => ({ slug, name, members: n })),
+          plugins: plugins.filter((p) => p.team_id === t.id).map((p) => p.plugin),
+          connections: connections
+            .filter((c) => c.team_id === t.id)
+            .map((c) => ({ name: c.name, kind: c.kind, url: c.settings.url, username: c.settings.username, databases: c.databases })),
+          tokens: tokens
+            .filter((k) => k.team_id === t.id)
+            .map((k) => ({ prefix: k.prefix, name: k.name, email: k.email, lastUsedAt: k.last_used_at, revoked: Boolean(k.revoked_at) })),
+        })),
+    })),
+  };
+}

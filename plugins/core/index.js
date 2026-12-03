@@ -1,0 +1,689 @@
+/*
+ * Core components: pt-kpi, pt-bar-chart, pt-line-chart and pt-table.
+ * Runs inside the sandboxed dashboard frame and uses the same plugin
+ * contract as any other plugin: window.platform.defineComponent(tag, { render(ctx) }).
+ */
+(function () {
+  'use strict';
+
+  var platform = window.platform;
+  if (!platform) return;
+
+  function toNumber(v) {
+    if (typeof v === 'number') return Number.isFinite(v) ? v : null;
+    if (typeof v === 'string' && v.trim() !== '') {
+      var n = Number(v);
+      return Number.isFinite(n) ? n : null;
+    }
+    return null;
+  }
+
+  function aggregate(values, fn) {
+    if (fn === 'count') return values.filter(function (v) { return v !== null && v !== undefined && v !== ''; }).length;
+    if (fn === 'last') return values[values.length - 1];
+    if (!fn || fn === 'first') return values[0];
+    var nums = values.map(toNumber).filter(function (n) { return n !== null; });
+    if (!nums.length) return null;
+    if (fn === 'sum') return nums.reduce(function (a, b) { return a + b; }, 0);
+    if (fn === 'avg') return nums.reduce(function (a, b) { return a + b; }, 0) / nums.length;
+    if (fn === 'min') return Math.min.apply(null, nums);
+    if (fn === 'max') return Math.max.apply(null, nums);
+    return values[0];
+  }
+
+  function isDateType(type) {
+    return /^(Nullable\()?(Date|DateTime)/.test(type || '');
+  }
+
+  function isNumericType(type) {
+    return /^(Nullable\()?(LowCardinality\()?(U?Int|Float|Decimal)/.test(type || '');
+  }
+
+  function columnType(table, name) {
+    for (var i = 0; i < table.columns.length; i++) if (table.columns[i].name === name) return table.columns[i].type;
+    return '';
+  }
+
+  function addTitle(ctx) {
+    var text = ctx.attr('title');
+    if (!text) return;
+    var h = document.createElement('div');
+    h.className = 'pt-component-title';
+    h.textContent = text;
+    ctx.el.appendChild(h);
+  }
+
+  function empty(ctx, message) {
+    var p = document.createElement('div');
+    p.className = 'pt-empty';
+    p.textContent = message || 'No data for this selection.';
+    ctx.el.appendChild(p);
+  }
+
+  function truncatedNote(ctx, table) {
+    if (!table.truncated) return;
+    var p = document.createElement('div');
+    p.className = 'pt-truncated';
+    p.textContent = 'Showing the first ' + table.rows.length + ' rows; the data source returned more.';
+    ctx.el.appendChild(p);
+  }
+
+  function shortDate(ctx) {
+    var f = new Intl.DateTimeFormat(ctx.locale, { day: 'numeric', month: 'short', timeZone: 'UTC' });
+    return function (value) {
+      var text = String(value);
+      var d = new Date(text.length <= 10 ? text + 'T00:00:00Z' : text.replace(' ', 'T') + 'Z');
+      return Number.isNaN(d.getTime()) ? text : f.format(d);
+    };
+  }
+
+  /** Axis labels: compact for plain numbers, the chosen format for money and percentages. */
+  function axisFormat(ctx, format) {
+    var keep = format === 'pct' || format === 'ratio' || format === 'eur' || format === 'usd';
+    return function (v) { return ctx.format(v, keep ? format : 'compact'); };
+  }
+
+  function baseOption(ctx) {
+    var c = ctx.theme.color;
+    return {
+      animationDuration: 300,
+      color: ctx.theme.series,
+      textStyle: { fontFamily: ctx.theme.font, color: c.muted, fontSize: 12 },
+      grid: { left: 4, right: 16, top: 16, bottom: 4, containLabel: true },
+      tooltip: {
+        backgroundColor: c.surface,
+        borderColor: c.line,
+        borderWidth: 1,
+        padding: [8, 10],
+        textStyle: { color: c.ink, fontFamily: ctx.theme.font, fontSize: 12 },
+        extraCssText: 'border-radius:8px;box-shadow:0 6px 20px rgba(0,0,0,.14);',
+      },
+    };
+  }
+
+  function legend(ctx) {
+    return {
+      type: 'scroll',
+      top: 0,
+      left: 0,
+      icon: 'roundRect',
+      itemWidth: 10,
+      itemHeight: 10,
+      itemGap: 14,
+      textStyle: { color: ctx.theme.color.ink, fontSize: 12 },
+    };
+  }
+
+  function startChart(ctx) {
+    var echarts = ctx.libs.echarts;
+    if (!echarts) {
+      ctx.showError('Charts are not available in this frame.');
+      return null;
+    }
+    var host = document.createElement('div');
+    host.className = 'pt-chart';
+    host.style.height = ctx.number('height', 280) + 'px';
+    ctx.el.appendChild(host);
+    var chart = echarts.init(host, null, { renderer: 'svg' });
+    ctx.onResize(function () { chart.resize(); });
+    return chart;
+  }
+
+  // ---- pt-kpi -------------------------------------------------------------
+
+  platform.defineComponent('pt-kpi', {
+    render: function (ctx) {
+      var table = ctx.data();
+      var column = ctx.attr('value');
+      var value = table ? aggregate(table.rows.map(function (r) { return r[column]; }), ctx.attr('aggregate') || 'first') : null;
+      var card = document.createElement('div');
+      card.className = 'kpi';
+      var label = document.createElement('span');
+      label.className = 'kpi-label';
+      label.textContent = ctx.attr('label') || '';
+      var number = document.createElement('span');
+      var tone = ctx.attr('tone');
+      number.className = 'kpi-value' + (tone === 'good' || tone === 'bad' || tone === 'warn' ? ' ' + tone : '');
+      number.textContent = ctx.format(value, ctx.attr('format'));
+      card.appendChild(label);
+      card.appendChild(number);
+      var noteText = ctx.attr('note');
+      if (noteText) {
+        var note = document.createElement('span');
+        note.className = 'kpi-note';
+        note.textContent = noteText;
+        card.appendChild(note);
+      }
+      ctx.el.appendChild(card);
+    },
+  });
+
+  // ---- pt-bar-chart --------------------------------------------------------
+
+  platform.defineComponent('pt-bar-chart', {
+    render: function (ctx) {
+      var table = ctx.data();
+      var x = ctx.attr('x');
+      var ys = ctx.list('y');
+      var labels = ctx.list('labels');
+      var format = ctx.attr('format');
+      var horizontal = ctx.attr('orientation') === 'horizontal';
+      var stacked = ctx.bool('stacked', false);
+      addTitle(ctx);
+      var rows = table.rows.slice();
+      var sort = ctx.attr('sort');
+      if (sort === 'asc' || sort === 'desc') {
+        rows.sort(function (a, b) {
+          var d = (toNumber(a[ys[0]]) || 0) - (toNumber(b[ys[0]]) || 0);
+          return sort === 'asc' ? d : -d;
+        });
+      }
+      var limit = ctx.number('limit', 0);
+      if (limit > 0) rows = rows.slice(0, limit);
+      if (!rows.length) return empty(ctx);
+      var chart = startChart(ctx);
+      if (!chart) return;
+      var c = ctx.theme.color;
+      var dateLabel = isDateType(columnType(table, x)) ? shortDate(ctx) : null;
+      var categories = rows.map(function (r) {
+        var v = r[x];
+        if (v === null || v === undefined || v === '') return '–';
+        return dateLabel ? dateLabel(v) : String(v);
+      });
+      var showLabels = horizontal && ys.length === 1 && categories.length <= 15;
+      var radius = horizontal ? [0, 4, 4, 0] : [4, 4, 0, 0];
+      var series = ys.map(function (col, i) {
+        var last = i === ys.length - 1;
+        return {
+          name: labels[i] || col,
+          type: 'bar',
+          stack: stacked ? 'total' : undefined,
+          barMaxWidth: horizontal ? 22 : 28,
+          barGap: '12%',
+          barCategoryGap: '38%',
+          data: rows.map(function (r) { return toNumber(r[col]); }),
+          itemStyle: {
+            borderRadius: stacked && !last ? 0 : radius,
+            borderColor: stacked ? c.surface : undefined,
+            borderWidth: stacked ? 1 : 0,
+          },
+          label: showLabels
+            ? { show: true, position: 'right', color: c.ink, fontSize: 11, formatter: function (p) { return ctx.format(p.value, format); } }
+            : { show: false },
+          emphasis: { focus: 'series' },
+        };
+      });
+      var option = baseOption(ctx);
+      var valueAxis = {
+        type: 'value',
+        axisLabel: { formatter: axisFormat(ctx, format), color: c.muted, hideOverlap: true },
+        splitLine: { lineStyle: { color: c.line } },
+      };
+      var categoryAxis = {
+        type: 'category',
+        data: categories,
+        inverse: horizontal,
+        axisLine: { lineStyle: { color: c.line } },
+        axisTick: { show: false },
+        axisLabel: { color: c.muted, hideOverlap: true, width: horizontal ? 140 : undefined, overflow: horizontal ? 'truncate' : undefined },
+      };
+      option.xAxis = horizontal ? valueAxis : categoryAxis;
+      option.yAxis = horizontal ? categoryAxis : valueAxis;
+      option.series = series;
+      option.tooltip.trigger = 'axis';
+      option.tooltip.axisPointer = { type: 'shadow', shadowStyle: { color: c.line, opacity: 0.35 } };
+      option.tooltip.valueFormatter = function (v) { return ctx.format(v, format); };
+      if (series.length > 1) {
+        option.legend = legend(ctx);
+        option.grid.top = 36;
+      }
+      if (showLabels) option.grid.right = 56;
+      chart.setOption(option);
+      truncatedNote(ctx, table);
+      return function () { chart.dispose(); };
+    },
+  });
+
+  // ---- pt-line-chart -------------------------------------------------------
+
+  var MAX_LINES = 8;
+
+  platform.defineComponent('pt-line-chart', {
+    render: function (ctx) {
+      var table = ctx.data();
+      var x = ctx.attr('x');
+      var ys = ctx.list('y');
+      var split = ctx.attr('series');
+      var labels = ctx.list('labels');
+      var format = ctx.attr('format');
+      addTitle(ctx);
+      if (!table.rows.length) return empty(ctx);
+      var chart = startChart(ctx);
+      if (!chart) return;
+      var c = ctx.theme.color;
+      var categories = [];
+      var index = {};
+      table.rows.forEach(function (r) {
+        var key = String(r[x]);
+        if (!(key in index)) {
+          index[key] = categories.length;
+          categories.push(key);
+        }
+      });
+      var lines = [];
+      if (split) {
+        var y = ys[0];
+        var totals = {};
+        var values = {};
+        table.rows.forEach(function (r) {
+          var name = r[split] === null || r[split] === undefined || r[split] === '' ? '–' : String(r[split]);
+          if (!values[name]) {
+            values[name] = categories.map(function () { return null; });
+            totals[name] = 0;
+          }
+          var v = toNumber(r[y]);
+          var i = index[String(r[x])];
+          values[name][i] = (values[name][i] || 0) + (v || 0);
+          totals[name] += v || 0;
+        });
+        var names = Object.keys(values).sort(function (a, b) { return totals[b] - totals[a]; });
+        var keep = names.length > MAX_LINES ? names.slice(0, MAX_LINES - 1) : names;
+        keep.forEach(function (name) { lines.push({ name: name, data: values[name] }); });
+        if (names.length > keep.length) {
+          var other = categories.map(function () { return 0; });
+          names.slice(keep.length).forEach(function (name) {
+            values[name].forEach(function (v, i) { other[i] += v || 0; });
+          });
+          lines.push({ name: 'Other', data: other });
+        }
+      } else {
+        ys.forEach(function (col, n) {
+          var data = categories.map(function () { return null; });
+          table.rows.forEach(function (r) { data[index[String(r[x])]] = toNumber(r[col]); });
+          lines.push({ name: labels[n] || col, data: data });
+        });
+      }
+      var direct = lines.length >= 2 && lines.length <= 4;
+      var area = ctx.bool('area', false) && lines.length === 1;
+      var dateLabel = isDateType(columnType(table, x)) ? shortDate(ctx) : null;
+      var option = baseOption(ctx);
+      option.xAxis = {
+        type: 'category',
+        data: categories,
+        boundaryGap: false,
+        axisLine: { lineStyle: { color: c.line } },
+        axisTick: { show: false },
+        axisLabel: { color: c.muted, hideOverlap: true, formatter: dateLabel || undefined },
+      };
+      option.yAxis = {
+        type: 'value',
+        axisLabel: { formatter: axisFormat(ctx, format), color: c.muted, hideOverlap: true },
+        splitLine: { lineStyle: { color: c.line } },
+      };
+      option.series = lines.map(function (line) {
+        return {
+          name: line.name,
+          type: 'line',
+          data: line.data,
+          showSymbol: false,
+          symbolSize: 8,
+          lineStyle: { width: 2 },
+          emphasis: { focus: 'series' },
+          areaStyle: area ? { opacity: 0.12 } : undefined,
+          endLabel: direct ? { show: true, formatter: '{a}', color: c.ink, fontSize: 11 } : undefined,
+          labelLayout: direct ? { moveOverlap: 'shiftY' } : undefined,
+        };
+      });
+      option.tooltip.trigger = 'axis';
+      option.tooltip.axisPointer = { type: 'line', lineStyle: { color: c.muted, type: 'dashed' } };
+      option.tooltip.valueFormatter = function (v) { return ctx.format(v, format); };
+      if (dateLabel) {
+        option.tooltip.formatter = undefined;
+        option.xAxis.axisPointer = { label: { formatter: function (p) { return dateLabel(p.value); } } };
+      }
+      if (lines.length > 1) {
+        option.legend = legend(ctx);
+        option.grid.top = 36;
+      }
+      if (direct) option.grid.right = 96;
+      chart.setOption(option);
+      truncatedNote(ctx, table);
+      return function () { chart.dispose(); };
+    },
+  });
+
+  // ---- pt-table ------------------------------------------------------------
+
+  platform.defineComponent('pt-table', {
+    render: function (ctx) {
+      var table = ctx.data();
+      var columns = ctx.list('columns');
+      if (!columns.length) columns = table.columns.map(function (col) { return col.name; });
+      var headers = ctx.list('headers');
+      var formats = {};
+      ctx.list('formats').forEach(function (pair) {
+        var i = pair.indexOf(':');
+        if (i > 0) formats[pair.slice(0, i).trim()] = pair.slice(i + 1).trim();
+      });
+      var numeric = {};
+      columns.forEach(function (col) {
+        var f = formats[col];
+        numeric[col] = isNumericType(columnType(table, col)) || (f && f !== 'text' && f !== 'date' && f !== 'datetime' && f !== 'month');
+      });
+      var maxRows = ctx.number('max-rows', 50);
+      var state = { sort: null, dir: 1, query: '', all: false };
+      var details = {};
+      ctx.list('details').forEach(function (pair) {
+        var i = pair.indexOf(':');
+        if (i > 0) details[pair.slice(0, i).trim()] = pair.slice(i + 1).trim();
+      });
+      var chips = {};
+      ctx.list('chips').forEach(function (col) { chips[col] = true; });
+      var highlight = ctx.attr('highlight');
+
+      addTitle(ctx);
+      var wrap = document.createElement('div');
+      wrap.className = ctx.bool('dense', false) ? 'pt-table pt-dense' : 'pt-table';
+      ctx.el.appendChild(wrap);
+
+      if (ctx.bool('search', false)) {
+        var tools = document.createElement('div');
+        tools.className = 'pt-table-tools';
+        var input = document.createElement('input');
+        input.type = 'search';
+        input.placeholder = 'Search';
+        input.setAttribute('aria-label', 'Search the table');
+        input.addEventListener('input', function () {
+          state.query = input.value.trim().toLowerCase();
+          draw();
+        });
+        tools.appendChild(input);
+        wrap.appendChild(tools);
+      }
+      var el = document.createElement('table');
+      var thead = document.createElement('thead');
+      var tbody = document.createElement('tbody');
+      el.appendChild(thead);
+      el.appendChild(tbody);
+      wrap.appendChild(el);
+      var more = document.createElement('button');
+      more.type = 'button';
+      more.className = 'pt-table-more';
+      more.addEventListener('click', function () {
+        state.all = true;
+        draw();
+      });
+
+      function header() {
+        thead.textContent = '';
+        var tr = document.createElement('tr');
+        columns.forEach(function (col, i) {
+          var th = document.createElement('th');
+          if (numeric[col]) th.className = 'num';
+          th.setAttribute('aria-sort', state.sort === col ? (state.dir > 0 ? 'ascending' : 'descending') : 'none');
+          var b = document.createElement('button');
+          b.type = 'button';
+          b.textContent = headers[i] || col;
+          var mark = document.createElement('span');
+          mark.className = 'pt-sort';
+          mark.textContent = state.sort === col ? (state.dir > 0 ? '▲' : '▼') : '';
+          b.appendChild(mark);
+          b.addEventListener('click', function () {
+            if (state.sort === col) state.dir = -state.dir;
+            else {
+              state.sort = col;
+              state.dir = numeric[col] ? -1 : 1;
+            }
+            draw();
+          });
+          th.appendChild(b);
+          tr.appendChild(th);
+        });
+        thead.appendChild(tr);
+      }
+
+      function draw() {
+        header();
+        var rows = table.rows;
+        if (state.query) {
+          rows = rows.filter(function (r) {
+            return columns.concat(Object.keys(details).map(function (k) { return details[k]; })).some(function (col) {
+              return String(r[col] === null || r[col] === undefined ? '' : r[col]).toLowerCase().indexOf(state.query) >= 0;
+            });
+          });
+        }
+        if (state.sort) {
+          var col = state.sort;
+          rows = rows.slice().sort(function (a, b) {
+            var x = a[col];
+            var y = b[col];
+            if (numeric[col]) return ((toNumber(x) || 0) - (toNumber(y) || 0)) * state.dir;
+            return String(x === null || x === undefined ? '' : x).localeCompare(String(y === null || y === undefined ? '' : y), ctx.locale) * state.dir;
+          });
+        }
+        var shown = state.all ? rows : rows.slice(0, maxRows);
+        tbody.textContent = '';
+        shown.forEach(function (r) {
+          var tr = document.createElement('tr');
+          if (highlight && ctx.test(highlight, r)) tr.className = 'pt-highlight';
+          columns.forEach(function (col) {
+            var td = document.createElement('td');
+            if (numeric[col]) td.className = 'num';
+            var text = ctx.format(r[col], formats[col]);
+            if (chips[col] && r[col] !== null && r[col] !== undefined && r[col] !== '') {
+              var chip = document.createElement('span');
+              chip.className = 'chip';
+              chip.textContent = text;
+              td.appendChild(chip);
+            } else {
+              td.textContent = text;
+            }
+            var sub = details[col];
+            if (sub && r[sub] !== null && r[sub] !== undefined && r[sub] !== '') {
+              var small = document.createElement('span');
+              small.className = 'pt-cell-sub';
+              small.textContent = String(r[sub]);
+              td.appendChild(small);
+            }
+            tr.appendChild(td);
+          });
+          tbody.appendChild(tr);
+        });
+        if (!shown.length) {
+          var tr = document.createElement('tr');
+          var td = document.createElement('td');
+          td.colSpan = columns.length;
+          td.className = 'pt-empty';
+          td.textContent = state.query ? 'No rows match the search.' : 'No data for this selection.';
+          tr.appendChild(td);
+          tbody.appendChild(tr);
+        }
+        if (rows.length > shown.length) {
+          more.textContent = 'Show all ' + rows.length + ' rows';
+          if (!more.isConnected) wrap.appendChild(more);
+        } else if (more.isConnected) {
+          more.remove();
+        }
+      }
+
+      draw();
+      truncatedNote(ctx, table);
+    },
+  });
+
+  // ---- pt-tree -------------------------------------------------------------
+
+  platform.defineComponent('pt-tree', {
+    render: function (ctx) {
+      var table = ctx.data();
+      var levels = ctx.list('levels');
+      var valueCol = ctx.attr('value');
+      var format = ctx.attr('format') || 'num';
+      var rootLabel = ctx.attr('root');
+      var headers = ctx.list('headers');
+      var openLevels = ctx.number('open-levels', 99);
+
+      // Build the tree in the order rows arrive.
+      var root = { label: rootLabel || '', value: 0, children: [], index: {}, depth: 0, key: 'root' };
+      table.rows.forEach(function (r) {
+        var v = toNumber(r[valueCol]) || 0;
+        var node = root;
+        node.value += v;
+        levels.forEach(function (col) {
+          var label = r[col];
+          if (label === null || label === undefined || label === '') return;
+          label = String(label);
+          var child = node.index[label];
+          if (!child) {
+            child = { label: label, value: 0, children: [], index: {}, depth: node.depth + 1, key: node.key + '/' + label, parent: node };
+            node.index[label] = child;
+            node.children.push(child);
+          }
+          child.value += v;
+          node = child;
+        });
+      });
+
+      // Bars take the color of their branch: the first level that splits into several groups.
+      var palette = ctx.theme.series;
+      var branchDepth = root.children.length > 1 ? 1 : 2;
+      var branches = {};
+      var nextColor = 0;
+      function colorOf(node) {
+        if (node.depth < branchDepth) return ctx.theme.color.accent;
+        var b = node;
+        while (b.depth > branchDepth) b = b.parent;
+        if (!(b.key in branches)) branches[b.key] = palette[nextColor++ % palette.length];
+        return branches[b.key];
+      }
+
+      var collapsed = {};
+      function setDefault(node) {
+        if (node.depth >= openLevels && node.children.length) collapsed[node.key] = true;
+        node.children.forEach(setDefault);
+      }
+      setDefault(root);
+
+      var title = ctx.attr('title');
+      if (title) {
+        var h = document.createElement('div');
+        h.className = 'pt-component-title';
+        h.textContent = title;
+        ctx.el.appendChild(h);
+      }
+      if (!table.rows.length) {
+        var e = document.createElement('div');
+        e.className = 'pt-empty';
+        e.textContent = 'No data for this selection.';
+        ctx.el.appendChild(e);
+        return;
+      }
+
+      var wrap = document.createElement('div');
+      wrap.className = 'pt-tree';
+      var tools = document.createElement('div');
+      tools.className = 'pt-tree-tools';
+      var openAll = document.createElement('button');
+      openAll.type = 'button';
+      openAll.textContent = 'Expand all';
+      var closeAll = document.createElement('button');
+      closeAll.type = 'button';
+      closeAll.textContent = 'Collapse all';
+      tools.appendChild(openAll);
+      tools.appendChild(closeAll);
+      wrap.appendChild(tools);
+      var el = document.createElement('table');
+      var thead = document.createElement('thead');
+      var hr = document.createElement('tr');
+      [headers[0] || 'Level', headers[1] || 'Value', headers[2] || '% of total', headers[3] || '% of parent', ''].forEach(function (text, i) {
+        var th = document.createElement('th');
+        th.textContent = text;
+        if (i > 0 && i < 4) th.className = 'num';
+        hr.appendChild(th);
+      });
+      thead.appendChild(hr);
+      el.appendChild(thead);
+      var tbody = document.createElement('tbody');
+      el.appendChild(tbody);
+      wrap.appendChild(el);
+      ctx.el.appendChild(wrap);
+
+      var total = root.value;
+      var max = Math.max(total, 1);
+      function draw() {
+        tbody.textContent = '';
+        function addRow(node, depth) {
+          var tr = document.createElement('tr');
+          tr.className = 'pt-depth-' + depth + (node.children.length ? ' pt-parent' : '');
+          var td = document.createElement('td');
+          var label = document.createElement('div');
+          label.className = 'pt-tree-label';
+          label.style.paddingLeft = (depth * 16) + 'px';
+          if (node.children.length) {
+            var b = document.createElement('button');
+            b.type = 'button';
+            var isOpen = !collapsed[node.key];
+            b.textContent = isOpen ? '▾' : '▸';
+            b.setAttribute('aria-expanded', String(isOpen));
+            b.setAttribute('aria-label', (isOpen ? 'Collapse ' : 'Expand ') + node.label);
+            b.addEventListener('click', function () {
+              collapsed[node.key] = !collapsed[node.key];
+              draw();
+            });
+            label.appendChild(b);
+          } else {
+            var sp = document.createElement('span');
+            sp.className = 'pt-tree-spacer';
+            label.appendChild(sp);
+          }
+          var text = document.createElement('span');
+          text.textContent = node.label;
+          label.appendChild(text);
+          td.appendChild(label);
+          tr.appendChild(td);
+          var parentValue = node.parent ? node.parent.value : null;
+          [ctx.format(node.value, format),
+           total ? ctx.format(node.value / total, 'ratio') : '–',
+           node.parent && node.parent !== root || (node.parent === root && rootLabel) ? (parentValue ? ctx.format(node.value / parentValue, 'ratio') : '–') : ''
+          ].forEach(function (value) {
+            var c = document.createElement('td');
+            c.className = 'num';
+            c.textContent = value;
+            tr.appendChild(c);
+          });
+          var barCell = document.createElement('td');
+          barCell.className = 'pt-tree-bar';
+          var track = document.createElement('div');
+          track.className = 'pt-tree-track';
+          var fill = document.createElement('div');
+          fill.className = 'pt-tree-fill';
+          fill.style.width = Math.max(0, (node.value / max) * 100) + '%';
+          fill.style.background = colorOf(node);
+          if (depth > branchDepth) fill.style.opacity = '0.65';
+          track.appendChild(fill);
+          barCell.appendChild(track);
+          tr.appendChild(barCell);
+          tbody.appendChild(tr);
+          if (!collapsed[node.key]) node.children.forEach(function (child) { addRow(child, depth + 1); });
+        }
+        if (rootLabel) addRow(root, 0);
+        else root.children.forEach(function (child) { addRow(child, 0); });
+      }
+      openAll.addEventListener('click', function () {
+        collapsed = {};
+        draw();
+      });
+      closeAll.addEventListener('click', function () {
+        function close(node) {
+          if (node.children.length && node !== root) collapsed[node.key] = true;
+          node.children.forEach(close);
+        }
+        collapsed = {};
+        close(root);
+        draw();
+      });
+      draw();
+      truncatedNote(ctx, table);
+    },
+  });
+})();
