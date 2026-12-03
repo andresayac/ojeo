@@ -2,6 +2,7 @@ import { serve } from '@hono/node-server';
 import { loadConfig, loadDotEnv } from './config.js';
 import { createApp } from './app.js';
 import { openRuntime } from './runtime.js';
+import { createSmtpMailer } from './mail.js';
 
 loadDotEnv();
 const config = loadConfig();
@@ -14,13 +15,19 @@ const { app, close } = createApp(
     timeZone: config.timeZone,
     publicUrl: config.publicUrl,
   },
-  { host: config.host, locale: config.locale, ...(config.allowedHosts ? { allowedHosts: config.allowedHosts } : {}) },
+  {
+    host: config.host,
+    locale: config.locale,
+    ...(config.allowedHosts ? { allowedHosts: config.allowedHosts } : {}),
+    ...(config.mail ? { mailer: createSmtpMailer(config.mail) } : {}),
+  },
 );
 
 const server = serve({ fetch: app.fetch, hostname: config.host, port: config.port }, (info) => {
   console.log(`Dashboard platform on http://${config.host}:${info.port}  (MCP: /mcp)`);
   console.log(`Plugins: ${runtime.plugins.list().map((p) => p.name).join(', ') || 'none'}`);
   if (!config.databaseUrl) console.log(`Embedded database in ${config.dataDir}`);
+  console.log(config.mail ? `Email: sending through ${new URL(config.mail.smtpUrl).host}` : 'Email: off (invitation and reset links are shown to copy)');
 });
 
 let stopping = false;

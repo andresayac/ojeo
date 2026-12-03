@@ -1,40 +1,31 @@
-import type { Context, Hono } from 'hono';
-import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
+import type { Hono } from 'hono';
+import { deleteCookie, getCookie } from 'hono/cookie';
 import { issueToken, listTokens, revokeToken } from '../admin.js';
+import {
+  acceptInvitation,
+  adminScope,
+  allowResetRequest,
+  createPasswordReset,
+  readInvitation,
+  readPasswordReset,
+  resetPassword,
+} from '../access.js';
 import { Dashboards, type PlatformServices, type VersionKind, type Visibility } from '../dashboards/service.js';
-import { isUserError } from '../errors.js';
-import { readSession, SESSION_COOKIE, signIn, signOut, switchTeam, type Session } from '../sessions.js';
+import { resetMail, trySend, type Mailer } from '../mail.js';
+import { openSession, readSession, SESSION_COOKIE, signIn, signOut, switchTeam, type Session } from '../sessions.js';
+import { adminRoutes } from './admin-api.js';
+import { body, fail, setSessionCookie, str, type ApiApp, type Ctx } from './common.js';
 
 /** JSON API used by the web app. Every call is scoped to the session's active team. */
 
 export interface ApiOptions {
   publicUrl: string;
   locale: string;
-}
-
-type Ctx = Context<{ Variables: { parsedBody?: unknown; session?: Session } }>;
-
-async function body(c: Ctx): Promise<Record<string, unknown>> {
-  const parsed = c.get('parsedBody');
-  if (parsed && typeof parsed === 'object') return parsed as Record<string, unknown>;
-  try {
-    const value: unknown = await c.req.json();
-    return value && typeof value === 'object' ? (value as Record<string, unknown>) : {};
-  } catch {
-    return {};
-  }
-}
-
-function fail(c: Ctx, err: unknown) {
-  if (isUserError(err)) {
-    return c.json({ error: err.message }, err.kind === 'not_found' ? 404 : err.kind === 'forbidden' ? 403 : 400);
-  }
-  console.error('[api]', err);
-  return c.json({ error: 'Unexpected server error.' }, 500);
+  mailer?: Mailer | undefined;
 }
 
 export function apiRoutes(root: Hono, services: PlatformServices, options: ApiOptions) {
-  const app = root as unknown as Hono<{ Variables: { parsedBody?: unknown; session?: Session } }>;
+  const app = root as unknown as ApiApp;
   const db = services.db;
   const secure = options.publicUrl.startsWith('https://');
   const allowedOrigins = new Set([new URL(options.publicUrl).origin]);
@@ -62,14 +53,81 @@ export function apiRoutes(root: Hono, services: PlatformServices, options: ApiOp
     const password = typeof b['password'] === 'string' ? b['password'] : '';
     const result = email && password ? await signIn(db, email, password) : null;
     if (!result) return c.json({ error: 'Wrong email or password.' }, 401);
-    setCookie(c, SESSION_COOKIE, result.token, {
-      httpOnly: true,
-      sameSite: 'Lax',
-      secure,
-      path: '/',
-      expires: result.expires,
-    });
+    setSessionCookie(c, result, secure);
     return c.json({ ok: true });
+  });
+
+  /** Public: whether this installation sends email, so the sign-in page offers recovery. */
+  app.get('/api/auth/options', (c) => c.json({ mail: Boolean(options.mailer) }));
+
+  /** Always answers the same, so it does not reveal who has an account. */
+  app.post('/api/auth/forgot', async (c) => {
+    const email = (str(await body(c), 'email') ?? '').trim().toLowerCase();
+    if (!options.mailer) return c.json({ ok: true, mail: false });
+    if (email && allowResetRequest(email)) {
+      // Not awaited: the answer takes the same time whether or not the person exists.
+      void (async () => {
+        try {
+          const reset = await createPasswordReset(db, email);
+          if (reset) {
+            await trySend(options.mailer, resetMail({ to: reset.email, url: `${options.publicUrl}/reset/${reset.token}`, expiresAt: reset.expiresAt }));
+          }
+        } catch (err) {
+          console.error('[auth] password reset', err);
+        }
+      })();
+    }
+    return c.json({ ok: true, mail: true });
+  });
+
+  app.get('/api/auth/reset/:token', async (c) => {
+    const found = await readPasswordReset(db, c.req.param('token'));
+    if (!found) return c.json({ error: 'This link does not work anymore. Ask for a new one.' }, 404);
+    return c.json({ email: found.email });
+  });
+
+  app.post('/api/auth/reset', async (c) => {
+    const b = await body(c);
+    try {
+      const done = await resetPassword(db, str(b, 'token') ?? '', str(b, 'password') ?? '');
+      return c.json({ ok: true, email: done.email });
+    } catch (err) {
+      return fail(c, err);
+    }
+  });
+
+  app.get('/api/invitations/:token', async (c) => {
+    const inv = await readInvitation(db, c.req.param('token'));
+    if (!inv) return c.json({ error: 'This invitation does not exist or was withdrawn.' }, 404);
+    const s = c.get('session');
+    return c.json({
+      email: inv.email,
+      kind: inv.kind,
+      role: inv.role,
+      team: inv.team,
+      organization: inv.organization,
+      invited_by: inv.invitedBy,
+      expires_at: inv.expiresAt,
+      status: inv.status,
+      account_exists: inv.accountExists,
+      signed_in_as: s?.email ?? null,
+    });
+  });
+
+  app.post('/api/invitations/:token/accept', async (c) => {
+    const s = c.get('session');
+    const b = await body(c);
+    try {
+      if (s) {
+        await acceptInvitation(db, c.req.param('token'), { userId: s.userId, email: s.email });
+        return c.json({ ok: true });
+      }
+      const done = await acceptInvitation(db, c.req.param('token'), { name: str(b, 'name') ?? '', password: str(b, 'password') ?? '' });
+      setSessionCookie(c, await openSession(db, done.userId), secure);
+      return c.json({ ok: true });
+    } catch (err) {
+      return fail(c, err);
+    }
   });
 
   app.post('/api/auth/logout', async (c) => {
@@ -79,10 +137,16 @@ export function apiRoutes(root: Hono, services: PlatformServices, options: ApiOp
     return c.json({ ok: true });
   });
 
-  app.get('/api/me', (c) => {
+  app.get('/api/me', async (c) => {
     const s = needSession(c);
     if (!s) return c.json({ error: 'Not signed in.' }, 401);
+    const scope = await adminScope(db, s.userId);
     return c.json({
+      admin: {
+        installation: scope.installation,
+        organizations: scope.organizations.map((o) => ({ id: o.slug, name: o.name })),
+        teams: scope.teams.map((t) => ({ id: t.ref, name: t.name, organization: t.organization })),
+      },
       user: { name: s.name, email: s.email },
       teams: s.teams.map(({ ref, name, organization, role }) => ({ id: ref, name, organization, role })),
       active_team: s.principal ? `${s.principal.organizationSlug}/${s.principal.teamSlug}` : null,
@@ -198,4 +262,6 @@ export function apiRoutes(root: Hono, services: PlatformServices, options: ApiOp
       return fail(c, err);
     }
   });
+
+  adminRoutes(app, services, { publicUrl: options.publicUrl, mailer: options.mailer });
 }

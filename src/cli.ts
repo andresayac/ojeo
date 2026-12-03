@@ -25,6 +25,7 @@ import {
   type Role,
 } from './admin.js';
 import { createClickHouseConnector } from './connectors/clickhouse.js';
+import { addOrganizationAdmin, createPasswordReset, listPeopleAdmins, removeOrganizationAdmin, setInstallationAdmin } from './access.js';
 
 const HELP = `Dashboard platform administration
 
@@ -32,10 +33,15 @@ Usage: npm run cli -- <command> [options]
 
   show                                   Organizations, teams, members, areas, connections, plugins, tokens
   org create --name <text> [--id <id>]
+  org admin-add --org <id> --email <email>      Appoint an organization admin
+  org admin-remove --org <id> --email <email>
   team create --org <id> --name <text> [--id <id>]
   team rename --team <org/team> [--id <id>] [--name <text>]
   user create --email <email> --name <text>
   user password --email <email>          Asks for the new password (or reads USER_PASSWORD)
+  user reset-link --email <email>        Prints a one-time link to set a new password
+  admin grant --email <email>            Makes the person an installation admin
+  admin revoke --email <email>
   member set --team <org/team> --email <email> --role lead|editor|viewer
   member remove --team <org/team> --email <email>
   area create --team <org/team> --name <text> [--id <id>]
@@ -158,6 +164,34 @@ async function run(rt: Runtime, command: string, action: string | undefined, fla
       if (data.people.length) {
         console.log(`\nPeople: ${data.people.map((p) => `${p.name} <${p.email}>${p.has_password ? '' : ' (no password)'}`).join(', ')}`);
       }
+      const admins = await listPeopleAdmins(rt.db);
+      console.log(`Installation admins: ${admins.installation.join(', ') || '(none: grant one with admin grant --email ...)'}`);
+      for (const [org, emails] of Object.entries(admins.organizations)) console.log(`Admins of ${org}: ${emails.join(', ')}`);
+      return;
+    }
+    case 'admin grant':
+    case 'admin revoke': {
+      const email = need(flags, 'email');
+      await setInstallationAdmin(rt.db, { email, admin: action === 'grant' });
+      console.log(action === 'grant' ? `${email} is an installation admin.` : `${email} is no longer an installation admin.`);
+      return;
+    }
+    case 'org admin-add': {
+      await addOrganizationAdmin(rt.db, { organization: need(flags, 'org'), email: need(flags, 'email') });
+      console.log(`${flags.email} is an admin of ${flags.org}.`);
+      return;
+    }
+    case 'org admin-remove': {
+      await removeOrganizationAdmin(rt.db, { organization: need(flags, 'org'), email: need(flags, 'email') });
+      console.log(`${flags.email} is no longer an admin of ${flags.org}.`);
+      return;
+    }
+    case 'user reset-link': {
+      const email = need(flags, 'email');
+      const reset = await createPasswordReset(rt.db, email);
+      if (!reset) throw new UserError(`Nobody has the email ${email}.`);
+      console.log(`Send this link to ${reset.email}. It works once, until ${reset.expiresAt.toISOString()}:`);
+      console.log(`  ${rt.config.publicUrl}/reset/${reset.token}`);
       return;
     }
     case 'org create': {

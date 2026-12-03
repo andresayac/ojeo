@@ -4,7 +4,7 @@ An open source platform to build dashboards and analyze data with AI, with organ
 
 ## Status
 
-Delivery 1: phases 1, 2 and 3 done. The admin screens, password recovery and the Docker installation are still to do.
+Delivery 1: phases 1, 2 and 3 done, plus administration and password recovery. The Docker installation is still to do.
 
 **Phase 1, MCP server and data**
 
@@ -28,10 +28,17 @@ Delivery 1: phases 1, 2 and 3 done. The admin screens, password recovery and the
 - New components: `pt-tree` (nested levels that expand and collapse, with % of total and % of parent), and in `pt-table` details under a cell, chips, row highlights and a dense layout for many columns.
 - Dashboard data is cached for 5 minutes per team, dataset version and parameters. **Refresh** skips the cache.
 
+**Administration**
+
+- Installation admins create organizations and invite their admins; organization admins create and rename teams; team leads manage members, areas, connections and plugins.
+- People join by invitation. The link goes by email, or the admin copies it when the installation has no email.
+- Password recovery by email, or with a one-time link from an installation admin.
+- A team always keeps at least one lead, and an organization at least one admin.
+- Connections are checked before saving: the platform lists the databases the credential reaches and the lead chooses the team's.
+
 **Still to do in delivery 1**
 
-- Admin screens (organizations, teams, invitations) and password recovery by email; today the command line covers them.
-- Installation with `docker compose up`.
+- Installation with `docker compose up`, creating the first installation admin.
 
 ## Try it
 
@@ -45,11 +52,13 @@ npm run cli -- team create --org acme --name "Sales"
 npm run cli -- user create --email you@example.com --name "Your name"
 npm run cli -- user password --email you@example.com
 npm run cli -- member set --team acme/sales --email you@example.com --role lead
-npm run cli -- connection create --team acme/sales --name replica --url http://HOST:8123 --user USER --databases db1,db2
+npm run cli -- admin grant --email you@example.com
 npm run dev
 ```
 
-Open http://127.0.0.1:4000, sign in, and use **Connect Claude** to create a token and get the command for Claude Code:
+Open http://127.0.0.1:4000 and sign in. In **Admin** you create teams, invite people, register the ClickHouse connection and choose its databases. Everything also works from the command line (below).
+
+Use **Connect Claude** to create a token and get the command for Claude Code:
 
 ```bash
 claude mcp add --transport http dashboards http://127.0.0.1:4000/mcp --header "Authorization: Bearer pt_..."
@@ -67,7 +76,9 @@ Without `DATABASE_URL` an embedded PostgreSQL keeps its files in `./data`. Only 
 |---|---|
 | `show` | Organizations, teams, members, areas, connections, plugins and tokens |
 | `org create`, `team create`, `team rename` | Create an organization or a team, or change a team's id or name |
-| `user create`, `user password` | Create a person and set their password |
+| `org admin-add`, `org admin-remove` | Appoint or remove an organization admin |
+| `admin grant`, `admin revoke` | Make a person an installation admin, or stop it |
+| `user create`, `user password`, `user reset-link` | Create a person, set their password, or print a one-time link to set it |
 | `member set`, `member remove` | Give a role in a team (lead, editor, viewer) or remove it |
 | `area create`, `area add` | Create an area in a team and add people to it |
 | `token create`, `token revoke` | Personal tokens for the MCP server |
@@ -111,6 +122,7 @@ Copy `.env.example` to `.env`.
 | `PLUGINS_DIR` | Folder with the installed plugins. Default `./plugins` |
 | `TIMEZONE` | Time zone that defines "today" for date filters. Default `UTC` |
 | `LOCALE` | Number and date format in dashboards. Default `en-US` |
+| `SMTP_URL`, `MAIL_FROM` | Outgoing mail for invitations and password recovery, e.g. `smtps://user:password@smtp.example.com:465`. Without them, admins copy the links |
 
 ## Plugins
 
@@ -118,7 +130,7 @@ A plugin is a folder in `plugins/` with a `plugin.json` manifest and a browser s
 
 ## Tests
 
-`npm test` runs the suite without external services: SQL checks, template language, dashboard validation, the web API with sessions and permissions, and the MCP server end to end with two teams.
+`npm test` runs the suite without external services: SQL checks, template language, dashboard validation, the web API with sessions and permissions, administration, invitations and password recovery, and the MCP server end to end with two teams.
 
 Against a test ClickHouse (never production: it creates and drops `pt_*` objects):
 
@@ -139,7 +151,8 @@ CLICKHOUSE_TEST_URL=http://127.0.0.1:18123 CLICKHOUSE_TEST_USER=admin CLICKHOUSE
 | `src/shared/template.ts` | Template language shared by the server and the frame |
 | `src/http/` | Web API, static files and the sandboxed frame |
 | `src/connectors/` | Data connectors: ClickHouse now, MySQL next |
-| `src/admin.ts`, `src/cli.ts` | Administration |
+| `src/admin.ts`, `src/access.ts`, `src/cli.ts` | Administration: who manages what, invitations, password recovery, command line |
+| `src/mail.ts` | Outgoing mail |
 | `web/src/` | Web app (React) |
 | `web/frame/` | Script that draws dashboards inside the frame |
 | `plugins/` | Installed plugins |

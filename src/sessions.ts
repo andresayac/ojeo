@@ -73,8 +73,8 @@ export async function teamsOf(db: Db, userId: string): Promise<TeamMembership[]>
 export async function signIn(db: Db, emailInput: string, password: string): Promise<{ token: string; expires: Date } | null> {
   const email = emailInput.trim().toLowerCase();
   if (isLocked(email)) return null;
-  const rows = await db.query<{ id: string; password_hash: string | null; last_team_id: string | null }>(
-    'SELECT id, password_hash, last_team_id FROM users WHERE email = $1',
+  const rows = await db.query<{ id: string; password_hash: string | null }>(
+    'SELECT id, password_hash FROM users WHERE email = $1',
     [email],
   );
   const user = rows[0];
@@ -85,12 +85,18 @@ export async function signIn(db: Db, emailInput: string, password: string): Prom
     return null;
   }
   failures.delete(email);
-  const teams = await teamsOf(db, user.id);
+  return openSession(db, user.id);
+}
+
+/** Opens a session for someone already identified, in their last team (or their first one). */
+export async function openSession(db: Db, userId: string): Promise<{ token: string; expires: Date }> {
+  const last = await db.query<{ last_team_id: string | null }>('SELECT last_team_id FROM users WHERE id = $1', [userId]);
+  const teams = await teamsOf(db, userId);
   const token = randomBytes(32).toString('base64url');
   const expires = new Date(Date.now() + SESSION_DAYS * 86_400_000);
   await db.query(
     'INSERT INTO sessions (id, user_id, token_hash, active_team_id, expires_at) VALUES ($1, $2, $3, $4, $5)',
-    [randomUUID(), user.id, hashToken(token), (teams.find((t) => t.id === user.last_team_id) ?? teams[0])?.id ?? null, expires],
+    [randomUUID(), userId, hashToken(token), (teams.find((t) => t.id === last[0]?.last_team_id) ?? teams[0])?.id ?? null, expires],
   );
   return { token, expires };
 }

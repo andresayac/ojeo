@@ -1,0 +1,741 @@
+import { useState, type FormEvent } from 'react';
+import { admin, type Delivery, type Invitation, type Me, type Role, type TeamAdmin } from '../api';
+import { t, type MessageKey } from '../i18n';
+import { Link, navigate, useLocation } from '../router';
+import { DeliveryNote, ErrorText, formatDate, useAction, useLoad } from '../ui';
+
+const ROLES: Role[] = ['lead', 'editor', 'viewer'];
+const TABS = ['members', 'areas', 'connections', 'plugins'] as const;
+type Tab = (typeof TABS)[number];
+
+/** A team's administration: members, areas, connections and plugins. */
+export function AdminTeam({ team, me, onChanged }: { team: string; me: Me; onChanged: () => Promise<void> }) {
+  const { query } = useLocation();
+  const tab: Tab = (TABS as readonly string[]).includes(query.get('tab') ?? '') ? (query.get('tab') as Tab) : 'members';
+  const { data, error, reload } = useLoad(() => admin.team(team), [team]);
+
+  if (error) return <div className="empty">{error}</div>;
+  if (!data) return <div className="center muted">{t('app.loading')}</div>;
+
+  const refresh = async () => {
+    await reload();
+    await onChanged();
+  };
+
+  return (
+    <section className="page">
+      <div className="crumbs">
+        <Link href="/admin">{t('admin.title')}</Link>
+        {data.can_manage_organization && (
+          <>
+            {' / '}
+            <Link href={`/admin/o/${data.organization.id}`}>{data.organization.name}</Link>
+          </>
+        )}
+      </div>
+      <div className="page-head">
+        <div>
+          <h1>{data.name}</h1>
+          <p className="muted">{t('team.subtitle', { organization: data.organization.name })}</p>
+        </div>
+      </div>
+      <div className="seg" role="tablist" aria-label={t('team.sections')}>
+        {TABS.map((key) => (
+          <button
+            key={key}
+            type="button"
+            role="tab"
+            aria-selected={tab === key}
+            onClick={() => navigate(`/admin/t/${team}${key === 'members' ? '' : `?tab=${key}`}`, { replace: true })}
+          >
+            {t(`team.tab.${key}` as MessageKey)}
+          </button>
+        ))}
+      </div>
+      {tab === 'members' && <Members team={team} data={data} me={me} reload={refresh} />}
+      {tab === 'areas' && <Areas team={team} data={data} reload={reload} />}
+      {tab === 'connections' && <Connections team={team} data={data} reload={reload} />}
+      {tab === 'plugins' && <Plugins team={team} data={data} reload={reload} />}
+    </section>
+  );
+}
+
+export function PendingInvitations(props: {
+  invitations: Invitation[];
+  busy: boolean;
+  mail: boolean;
+  onRenew: (id: string) => void;
+  onWithdraw: (id: string) => void;
+}) {
+  if (!props.invitations.length) return null;
+  return (
+    <div className="stack">
+      <h3 className="subhead">{t('invite.pending')}</h3>
+      <ul className="link-list">
+        {props.invitations.map((inv) => (
+          <li key={inv.id}>
+            <span>
+              <strong>{inv.email}</strong>
+              {inv.role && <span className="muted small"> · {t(`role.${inv.role}` as MessageKey)}</span>}
+            </span>
+            {inv.expired ? (
+              <span className="tag warn">{t('invite.expiredTag')}</span>
+            ) : (
+              <span className="muted small">{t('invite.pendingMeta', { inviter: inv.invitedBy ?? '—', date: formatDate(inv.expiresAt) })}</span>
+            )}
+            <span className="row">
+              <button type="button" className="btn btn-small" disabled={props.busy} onClick={() => props.onRenew(inv.id)}>
+                {props.mail ? t('invite.resend') : t('invite.newLink')}
+              </button>
+              <button type="button" className="btn btn-small btn-ghost" disabled={props.busy} onClick={() => props.onWithdraw(inv.id)}>
+                {t('invite.withdraw')}
+              </button>
+            </span>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+// ------------------------------------------------------------------ members
+
+function Members({ team, data, me, reload }: { team: string; data: TeamAdmin; me: Me; reload: () => Promise<void> }) {
+  const [email, setEmail] = useState('');
+  const [role, setRole] = useState<Role>('viewer');
+  const [delivery, setDelivery] = useState<Delivery | null>(null);
+  const action = useAction();
+  const areaName = (id: string) => data.areas.find((a) => a.id === id)?.name ?? id;
+
+  const invite = (e: FormEvent) => {
+    e.preventDefault();
+    void action.run(async () => {
+      setDelivery(await admin.invite(team, email, role));
+      setEmail('');
+      await reload();
+    });
+  };
+
+  return (
+    <>
+      <div className="panel">
+        <h2>{t('team.invite.title')}</h2>
+        <form className="row" onSubmit={invite}>
+          <label className="field grow">
+            <span>{t('login.email')}</span>
+            <input type="email" required placeholder={t('common.emailPlaceholder')} value={email} onChange={(e) => setEmail(e.target.value)} />
+          </label>
+          <label className="field">
+            <span>{t('team.role')}</span>
+            <select value={role} onChange={(e) => setRole(e.target.value as Role)}>
+              {ROLES.map((r) => (
+                <option key={r} value={r}>
+                  {t(`role.${r}` as MessageKey)}
+                </option>
+              ))}
+            </select>
+          </label>
+          <button type="submit" className="btn btn-primary field-button" disabled={action.busy}>
+            {data.mail ? t('invite.send') : t('invite.createLink')}
+          </button>
+        </form>
+        <p className="muted small">{t('team.rolesHint')}</p>
+        {delivery && <DeliveryNote delivery={delivery} onClose={() => setDelivery(null)} />}
+        <PendingInvitations
+          invitations={data.invitations}
+          busy={action.busy}
+          mail={data.mail}
+          onRenew={(id) => void action.run(async () => {
+            setDelivery(await admin.renewInvitation(team, id));
+            await reload();
+          })}
+          onWithdraw={(id) => void action.run(async () => {
+            await admin.withdrawInvitation(team, id);
+            await reload();
+          })}
+        />
+      </div>
+
+      <div className="panel">
+        <h2>{t('team.members.title', { n: data.members.length })}</h2>
+        <ErrorText>{action.error}</ErrorText>
+        <div className="table-wrap">
+          <table className="admin-table">
+            <thead>
+              <tr>
+                <th>{t('admin.people.person')}</th>
+                <th>{t('team.role')}</th>
+                <th>{t('team.tab.areas')}</th>
+                <th aria-label={t('common.actions')} />
+              </tr>
+            </thead>
+            <tbody>
+              {data.members.map((m) => (
+                <tr key={m.email}>
+                  <td>
+                    <div className="stack-tight">
+                      <strong>
+                        {m.name}
+                        {m.email === me.user.email && <span className="muted"> ({t('team.you')})</span>}
+                      </strong>
+                      <span className="muted small">{m.email}</span>
+                      {!m.active && <span className="tag warn">{t('admin.people.noPassword')}</span>}
+                    </div>
+                  </td>
+                  <td>
+                    <select
+                      aria-label={t('team.roleOf', { name: m.name })}
+                      value={m.role}
+                      disabled={action.busy}
+                      onChange={(e) => {
+                        const next = e.target.value as Role;
+                        void action.run(async () => {
+                          await admin.setRole(team, m.email, next);
+                          await reload();
+                        });
+                      }}
+                    >
+                      {ROLES.map((r) => (
+                        <option key={r} value={r}>
+                          {t(`role.${r}` as MessageKey)}
+                        </option>
+                      ))}
+                    </select>
+                  </td>
+                  <td className="muted small">{m.areas.map(areaName).join(', ') || '—'}</td>
+                  <td className="actions">
+                    <button
+                      type="button"
+                      className="btn btn-small btn-ghost"
+                      disabled={action.busy}
+                      onClick={() => {
+                        if (!confirm(t('team.confirmRemove', { name: m.name, team: data.name }))) return;
+                        void action.run(async () => {
+                          await admin.removeMember(team, m.email);
+                          await reload();
+                        });
+                      }}
+                    >
+                      {t('common.remove')}
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </>
+  );
+}
+
+// -------------------------------------------------------------------- areas
+
+function Areas({ team, data, reload }: { team: string; data: TeamAdmin; reload: () => Promise<void> }) {
+  const [name, setName] = useState('');
+  const [renaming, setRenaming] = useState<{ id: string; name: string } | null>(null);
+  const [adding, setAdding] = useState<Record<string, string>>({});
+  const action = useAction();
+  const personName = (email: string) => data.members.find((m) => m.email === email)?.name ?? email;
+
+  const create = (e: FormEvent) => {
+    e.preventDefault();
+    void action.run(async () => {
+      await admin.createArea(team, name);
+      setName('');
+      await reload();
+    });
+  };
+
+  return (
+    <div className="panel">
+      <h2>{t('team.tab.areas')}</h2>
+      <p className="muted">{t('team.areas.intro')}</p>
+      <ErrorText>{action.error}</ErrorText>
+      {data.areas.length === 0 && <p className="muted">{t('team.areas.empty')}</p>}
+      <ul className="area-list">
+        {data.areas.map((area) => {
+          const candidates = data.members.filter((m) => !area.members.includes(m.email));
+          return (
+            <li key={area.id} className="stack">
+              {renaming?.id === area.id ? (
+                <form
+                  className="row"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    void action.run(async () => {
+                      await admin.renameArea(team, area.id, renaming.name);
+                      setRenaming(null);
+                      await reload();
+                    });
+                  }}
+                >
+                  <label className="field grow">
+                    <span>{t('team.areas.name')}</span>
+                    <input required value={renaming.name} onChange={(e) => setRenaming({ ...renaming, name: e.target.value })} />
+                  </label>
+                  <button type="submit" className="btn btn-primary field-button">
+                    {t('common.save')}
+                  </button>
+                  <button type="button" className="btn btn-ghost field-button" onClick={() => setRenaming(null)}>
+                    {t('common.cancel')}
+                  </button>
+                </form>
+              ) : (
+                <div className="row spread">
+                  <span>
+                    <strong>{area.name}</strong>{' '}
+                    <span className="muted small">{t('team.areas.meta', { people: area.members.length, dashboards: area.dashboards })}</span>
+                  </span>
+                  <span className="row">
+                    <button type="button" className="btn btn-small btn-ghost" onClick={() => setRenaming({ id: area.id, name: area.name })}>
+                      {t('org.rename')}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-small btn-ghost"
+                      disabled={action.busy}
+                      onClick={() => {
+                        if (!confirm(t('team.areas.confirmDelete', { name: area.name }))) return;
+                        void action.run(async () => {
+                          await admin.deleteArea(team, area.id);
+                          await reload();
+                        });
+                      }}
+                    >
+                      {t('common.delete')}
+                    </button>
+                  </span>
+                </div>
+              )}
+              <div className="chips">
+                {area.members.map((email) => (
+                  <span key={email} className="person-chip">
+                    {personName(email)}
+                    <button
+                      type="button"
+                      aria-label={t('team.areas.removePerson', { name: personName(email), area: area.name })}
+                      disabled={action.busy}
+                      onClick={() =>
+                        void action.run(async () => {
+                          await admin.removeFromArea(team, area.id, email);
+                          await reload();
+                        })
+                      }
+                    >
+                      ×
+                    </button>
+                  </span>
+                ))}
+                {candidates.length > 0 && (
+                  <form
+                    className="row"
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      const email = adding[area.id] ?? candidates[0]!.email;
+                      void action.run(async () => {
+                        await admin.addToArea(team, area.id, email);
+                        await reload();
+                      });
+                    }}
+                  >
+                    <select
+                      aria-label={t('team.areas.addTo', { area: area.name })}
+                      value={adding[area.id] ?? candidates[0]!.email}
+                      onChange={(e) => setAdding({ ...adding, [area.id]: e.target.value })}
+                    >
+                      {candidates.map((m) => (
+                        <option key={m.email} value={m.email}>
+                          {m.name}
+                        </option>
+                      ))}
+                    </select>
+                    <button type="submit" className="btn btn-small" disabled={action.busy}>
+                      {t('team.areas.add')}
+                    </button>
+                  </form>
+                )}
+              </div>
+            </li>
+          );
+        })}
+      </ul>
+      <form className="row" onSubmit={create}>
+        <label className="field grow">
+          <span>{t('team.areas.new')}</span>
+          <input required maxLength={120} value={name} onChange={(e) => setName(e.target.value)} />
+        </label>
+        <button type="submit" className="btn btn-primary field-button" disabled={action.busy}>
+          {t('common.create')}
+        </button>
+      </form>
+    </div>
+  );
+}
+
+// -------------------------------------------------------------- connections
+
+function DatabasePicker({ found, chosen, onChange }: { found: string[]; chosen: string[]; onChange: (next: string[]) => void }) {
+  return (
+    <fieldset className="check-grid">
+      <legend>{t('team.conn.choose')}</legend>
+      {found.map((db) => (
+        <label key={db} className="check">
+          <input
+            type="checkbox"
+            checked={chosen.includes(db)}
+            onChange={(e) => onChange(e.target.checked ? [...chosen, db] : chosen.filter((d) => d !== db))}
+          />
+          <span>{db}</span>
+        </label>
+      ))}
+    </fieldset>
+  );
+}
+
+function Connections({ team, data, reload }: { team: string; data: TeamAdmin; reload: () => Promise<void> }) {
+  const [adding, setAdding] = useState(false);
+  const [notice, setNotice] = useState('');
+  return (
+    <>
+      <p className="muted">{t('team.conn.intro')}</p>
+      {notice && (
+        <p className="notice" role="status">
+          {notice}
+        </p>
+      )}
+      {data.connections.length === 0 && !adding && <p className="muted">{t('team.conn.empty')}</p>}
+      {data.connections.map((c) => (
+        <ConnectionCard key={c.name} team={team} conn={c} reload={reload} setNotice={setNotice} />
+      ))}
+      {adding ? (
+        <NewConnection
+          team={team}
+          onDone={async (extra) => {
+            setAdding(false);
+            setNotice(extra.length ? t('team.conn.extraWarn', { dbs: extra.join(', ') }) : t('team.conn.saved'));
+            await reload();
+          }}
+          onCancel={() => setAdding(false)}
+        />
+      ) : (
+        <div>
+          <button type="button" className="btn btn-primary" onClick={() => setAdding(true)}>
+            {t('team.conn.new')}
+          </button>
+        </div>
+      )}
+    </>
+  );
+}
+
+function ConnectionCard({
+  team,
+  conn,
+  reload,
+  setNotice,
+}: {
+  team: string;
+  conn: TeamAdmin['connections'][number];
+  reload: () => Promise<void>;
+  setNotice: (text: string) => void;
+}) {
+  const [mode, setMode] = useState<'view' | 'databases' | 'credential'>('view');
+  const [found, setFound] = useState<string[]>([]);
+  const [chosen, setChosen] = useState<string[]>(conn.databases);
+  const [cred, setCred] = useState({ url: conn.url, username: conn.username, password: '' });
+  const [test, setTest] = useState<{ ok: boolean; text: string } | null>(null);
+  const action = useAction();
+
+  const openDatabases = () =>
+    void action.run(async () => {
+      const r = await admin.checkConnection(team, { name: conn.name });
+      setFound(r.databases);
+      setChosen(conn.databases);
+      setMode('databases');
+    });
+
+  const done = async (extra: string[]) => {
+    setMode('view');
+    setNotice(extra.length ? t('team.conn.extraWarn', { dbs: extra.join(', ') }) : t('team.conn.saved'));
+    await reload();
+  };
+
+  return (
+    <div className="panel">
+      <div className="row spread">
+        <div className="stack-tight">
+          <h2>
+            {conn.name} <span className="tag">{conn.kind}</span>
+          </h2>
+          <span className="muted small">{t('team.conn.meta', { user: conn.username, url: conn.url })}</span>
+        </div>
+        <div className="row">
+          <button
+            type="button"
+            className="btn btn-small"
+            disabled={action.busy}
+            onClick={() =>
+              void action.run(async () => {
+                setTest(null);
+                const r = await admin.testConnection(team, conn.name);
+                setTest(
+                  r.missing.length
+                    ? { ok: false, text: t('team.conn.testMissing', { dbs: r.missing.join(', ') }) }
+                    : { ok: true, text: t('team.conn.testOk') },
+                );
+              })
+            }
+          >
+            {t('team.conn.test')}
+          </button>
+          <button type="button" className="btn btn-small" disabled={action.busy} onClick={openDatabases}>
+            {t('team.conn.editDatabases')}
+          </button>
+          <button type="button" className="btn btn-small" onClick={() => setMode('credential')}>
+            {t('team.conn.editCredential')}
+          </button>
+          <button
+            type="button"
+            className="btn btn-small btn-ghost"
+            disabled={action.busy || conn.datasets > 0}
+            title={conn.datasets > 0 ? t('team.conn.inUse', { n: conn.datasets }) : undefined}
+            onClick={() => {
+              if (!confirm(t('team.conn.confirmDelete', { name: conn.name }))) return;
+              void action.run(async () => {
+                await admin.deleteConnection(team, conn.name);
+                await reload();
+              });
+            }}
+          >
+            {t('common.delete')}
+          </button>
+        </div>
+      </div>
+      <div className="chips">
+        {conn.databases.map((d) => (
+          <span key={d} className="tag accent">
+            {d}
+          </span>
+        ))}
+      </div>
+      <p className="muted small">
+        {t('team.conn.limits', { timeout: conn.timeout_s, rows: conn.max_rows.toLocaleString() })} ·{' '}
+        {t('team.conn.datasets', { n: conn.datasets })}
+      </p>
+      {test && (
+        <p className={test.ok ? 'notice good' : 'notice'} role="status">
+          {test.text}
+        </p>
+      )}
+      <ErrorText>{action.error}</ErrorText>
+
+      {mode === 'databases' && (
+        <form
+          className="stack"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void action.run(async () => done((await admin.updateConnection(team, conn.name, { databases: chosen })).extra));
+          }}
+        >
+          <DatabasePicker found={found} chosen={chosen} onChange={setChosen} />
+          <div className="row">
+            <button type="submit" className="btn btn-primary" disabled={action.busy || !chosen.length}>
+              {t('common.save')}
+            </button>
+            <button type="button" className="btn btn-ghost" onClick={() => setMode('view')}>
+              {t('common.cancel')}
+            </button>
+          </div>
+        </form>
+      )}
+
+      {mode === 'credential' && (
+        <form
+          className="stack"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void action.run(async () => {
+              await done((await admin.updateConnection(team, conn.name, cred)).extra);
+              setCred({ ...cred, password: '' });
+            });
+          }}
+        >
+          <div className="row">
+            <label className="field grow">
+              <span>{t('team.conn.url')}</span>
+              <input required value={cred.url} onChange={(e) => setCred({ ...cred, url: e.target.value })} />
+            </label>
+            <label className="field">
+              <span>{t('team.conn.user')}</span>
+              <input required value={cred.username} onChange={(e) => setCred({ ...cred, username: e.target.value })} />
+            </label>
+            <label className="field">
+              <span>{t('team.conn.password')}</span>
+              <input type="password" required autoComplete="new-password" value={cred.password} onChange={(e) => setCred({ ...cred, password: e.target.value })} />
+            </label>
+          </div>
+          <p className="muted small">{t('team.conn.credentialHint')}</p>
+          <div className="row">
+            <button type="submit" className="btn btn-primary" disabled={action.busy}>
+              {action.busy ? t('team.conn.checking') : t('common.save')}
+            </button>
+            <button type="button" className="btn btn-ghost" onClick={() => setMode('view')}>
+              {t('common.cancel')}
+            </button>
+          </div>
+        </form>
+      )}
+    </div>
+  );
+}
+
+function NewConnection({ team, onDone, onCancel }: { team: string; onDone: (extra: string[]) => Promise<void>; onCancel: () => void }) {
+  const [form, setForm] = useState({ name: '', url: '', username: '', password: '', timeout_s: '60', max_rows: '10000' });
+  const [found, setFound] = useState<string[] | null>(null);
+  const [chosen, setChosen] = useState<string[]>([]);
+  const action = useAction();
+  const set = (key: keyof typeof form) => (e: { target: { value: string } }) => {
+    setForm({ ...form, [key]: e.target.value });
+    if (key === 'url' || key === 'username' || key === 'password') setFound(null);
+  };
+
+  const check = () =>
+    void action.run(async () => {
+      const r = await admin.checkConnection(team, { url: form.url, username: form.username, password: form.password });
+      setFound(r.databases);
+      setChosen([]);
+    });
+
+  const save = (e: FormEvent) => {
+    e.preventDefault();
+    if (!found) return check();
+    void action.run(async () => {
+      const r = await admin.createConnection(team, {
+        name: form.name,
+        url: form.url,
+        username: form.username,
+        password: form.password,
+        databases: chosen,
+        timeout_s: Number(form.timeout_s),
+        max_rows: Number(form.max_rows),
+      });
+      await onDone(r.extra);
+    });
+  };
+
+  return (
+    <form className="panel" onSubmit={save}>
+      <h2>{t('team.conn.new')}</h2>
+      <div className="row">
+        <label className="field">
+          <span>{t('team.conn.name')}</span>
+          <input
+            required
+            pattern="[a-z0-9][a-z0-9_-]{0,47}"
+            placeholder="replica"
+            value={form.name}
+            onChange={set('name')}
+            aria-describedby="conn-name-hint"
+          />
+        </label>
+        <label className="field grow">
+          <span>{t('team.conn.url')}</span>
+          <input required placeholder="http://10.0.0.5:8123" value={form.url} onChange={set('url')} />
+        </label>
+      </div>
+      <p id="conn-name-hint" className="muted small">
+        {t('team.conn.nameHint')}
+      </p>
+      <div className="row">
+        <label className="field grow">
+          <span>{t('team.conn.user')}</span>
+          <input required autoComplete="off" value={form.username} onChange={set('username')} />
+        </label>
+        <label className="field grow">
+          <span>{t('team.conn.password')}</span>
+          <input type="password" required autoComplete="new-password" value={form.password} onChange={set('password')} />
+        </label>
+      </div>
+      {found && (
+        <>
+          <p className="muted small">{t('team.conn.reaches', { n: found.length })}</p>
+          <DatabasePicker found={found} chosen={chosen} onChange={setChosen} />
+          {chosen.length > 0 && found.length > chosen.length && (
+            <p className="notice">{t('team.conn.extraWarn', { dbs: found.filter((d) => !chosen.includes(d)).join(', ') })}</p>
+          )}
+          <div className="row">
+            <label className="field">
+              <span>{t('team.conn.timeout')}</span>
+              <input type="number" min={1} max={600} required value={form.timeout_s} onChange={set('timeout_s')} />
+            </label>
+            <label className="field">
+              <span>{t('team.conn.rows')}</span>
+              <input type="number" min={1} max={1000000} required value={form.max_rows} onChange={set('max_rows')} />
+            </label>
+          </div>
+        </>
+      )}
+      <ErrorText>{action.error}</ErrorText>
+      <div className="row">
+        {found ? (
+          <button type="submit" className="btn btn-primary" disabled={action.busy || !chosen.length}>
+            {t('team.conn.save')}
+          </button>
+        ) : (
+          <button type="submit" className="btn btn-primary" disabled={action.busy}>
+            {action.busy ? t('team.conn.checking') : t('team.conn.check')}
+          </button>
+        )}
+        <button type="button" className="btn btn-ghost" onClick={onCancel}>
+          {t('common.cancel')}
+        </button>
+      </div>
+    </form>
+  );
+}
+
+// ------------------------------------------------------------------ plugins
+
+function Plugins({ team, data, reload }: { team: string; data: TeamAdmin; reload: () => Promise<void> }) {
+  const action = useAction();
+  return (
+    <div className="panel">
+      <h2>{t('team.tab.plugins')}</h2>
+      <p className="muted">{t('team.plugins.intro')}</p>
+      <ErrorText>{action.error}</ErrorText>
+      <ul className="link-list">
+        {data.plugins.map((p) => (
+          <li key={p.name}>
+            <div className="stack-tight grow">
+              <strong>
+                {p.title} <span className="muted small">{p.name} {p.version}</span>
+              </strong>
+              <span className="muted small">{p.description}</span>
+              <span className="muted small">{t('team.plugins.components', { list: p.components.join(', ') })}</span>
+            </div>
+            {p.builtin ? (
+              <span className="tag">{t('team.plugins.builtin')}</span>
+            ) : (
+              <label className="switch">
+                <input
+                  type="checkbox"
+                  checked={p.enabled}
+                  disabled={action.busy}
+                  onChange={(e) => {
+                    const on = e.target.checked;
+                    void action.run(async () => {
+                      await admin.setPlugin(team, p.name, on);
+                      await reload();
+                    });
+                  }}
+                />
+                <span>{p.enabled ? t('team.plugins.on') : t('team.plugins.off')}</span>
+              </label>
+            )}
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}

@@ -1,0 +1,509 @@
+import {
+  addAreaMember,
+  CONNECTION_DEFAULTS,
+  connectionUrl,
+  createArea,
+  createConnection,
+  createOrganization,
+  createTeam,
+  deleteArea,
+  deleteConnection,
+  findTeam,
+  getConnection,
+  listPeople,
+  organizationAdminView,
+  removeAreaMember,
+  removeMember,
+  renameArea,
+  renameTeam,
+  ROLES,
+  setMember,
+  setPluginEnabled,
+  teamAdminView,
+  updateConnection,
+  type Role,
+  type TeamRef,
+} from '../admin.js';
+import {
+  canManageOrganization,
+  canManageTeam,
+  createInvitation,
+  createPasswordReset,
+  findOrganization,
+  isInstallationAdmin,
+  listInvitations,
+  removeOrganizationAdmin,
+  renewInvitation,
+  revokeInvitation,
+} from '../access.js';
+import type { PlatformServices } from '../dashboards/service.js';
+import { UserError } from '../errors.js';
+import { invitationMail, trySend, type Mailer } from '../mail.js';
+import { body, fail, str, type ApiApp, type Ctx } from './common.js';
+
+/**
+ * Administration API. Installation admins manage organizations and people,
+ * organization admins their teams, team leads their team. Anything a person
+ * cannot manage answers 404, so it does not reveal what exists.
+ */
+
+export interface AdminApiOptions {
+  publicUrl: string;
+  mailer?: Mailer | undefined;
+}
+
+const NOT_FOUND = 'Not found, or you cannot manage it.';
+
+function list(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  return value.filter((v): v is string => typeof v === 'string').map((v) => v.trim()).filter(Boolean);
+}
+
+function int(value: unknown, name: string, min: number, max: number): number | undefined {
+  if (value === undefined || value === null || value === '') return undefined;
+  const n = Number(value);
+  if (!Number.isInteger(n) || n < min || n > max) throw new UserError(`${name} must be a whole number from ${min} to ${max}.`);
+  return n;
+}
+
+export function adminRoutes(app: ApiApp, services: PlatformServices, options: AdminApiOptions) {
+  const db = services.db;
+  const pool = services.pool;
+
+  const session = (c: Ctx) => c.get('session') ?? null;
+
+  /** Runs a handler with a session, mapping errors to answers. */
+  const guarded = (handler: (c: Ctx, s: NonNullable<ReturnType<typeof session>>) => Promise<Response>) => async (c: Ctx) => {
+    const s = session(c);
+    if (!s) return c.json({ error: 'Not signed in.' }, 401);
+    try {
+      return await handler(c, s);
+    } catch (err) {
+      return fail(c, err);
+    }
+  };
+
+  const managedTeam = async (c: Ctx, userId: string): Promise<TeamRef> => {
+    const ref = `${c.req.param('org')}/${c.req.param('team')}`;
+    let team: TeamRef;
+    try {
+      team = await findTeam(db, ref);
+    } catch {
+      throw new UserError(NOT_FOUND, 'not_found');
+    }
+    if (!(await canManageTeam(db, userId, team.id))) throw new UserError(NOT_FOUND, 'not_found');
+    return team;
+  };
+
+  const managedOrganization = async (c: Ctx, userId: string) => {
+    let org: { id: string; slug: string; name: string };
+    try {
+      org = await findOrganization(db, c.req.param('org') ?? '');
+    } catch {
+      throw new UserError(NOT_FOUND, 'not_found');
+    }
+    if (!(await canManageOrganization(db, userId, org.id))) throw new UserError(NOT_FOUND, 'not_found');
+    return org;
+  };
+
+  const needInstallationAdmin = async (userId: string) => {
+    if (!(await isInstallationAdmin(db, userId))) throw new UserError(NOT_FOUND, 'not_found');
+  };
+
+  const teamRef = (t: TeamRef) => `${t.organizationSlug}/${t.slug}`;
+  const inviteUrl = (token: string) => `${options.publicUrl}/invite/${token}`;
+
+  /** Sends the invitation by email when possible; otherwise the inviter gets the link to pass on. */
+  const deliver = async (inv: { token: string; email: string; expiresAt: Date }, invitedBy: string, place: string, role: string) => {
+    const url = inviteUrl(inv.token);
+    const sent = await trySend(options.mailer, invitationMail({ to: inv.email, url, invitedBy, place, role, expiresAt: inv.expiresAt }));
+    return { email: inv.email, sent, ...(sent ? {} : { url }), expires_at: inv.expiresAt.toISOString() };
+  };
+
+  const roleOf = (value: unknown): Role => {
+    if (typeof value !== 'string' || !ROLES.includes(value as Role)) throw new UserError(`The role must be one of: ${ROLES.join(', ')}.`);
+    return value as Role;
+  };
+
+  // ------------------------------------------------------------ installation
+
+  app.get(
+    '/api/admin/installation',
+    guarded(async (c, s) => {
+      await needInstallationAdmin(s.userId);
+      const orgs = await db.query<{ slug: string; name: string; teams: number; admins: string[] | null }>(
+        `SELECT o.slug, o.name,
+                (SELECT count(*)::int FROM teams t WHERE t.organization_id = o.id) AS teams,
+                (SELECT array_agg(u.name ORDER BY u.name) FROM organization_admins a JOIN users u ON u.id = a.user_id
+                  WHERE a.organization_id = o.id) AS admins
+           FROM organizations o ORDER BY o.name`,
+      );
+      return c.json({
+        organizations: orgs.map((o) => ({ id: o.slug, name: o.name, teams: o.teams, admins: o.admins ?? [] })),
+        people: await listPeople(db),
+        mail: Boolean(options.mailer),
+      });
+    }),
+  );
+
+  app.post(
+    '/api/admin/organizations',
+    guarded(async (c, s) => {
+      await needInstallationAdmin(s.userId);
+      const b = await body(c);
+      const org = await createOrganization(db, { name: str(b, 'name') ?? '', ...(str(b, 'id') ? { slug: str(b, 'id')! } : {}) });
+      return c.json({ id: org.slug, name: org.name });
+    }),
+  );
+
+  /** A one-time link to set a new password, for installations without email. */
+  app.post(
+    '/api/admin/people/reset-link',
+    guarded(async (c, s) => {
+      await needInstallationAdmin(s.userId);
+      const email = str(await body(c), 'email') ?? '';
+      const reset = await createPasswordReset(db, email);
+      if (!reset) throw new UserError(`Nobody has the email ${email}.`, 'not_found');
+      return c.json({ email: reset.email, url: `${options.publicUrl}/reset/${reset.token}`, expires_at: reset.expiresAt.toISOString() });
+    }),
+  );
+
+  // ------------------------------------------------------------ organizations
+
+  app.get(
+    '/api/admin/orgs/:org',
+    guarded(async (c, s) => {
+      const org = await managedOrganization(c, s.userId);
+      const view = await organizationAdminView(db, org.id);
+      return c.json({
+        id: org.slug,
+        name: org.name,
+        ...view,
+        invitations: await listInvitations(db, { organizationId: org.id }),
+        mail: Boolean(options.mailer),
+      });
+    }),
+  );
+
+  app.post(
+    '/api/admin/orgs/:org/teams',
+    guarded(async (c, s) => {
+      const org = await managedOrganization(c, s.userId);
+      const b = await body(c);
+      const team = await createTeam(db, { organization: org.slug, name: str(b, 'name') ?? '', ...(str(b, 'id') ? { slug: str(b, 'id')! } : {}) });
+      return c.json({ id: team.slug, name: team.name, ref: team.ref });
+    }),
+  );
+
+  app.patch(
+    '/api/admin/orgs/:org/teams/:team',
+    guarded(async (c, s) => {
+      const org = await managedOrganization(c, s.userId);
+      const b = await body(c);
+      const team = await renameTeam(db, {
+        team: `${org.slug}/${c.req.param('team')}`,
+        ...(str(b, 'id') !== undefined ? { slug: str(b, 'id')! } : {}),
+        ...(str(b, 'name') !== undefined ? { name: str(b, 'name')! } : {}),
+      });
+      return c.json({ id: team.slug, name: team.name, ref: team.ref });
+    }),
+  );
+
+  app.post(
+    '/api/admin/orgs/:org/invitations',
+    guarded(async (c, s) => {
+      const org = await managedOrganization(c, s.userId);
+      const inv = await createInvitation(db, {
+        email: str(await body(c), 'email') ?? '',
+        invitedBy: s.userId,
+        target: { kind: 'organization', organizationId: org.id },
+      });
+      return c.json(await deliver(inv, s.name, `the ${org.name} organization`, 'organization admin'));
+    }),
+  );
+
+  app.post(
+    '/api/admin/orgs/:org/invitations/:id/renew',
+    guarded(async (c, s) => {
+      const org = await managedOrganization(c, s.userId);
+      const inv = await renewInvitation(db, c.req.param('id') ?? '', { organizationId: org.id }, s.userId);
+      return c.json(await deliver(inv, s.name, `the ${org.name} organization`, 'organization admin'));
+    }),
+  );
+
+  app.delete(
+    '/api/admin/orgs/:org/invitations/:id',
+    guarded(async (c, s) => {
+      const org = await managedOrganization(c, s.userId);
+      await revokeInvitation(db, c.req.param('id') ?? '', { organizationId: org.id });
+      return c.json({ ok: true });
+    }),
+  );
+
+  app.delete(
+    '/api/admin/orgs/:org/admins/:email',
+    guarded(async (c, s) => {
+      const org = await managedOrganization(c, s.userId);
+      await removeOrganizationAdmin(db, { organization: org.slug, email: c.req.param('email') ?? '' });
+      return c.json({ ok: true });
+    }),
+  );
+
+  // ------------------------------------------------------------------- teams
+
+  app.get(
+    '/api/admin/teams/:org/:team',
+    guarded(async (c, s) => {
+      const team = await managedTeam(c, s.userId);
+      const org = await db.query<{ name: string }>('SELECT name FROM organizations WHERE id = $1', [team.organizationId]);
+      return c.json({
+        id: teamRef(team),
+        name: team.name,
+        organization: { id: team.organizationSlug, name: org[0]?.name ?? team.organizationSlug },
+        can_manage_organization: await canManageOrganization(db, s.userId, team.organizationId),
+        ...(await teamAdminView(db, services.plugins, team.id)),
+        invitations: await listInvitations(db, { teamId: team.id }),
+        mail: Boolean(options.mailer),
+      });
+    }),
+  );
+
+  app.post(
+    '/api/admin/teams/:org/:team/invitations',
+    guarded(async (c, s) => {
+      const team = await managedTeam(c, s.userId);
+      const b = await body(c);
+      const role = roleOf(b['role']);
+      const inv = await createInvitation(db, { email: str(b, 'email') ?? '', invitedBy: s.userId, target: { kind: 'team', teamId: team.id, role } });
+      return c.json(await deliver(inv, s.name, team.name, role));
+    }),
+  );
+
+  app.post(
+    '/api/admin/teams/:org/:team/invitations/:id/renew',
+    guarded(async (c, s) => {
+      const team = await managedTeam(c, s.userId);
+      const inv = await renewInvitation(db, c.req.param('id') ?? '', { teamId: team.id }, s.userId);
+      const role = (await db.query<{ role: string }>('SELECT role FROM invitations WHERE id = $1', [inv.id]))[0]?.role ?? '';
+      return c.json(await deliver(inv, s.name, team.name, role));
+    }),
+  );
+
+  app.delete(
+    '/api/admin/teams/:org/:team/invitations/:id',
+    guarded(async (c, s) => {
+      const team = await managedTeam(c, s.userId);
+      await revokeInvitation(db, c.req.param('id') ?? '', { teamId: team.id });
+      return c.json({ ok: true });
+    }),
+  );
+
+  app.patch(
+    '/api/admin/teams/:org/:team/members/:email',
+    guarded(async (c, s) => {
+      const team = await managedTeam(c, s.userId);
+      const email = c.req.param('email') ?? '';
+      const member = await db.query('SELECT 1 FROM team_members m JOIN users u ON u.id = m.user_id WHERE m.team_id = $1 AND u.email = $2', [
+        team.id,
+        email.toLowerCase(),
+      ]);
+      // Changing a role never adds anyone: people join by invitation.
+      if (!member.length) throw new UserError(`${email} is not a member of this team.`, 'not_found');
+      await setMember(db, { team: teamRef(team), email, role: roleOf((await body(c))['role']) });
+      return c.json({ ok: true });
+    }),
+  );
+
+  app.delete(
+    '/api/admin/teams/:org/:team/members/:email',
+    guarded(async (c, s) => {
+      const team = await managedTeam(c, s.userId);
+      await removeMember(db, { team: teamRef(team), email: c.req.param('email') ?? '' });
+      return c.json({ ok: true });
+    }),
+  );
+
+  app.post(
+    '/api/admin/teams/:org/:team/areas',
+    guarded(async (c, s) => {
+      const team = await managedTeam(c, s.userId);
+      const b = await body(c);
+      const area = await createArea(db, { team: teamRef(team), name: str(b, 'name') ?? '', ...(str(b, 'id') ? { slug: str(b, 'id')! } : {}) });
+      return c.json({ id: area.slug, name: area.name });
+    }),
+  );
+
+  app.patch(
+    '/api/admin/teams/:org/:team/areas/:area',
+    guarded(async (c, s) => {
+      const team = await managedTeam(c, s.userId);
+      await renameArea(db, { team: teamRef(team), area: c.req.param('area') ?? '', name: str(await body(c), 'name') ?? '' });
+      return c.json({ ok: true });
+    }),
+  );
+
+  app.delete(
+    '/api/admin/teams/:org/:team/areas/:area',
+    guarded(async (c, s) => {
+      const team = await managedTeam(c, s.userId);
+      await deleteArea(db, { team: teamRef(team), area: c.req.param('area') ?? '' });
+      return c.json({ ok: true });
+    }),
+  );
+
+  app.put(
+    '/api/admin/teams/:org/:team/areas/:area/members/:email',
+    guarded(async (c, s) => {
+      const team = await managedTeam(c, s.userId);
+      await addAreaMember(db, { team: teamRef(team), area: c.req.param('area') ?? '', email: c.req.param('email') ?? '' });
+      return c.json({ ok: true });
+    }),
+  );
+
+  app.delete(
+    '/api/admin/teams/:org/:team/areas/:area/members/:email',
+    guarded(async (c, s) => {
+      const team = await managedTeam(c, s.userId);
+      await removeAreaMember(db, { team: teamRef(team), area: c.req.param('area') ?? '', email: c.req.param('email') ?? '' });
+      return c.json({ ok: true });
+    }),
+  );
+
+  // ------------------------------------------------------------- connections
+
+  /** Lists the databases a credential reaches, without saving anything. */
+  const reachable = async (settings: { url: string; username: string }, password: string): Promise<string[]> => {
+    const probe = pool.probe(
+      'clickhouse',
+      { url: settings.url, username: settings.username, timeoutMs: 20_000, maxRows: CONNECTION_DEFAULTS.maxRows, maxConcurrent: 1 },
+      password,
+    );
+    try {
+      return await probe.listDatabases();
+    } catch (err) {
+      throw new UserError(`Could not connect to ${settings.url} as ${settings.username}: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      await probe.close().catch(() => undefined);
+    }
+  };
+
+  const checkChosen = (found: string[], chosen: string[]) => {
+    const missing = chosen.filter((d) => !found.includes(d));
+    if (missing.length) throw new UserError(`The credential does not reach: ${missing.join(', ')}.`);
+    return found.filter((d) => !chosen.includes(d));
+  };
+
+  /** Credential to check: the one typed now, or the stored one of an existing connection. */
+  const credential = async (team: TeamRef, b: Record<string, unknown>) => {
+    const name = str(b, 'name');
+    const stored = name ? await getConnection(db, teamRef(team), name).catch(() => null) : null;
+    const url = str(b, 'url') !== undefined ? connectionUrl(str(b, 'url')!) : stored?.settings.url;
+    const username = str(b, 'username')?.trim() || stored?.settings.username;
+    const password = str(b, 'password') ?? (stored ? pool.box.open(stored.secret) : undefined);
+    if (!url || !username || password === undefined) throw new UserError('Give the address, the database user and the password.');
+    return { url, username, password };
+  };
+
+  app.post(
+    '/api/admin/teams/:org/:team/connections/check',
+    guarded(async (c, s) => {
+      const team = await managedTeam(c, s.userId);
+      const cred = await credential(team, await body(c));
+      return c.json({ databases: await reachable(cred, cred.password) });
+    }),
+  );
+
+  app.post(
+    '/api/admin/teams/:org/:team/connections',
+    guarded(async (c, s) => {
+      const team = await managedTeam(c, s.userId);
+      const b = await body(c);
+      const url = connectionUrl(str(b, 'url') ?? '');
+      const username = (str(b, 'username') ?? '').trim();
+      const password = str(b, 'password') ?? '';
+      const databases = list(b['databases']) ?? [];
+      if (!databases.length) throw new UserError('Choose at least one database for the team.');
+      const extra = checkChosen(await reachable({ url, username }, password), databases);
+      const timeout = int(b['timeout_s'], 'The time limit', 1, 600);
+      const maxRows = int(b['max_rows'], 'The row limit', 1, 1_000_000);
+      await createConnection(db, pool.box, {
+        team: teamRef(team),
+        name: str(b, 'name') ?? '',
+        kind: 'clickhouse',
+        url,
+        username,
+        password,
+        databases,
+        ...(timeout ? { timeoutMs: timeout * 1000 } : {}),
+        ...(maxRows ? { maxRows } : {}),
+      });
+      return c.json({ ok: true, extra });
+    }),
+  );
+
+  app.patch(
+    '/api/admin/teams/:org/:team/connections/:name',
+    guarded(async (c, s) => {
+      const team = await managedTeam(c, s.userId);
+      const name = c.req.param('name') ?? '';
+      const b = await body(c);
+      const conn = await getConnection(db, teamRef(team), name);
+      const databases = list(b['databases']);
+      if (databases && !databases.length) throw new UserError('Choose at least one database for the team.');
+      const cred = await credential(team, { ...b, name });
+      const extra = checkChosen(await reachable(cred, cred.password), databases ?? conn.databases);
+      const timeout = int(b['timeout_s'], 'The time limit', 1, 600);
+      const maxRows = int(b['max_rows'], 'The row limit', 1, 1_000_000);
+      await updateConnection(db, pool.box, {
+        team: teamRef(team),
+        name,
+        ...(str(b, 'url') !== undefined ? { url: cred.url } : {}),
+        ...(str(b, 'username') !== undefined ? { username: cred.username } : {}),
+        ...(str(b, 'password') !== undefined ? { password: cred.password } : {}),
+        ...(databases ? { databases } : {}),
+        ...(timeout ? { timeoutMs: timeout * 1000 } : {}),
+        ...(maxRows ? { maxRows } : {}),
+      });
+      return c.json({ ok: true, extra });
+    }),
+  );
+
+  app.post(
+    '/api/admin/teams/:org/:team/connections/:name/test',
+    guarded(async (c, s) => {
+      const team = await managedTeam(c, s.userId);
+      const conn = await getConnection(db, teamRef(team), c.req.param('name') ?? '');
+      const found = await reachable(conn.settings, pool.box.open(conn.secret));
+      return c.json({
+        ok: true,
+        missing: conn.databases.filter((d) => !found.includes(d)),
+        extra: found.filter((d) => !conn.databases.includes(d)),
+      });
+    }),
+  );
+
+  app.delete(
+    '/api/admin/teams/:org/:team/connections/:name',
+    guarded(async (c, s) => {
+      const team = await managedTeam(c, s.userId);
+      await deleteConnection(db, { team: teamRef(team), name: c.req.param('name') ?? '' });
+      return c.json({ ok: true });
+    }),
+  );
+
+  // ----------------------------------------------------------------- plugins
+
+  for (const [method, enabled] of [
+    ['put', true],
+    ['delete', false],
+  ] as const) {
+    app[method](
+      '/api/admin/teams/:org/:team/plugins/:plugin',
+      guarded(async (c, s) => {
+        const team = await managedTeam(c, s.userId);
+        await setPluginEnabled(db, services.plugins, { team: teamRef(team), plugin: c.req.param('plugin') ?? '', enabled });
+        return c.json({ ok: true });
+      }),
+    );
+  }
+}

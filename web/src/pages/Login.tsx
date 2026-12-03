@@ -1,12 +1,18 @@
-import { useState, type FormEvent } from 'react';
-import { api } from '../api';
+import { useEffect, useState, type FormEvent } from 'react';
+import { account, api } from '../api';
 import { t } from '../i18n';
+import { Link } from '../router';
 
 export function Login({ onSignedIn }: { onSignedIn: () => Promise<void> }) {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [mail, setMail] = useState<boolean | null>(null);
+
+  useEffect(() => {
+    account.options().then((o) => setMail(o.mail), () => setMail(false));
+  }, []);
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
@@ -47,7 +53,12 @@ export function Login({ onSignedIn }: { onSignedIn: () => Promise<void> }) {
         <button type="submit" className="btn btn-primary" disabled={busy}>
           {busy ? t('login.submitting') : t('login.submit')}
         </button>
-        <p className="muted small">{t('login.forgot')}</p>
+        {mail === true && (
+          <Link href="/forgot" className="small">
+            {t('login.forgotLink')}
+          </Link>
+        )}
+        {mail === false && <p className="muted small">{t('login.forgot')}</p>}
       </form>
     </div>
   );

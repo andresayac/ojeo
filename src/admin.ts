@@ -148,6 +148,7 @@ export async function setMember(db: Db, input: { team: string; email: string; ro
   if (!ROLES.includes(input.role)) throw new UserError(`The role must be one of: ${ROLES.join(', ')}.`);
   const team = await findTeam(db, input.team);
   const userId = await findUserId(db, input.email);
+  if (input.role !== 'lead') await keepOneLead(db, team.id, userId);
   await db.query(
     `INSERT INTO team_members (team_id, user_id, role) VALUES ($1, $2, $3)
      ON CONFLICT (team_id, user_id) DO UPDATE SET role = EXCLUDED.role`,
@@ -156,9 +157,18 @@ export async function setMember(db: Db, input: { team: string; email: string; ro
   return { team: `${team.organizationSlug}/${team.slug}`, email: input.email, role: input.role };
 }
 
+/** A team always keeps at least one lead: refuses to demote or remove the last one. */
+async function keepOneLead(db: Db, teamId: string, userId: string) {
+  const leads = await db.query<{ user_id: string }>(`SELECT user_id FROM team_members WHERE team_id = $1 AND role = 'lead'`, [teamId]);
+  if (leads.length === 1 && leads[0]!.user_id === userId) {
+    throw new UserError('A team needs at least one lead. Make someone else lead first.');
+  }
+}
+
 export async function removeMember(db: Db, input: { team: string; email: string }) {
   const team = await findTeam(db, input.team);
   const userId = await findUserId(db, input.email);
+  await keepOneLead(db, team.id, userId);
   const rows = await db.query('DELETE FROM team_members WHERE team_id = $1 AND user_id = $2 RETURNING user_id', [team.id, userId]);
   if (!rows.length) throw new UserError(`${input.email} is not a member of "${input.team}".`);
   await db.query('DELETE FROM area_members WHERE user_id = $1 AND area_id IN (SELECT id FROM areas WHERE team_id = $2)', [userId, team.id]);
@@ -267,16 +277,10 @@ export async function createConnection(db: Db, box: SecretBox, input: Connection
   if (!CONNECTION_NAME.test(input.name)) {
     throw new UserError(`Invalid connection name "${input.name}". Use lowercase letters, digits, hyphens and underscores.`);
   }
-  let url: URL;
-  try {
-    url = new URL(input.url);
-  } catch {
-    throw new UserError(`Invalid address: ${input.url}. Example: http://10.0.0.5:8123`);
-  }
-  if (url.username || url.password) throw new UserError('Do not put a user or password inside the address.');
+  if (!input.username.trim()) throw new UserError('The connection needs a database user.');
   const settings = {
-    url: url.toString().replace(/\/$/, ''),
-    username: input.username,
+    url: connectionUrl(input.url),
+    username: input.username.trim(),
     timeoutMs: input.timeoutMs ?? CONNECTION_DEFAULTS.timeoutMs,
     maxRows: input.maxRows ?? CONNECTION_DEFAULTS.maxRows,
     maxConcurrent: input.maxConcurrent ?? CONNECTION_DEFAULTS.maxConcurrent,
@@ -350,4 +354,198 @@ export async function overview(db: Db) {
         })),
     })),
   };
+}
+
+// ------------------------------------------------------------------ areas
+
+async function findArea(db: Db, teamId: string, slug: string) {
+  const rows = await db.query<{ id: string; slug: string; name: string }>('SELECT id, slug, name FROM areas WHERE team_id = $1 AND slug = $2', [
+    teamId,
+    slug,
+  ]);
+  if (!rows[0]) throw new UserError(`Area "${slug}" does not exist in this team.`, 'not_found');
+  return rows[0];
+}
+
+export async function renameArea(db: Db, input: { team: string; area: string; name: string }) {
+  const team = await findTeam(db, input.team);
+  const area = await findArea(db, team.id, input.area);
+  const name = input.name.trim();
+  if (!name) throw new UserError('The area needs a name.');
+  await db.query('UPDATE areas SET name = $2 WHERE id = $1', [area.id, name]);
+}
+
+/** Deletes an area. Its dashboards stay in the team, without an area. */
+export async function deleteArea(db: Db, input: { team: string; area: string }) {
+  const team = await findTeam(db, input.team);
+  const area = await findArea(db, team.id, input.area);
+  await db.transaction(async (tx) => {
+    await tx.query('UPDATE dashboards SET area_id = NULL WHERE area_id = $1', [area.id]);
+    await tx.query('DELETE FROM areas WHERE id = $1', [area.id]);
+  });
+}
+
+export async function removeAreaMember(db: Db, input: { team: string; area: string; email: string }) {
+  const team = await findTeam(db, input.team);
+  const area = await findArea(db, team.id, input.area);
+  const userId = await findUserId(db, input.email);
+  await db.query('DELETE FROM area_members WHERE area_id = $1 AND user_id = $2', [area.id, userId]);
+}
+
+// ------------------------------------------------------------ connections
+
+/** Changes where a connection points, its credential, its limits or its databases. */
+export async function updateConnection(
+  db: Db,
+  box: SecretBox,
+  input: {
+    team: string;
+    name: string;
+    url?: string;
+    username?: string;
+    password?: string;
+    databases?: string[];
+    timeoutMs?: number;
+    maxRows?: number;
+  },
+) {
+  const conn = await getConnection(db, input.team, input.name);
+  const settings = { ...conn.settings };
+  if (input.url !== undefined) settings.url = connectionUrl(input.url);
+  if (input.username !== undefined) {
+    if (!input.username.trim()) throw new UserError('The connection needs a database user.');
+    settings.username = input.username.trim();
+  }
+  if (input.timeoutMs !== undefined) settings.timeoutMs = input.timeoutMs;
+  if (input.maxRows !== undefined) settings.maxRows = input.maxRows;
+  await db.query('UPDATE connections SET settings = $2, secret = $3, databases = $4, updated_at = now() WHERE id = $1', [
+    conn.id,
+    JSON.stringify(settings),
+    input.password !== undefined ? box.seal(input.password) : conn.secret,
+    input.databases ?? conn.databases,
+  ]);
+}
+
+/** Checks a connection address and returns it without a trailing slash. */
+export function connectionUrl(value: string): string {
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    throw new UserError(`Invalid address: ${value}. Example: http://10.0.0.5:8123`);
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') throw new UserError('The address must start with http:// or https://.');
+  if (url.username || url.password) throw new UserError('Do not put a user or password inside the address.');
+  return url.toString().replace(/\/$/, '');
+}
+
+/** Deletes a connection that no dataset uses. */
+export async function deleteConnection(db: Db, input: { team: string; name: string }) {
+  const conn = await getConnection(db, input.team, input.name);
+  const used = await db.query<{ name: string }>('SELECT name FROM datasets WHERE connection_id = $1 ORDER BY name', [conn.id]);
+  if (used.length) {
+    throw new UserError(
+      `${used.length} dataset(s) use this connection (${used.slice(0, 5).map((d) => d.name).join(', ')}${used.length > 5 ? '…' : ''}). ` +
+        'Change its credential instead, or delete those datasets first.',
+    );
+  }
+  await db.transaction(async (tx) => {
+    await tx.query('UPDATE query_log SET connection_id = NULL WHERE connection_id = $1', [conn.id]);
+    await tx.query('DELETE FROM connections WHERE id = $1', [conn.id]);
+  });
+}
+
+// ------------------------------------------------------------ admin views
+
+export async function teamAdminView(db: Db, plugins: PluginRegistry, teamId: string) {
+  const members = await db.query<{ email: string; name: string; role: Role; has_password: boolean }>(
+    `SELECT u.email, u.name, m.role, u.password_hash IS NOT NULL AS has_password
+       FROM team_members m JOIN users u ON u.id = m.user_id
+      WHERE m.team_id = $1 ORDER BY CASE m.role WHEN 'lead' THEN 0 WHEN 'editor' THEN 1 ELSE 2 END, u.name`,
+    [teamId],
+  );
+  const areas = await db.query<{ slug: string; name: string; emails: string[] | null; dashboards: number }>(
+    `SELECT a.slug, a.name,
+            array_agg(u.email ORDER BY u.email) FILTER (WHERE u.email IS NOT NULL) AS emails,
+            (SELECT count(*)::int FROM dashboards d WHERE d.area_id = a.id) AS dashboards
+       FROM areas a
+       LEFT JOIN area_members am ON am.area_id = a.id
+       LEFT JOIN users u ON u.id = am.user_id
+      WHERE a.team_id = $1 GROUP BY a.id ORDER BY a.name`,
+    [teamId],
+  );
+  const connections = await db.query<ConnectionRow & { datasets: number }>(
+    `SELECT c.*, (SELECT count(*)::int FROM datasets d WHERE d.connection_id = c.id) AS datasets
+       FROM connections c WHERE c.team_id = $1 ORDER BY c.name`,
+    [teamId],
+  );
+  const enabled = new Set(
+    (await db.query<{ plugin: string }>('SELECT plugin FROM team_plugins WHERE team_id = $1', [teamId])).map((r) => r.plugin),
+  );
+  return {
+    members: members.map((m) => ({
+      email: m.email,
+      name: m.name,
+      role: m.role,
+      active: m.has_password,
+      areas: areas.filter((a) => a.emails?.includes(m.email)).map((a) => a.slug),
+    })),
+    areas: areas.map((a) => ({ id: a.slug, name: a.name, members: a.emails ?? [], dashboards: a.dashboards })),
+    connections: connections.map((c) => ({
+      name: c.name,
+      kind: c.kind,
+      url: c.settings.url,
+      username: c.settings.username,
+      databases: c.databases,
+      timeout_s: Math.round(c.settings.timeoutMs / 1000),
+      max_rows: c.settings.maxRows,
+      datasets: c.datasets,
+    })),
+    plugins: plugins.list().map((p) => ({
+      name: p.name,
+      title: p.title,
+      description: p.description,
+      version: p.version,
+      builtin: p.builtin,
+      enabled: p.builtin || enabled.has(p.name),
+      components: p.components.map((c) => c.tag),
+    })),
+  };
+}
+
+export async function organizationAdminView(db: Db, organizationId: string) {
+  const admins = await db.query<{ email: string; name: string }>(
+    `SELECT u.email, u.name FROM organization_admins a JOIN users u ON u.id = a.user_id
+      WHERE a.organization_id = $1 ORDER BY u.name`,
+    [organizationId],
+  );
+  const teams = await db.query<{ slug: string; name: string; members: number; leads: string[] | null }>(
+    `SELECT t.slug, t.name,
+            (SELECT count(*)::int FROM team_members m WHERE m.team_id = t.id) AS members,
+            (SELECT array_agg(u.name ORDER BY u.name) FROM team_members m JOIN users u ON u.id = m.user_id
+              WHERE m.team_id = t.id AND m.role = 'lead') AS leads
+       FROM teams t WHERE t.organization_id = $1 ORDER BY t.name`,
+    [organizationId],
+  );
+  return { admins, teams: teams.map((t) => ({ id: t.slug, name: t.name, members: t.members, leads: t.leads ?? [] })) };
+}
+
+export async function listPeople(db: Db) {
+  const rows = await db.query<{ email: string; name: string; is_admin: boolean; has_password: boolean; teams: string[] | null; orgs: string[] | null }>(
+    `SELECT u.email, u.name, u.is_admin, u.password_hash IS NOT NULL AS has_password,
+            (SELECT array_agg(o.slug || '/' || t.slug ORDER BY o.slug, t.slug)
+               FROM team_members m JOIN teams t ON t.id = m.team_id JOIN organizations o ON o.id = t.organization_id
+              WHERE m.user_id = u.id) AS teams,
+            (SELECT array_agg(o.slug ORDER BY o.slug) FROM organization_admins a JOIN organizations o ON o.id = a.organization_id
+              WHERE a.user_id = u.id) AS orgs
+       FROM users u ORDER BY u.name`,
+  );
+  return rows.map((r) => ({
+    email: r.email,
+    name: r.name,
+    installation_admin: r.is_admin,
+    active: r.has_password,
+    teams: r.teams ?? [],
+    admin_of: r.orgs ?? [],
+  }));
 }

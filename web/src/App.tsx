@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { api, ApiError, type Me } from './api';
+import { api, type Me } from './api';
 import { t, type MessageKey } from './i18n';
 import { Link, navigate, useLocation } from './router';
 import { useTheme } from './theme';
@@ -7,6 +7,10 @@ import { Login } from './pages/Login';
 import { Home } from './pages/Home';
 import { Connect } from './pages/Connect';
 import { DashboardView } from './pages/DashboardView';
+import { AcceptInvitation, ForgotPassword, ResetPassword } from './pages/Account';
+import { AdminHome } from './pages/AdminHome';
+import { AdminOrganization } from './pages/AdminOrganization';
+import { AdminTeam } from './pages/AdminTeam';
 
 export function App() {
   const [me, setMe] = useState<Me | null | undefined>(undefined);
@@ -16,15 +20,19 @@ export function App() {
   const load = useCallback(async () => {
     try {
       setMe(await api.me());
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 401) setMe(null);
-      else setMe(null);
+    } catch {
+      setMe(null);
     }
   }, []);
 
   useEffect(() => {
     void load();
   }, [load]);
+
+  // Pages opened from links work signed in or out.
+  if (path.startsWith('/invite/')) return <AcceptInvitation token={decodeURIComponent(path.slice(8))} onJoined={load} />;
+  if (path === '/forgot') return <ForgotPassword />;
+  if (path.startsWith('/reset/')) return <ResetPassword token={decodeURIComponent(path.slice(7))} onDone={load} />;
 
   if (me === undefined) return <div className="center muted">{t('app.loading')}</div>;
   if (me === null) {
@@ -34,6 +42,7 @@ export function App() {
   if (path === '/login') navigate('/', { replace: true });
 
   const team = me.teams.find((x) => x.id === me.active_team) ?? null;
+  const canAdmin = me.admin.installation || me.admin.organizations.length > 0 || me.admin.teams.length > 0;
 
   const switchTeam = async (id: string) => {
     await api.switchTeam(id);
@@ -46,9 +55,26 @@ export function App() {
     setMe(null);
   };
 
+  const parts = path.split('/').filter(Boolean).map(decodeURIComponent);
   let page;
-  if (!team) page = <div className="empty">{t('nav.noTeam')}</div>;
-  else if (path.startsWith('/d/')) page = <DashboardView key={`${team.id}${path}`} name={decodeURIComponent(path.slice(3))} me={me} team={team} theme={theme.resolved} />;
+  if (parts[0] === 'admin' && canAdmin) {
+    if (parts[1] === 'o' && parts[2]) page = <AdminOrganization key={parts[2]} org={parts[2]} onChanged={load} />;
+    else if (parts[1] === 't' && parts[2] && parts[3]) {
+      const ref = `${parts[2]}/${parts[3]}`;
+      page = <AdminTeam key={ref} team={ref} me={me} onChanged={load} />;
+    } else page = <AdminHome me={me} />;
+  } else if (!team) {
+    page = (
+      <div className="empty">
+        <p>{t('nav.noTeam')}</p>
+        {canAdmin && (
+          <Link href="/admin" className="btn btn-primary">
+            {t('nav.admin')}
+          </Link>
+        )}
+      </div>
+    );
+  } else if (path.startsWith('/d/')) page = <DashboardView key={`${team.id}${path}`} name={decodeURIComponent(path.slice(3))} me={me} team={team} theme={theme.resolved} />;
   else if (path === '/connect') page = <Connect key={team.id} team={team} />;
   else page = <Home key={team.id} team={team} />;
 
@@ -72,9 +98,16 @@ export function App() {
               </select>
             </label>
           )}
-          <Link href="/connect" className="btn btn-ghost">
-            {t('nav.connect')}
-          </Link>
+          {team && (
+            <Link href="/connect" className="btn btn-ghost">
+              {t('nav.connect')}
+            </Link>
+          )}
+          {canAdmin && (
+            <Link href="/admin" className="btn btn-ghost" aria-current={parts[0] === 'admin' ? 'page' : undefined}>
+              {t('nav.admin')}
+            </Link>
+          )}
           <button type="button" className="btn btn-ghost" onClick={theme.cycle}>
             {t(`nav.theme.${theme.choice}` as MessageKey)}
           </button>

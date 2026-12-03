@@ -1,6 +1,6 @@
 import type { SecretBox } from '../crypto.js';
 import type { ConnectionRow } from '../admin.js';
-import type { Connector, ConnectorFactory } from './types.js';
+import type { ConnectionSettings, Connector, ConnectorFactory } from './types.js';
 
 /** One live connector per connection, rebuilt when the connection changes. */
 export class ConnectorPool {
@@ -26,6 +26,18 @@ export class ConnectorPool {
     );
     this.#cache.set(conn.id, { stamp, connector });
     return connector;
+  }
+
+  /** A throwaway connector to check a credential before saving it. The caller closes it. */
+  probe(kind: string, settings: ConnectionSettings, password: string): Connector {
+    const factory = this.#factories[kind];
+    if (!factory) throw new Error(`No connector for kind "${kind}"`);
+    return factory(settings, password);
+  }
+
+  /** The key that encrypts connection credentials. */
+  get box(): SecretBox {
+    return this.#box;
   }
 
   async closeAll(): Promise<void> {

@@ -15,6 +15,8 @@ const Env = z.object({
   PLUGINS_DIR: z.string().default('./plugins'),
   TIMEZONE: z.string().default('UTC'),
   LOCALE: z.string().default('en-US'),
+  SMTP_URL: z.string().optional(),
+  MAIL_FROM: z.string().optional(),
 });
 
 export interface Config {
@@ -32,6 +34,8 @@ export interface Config {
   timeZone: string;
   /** Number and date formatting in dashboards. */
   locale: string;
+  /** Outgoing mail for invitations and password recovery. Without it, people get links to copy. */
+  mail?: { smtpUrl: string; from: string };
 }
 
 /** Loads `.env` if present. Variables already set in the environment win. */
@@ -70,6 +74,13 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const hosts = e.ALLOWED_HOSTS?.split(',').map((h) => h.trim()).filter(Boolean);
   if (hosts?.length) config.allowedHosts = hosts;
   if (e.DATABASE_URL) config.databaseUrl = e.DATABASE_URL;
+  if (e.SMTP_URL) {
+    if (!/^smtps?:\/\//.test(e.SMTP_URL)) {
+      throw new Error('Invalid configuration: SMTP_URL must start with smtp:// or smtps://, e.g. smtps://user:password@smtp.example.com:465');
+    }
+    if (!e.MAIL_FROM) throw new Error('Invalid configuration: MAIL_FROM is required with SMTP_URL, e.g. Dashboards <dashboards@example.com>');
+    config.mail = { smtpUrl: e.SMTP_URL, from: e.MAIL_FROM };
+  }
   return config;
 }
 

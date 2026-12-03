@@ -1,26 +1,9 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { api, type Me } from '../api';
 import { relativeTime, t } from '../i18n';
+import { CopyButton } from '../ui';
 
 type TokenRow = { prefix: string; name: string; created_at: string; last_used_at: string | null };
-
-function CopyButton({ text }: { text: string }) {
-  const [done, setDone] = useState(false);
-  return (
-    <button
-      type="button"
-      className="btn btn-small"
-      onClick={() => {
-        void navigator.clipboard?.writeText(text).then(() => {
-          setDone(true);
-          setTimeout(() => setDone(false), 1500);
-        });
-      }}
-    >
-      {done ? t('connect.copied') : t('connect.copy')}
-    </button>
-  );
-}
 
 export function Connect({ team }: { team: Me['teams'][number] }) {
   const [name, setName] = useState('Claude Code');
