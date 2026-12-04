@@ -47,6 +47,11 @@ const maxRows = z
   .optional()
   .describe(`Rows to return at most (default ${TOOL_ROW_LIMIT.default}, max ${TOOL_ROW_LIMIT.max}).`);
 const dashboardName = z.string().describe('Dashboard id: lowercase letters, digits and hyphens, e.g. lead-funnel.');
+const baseVersion = z
+  .number()
+  .int()
+  .min(1)
+  .describe('The draft version you read with get_dashboard (version.number). If someone saved a newer draft since, nothing is saved and you are asked to read it again.');
 const dashboardDoc = z
   .object({
     title: z.string(),
@@ -252,17 +257,26 @@ Give every output column a plain name with AS: dashboards refer to columns by na
     {
       title: 'Save a dashboard draft',
       description: `Create a dashboard or save a new draft of one you can edit. The document is checked first; if it has problems nothing is saved and you get the list.
+To replace an existing dashboard, read it first and pass base_version, so you never overwrite a draft someone saved after you read it. For small changes, edit_dashboard_block is faster.
 The draft is visible to you (and to the team's editors if the dashboard is already shared with the team). A person publishes it from the web app. Returns the link to review it.`,
       inputSchema: z.object({
         name: dashboardName,
         doc: dashboardDoc,
+        base_version: baseVersion.optional(),
         area: z.string().optional().describe('Area id to file it under (optional).'),
       }),
       annotations: write,
     },
     (args) =>
       guard(async () => {
-        const r = await boards.save({ name: args.name, doc: args.doc, source, ...(args.area !== undefined ? { area: args.area } : {}) });
+        const r = await boards.save({
+          name: args.name,
+          doc: args.doc,
+          source,
+          // The web app's assistant must always say which draft it changed.
+          ...(args.base_version !== undefined ? { baseVersion: args.base_version } : source === 'ai' ? { baseVersion: null } : {}),
+          ...(args.area !== undefined ? { area: args.area } : {}),
+        });
         return { ...r, url: link(args.name, 'draft'), next: 'Ask the person to review the draft at the url and publish it.' };
       }),
   );
@@ -272,18 +286,29 @@ The draft is visible to you (and to the team's editors if the dashboard is alrea
     {
       title: 'Change one block of a dashboard',
       description:
-        'Replace, insert (before/after) or remove one block of the latest draft, by block name, and save it as a new draft. The html must be one or more complete <section data-block="..."> blocks.',
+        'Replace, insert (before/after) or remove one block of the latest draft, by block name, and save it as a new draft. The html must be one or more complete <section data-block="..."> blocks. To add a chart or table that needs new data, add its data source in the same call with data.',
       inputSchema: z.object({
         name: dashboardName,
         action: z.enum(['replace', 'insert_after', 'insert_before', 'remove']),
         block: z.string().describe('Name of the existing block (its data-block).'),
         html: z.string().optional().describe('New block html; not needed to remove.'),
+        data: z
+          .record(z.string(), z.record(z.string(), z.unknown()).nullable())
+          .optional()
+          .describe('Data sources to add or replace by name, in the same format as "data" in the document; null removes one.'),
+        base_version: baseVersion.optional(),
       }),
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     },
     (args) =>
       guard(async () => {
-        const r = await boards.editBlock({ ...args, source });
+        const { base_version, data, ...edit } = args;
+        const r = await boards.editBlock({
+          ...edit,
+          source,
+          ...(data ? { data } : {}),
+          ...(base_version !== undefined ? { baseVersion: base_version } : {}),
+        });
         return { ...r, url: link(args.name, 'draft') };
       }),
   );

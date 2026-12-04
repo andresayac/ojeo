@@ -214,7 +214,12 @@ export class Dashboards {
   }
 
   /** Saves a new draft version, creating the dashboard if needed. Drafts are never published by this call. */
-  async save(input: { name: string; doc: unknown; area?: string; source: VersionSource }) {
+  /**
+   * baseVersion is the draft version the caller read. When given (or required,
+   * with null) and the dashboard exists, nothing is saved if a newer draft
+   * appeared since: the caller would overwrite changes it never saw.
+   */
+  async save(input: { name: string; doc: unknown; area?: string; source: VersionSource; baseVersion?: number | null }) {
     if (!SLUG.test(input.name) || input.name.length > 60) {
       throw new UserError(`Invalid dashboard name "${input.name}". Use lowercase letters, digits and hyphens, e.g. lead-funnel.`);
     }
@@ -226,6 +231,7 @@ export class Dashboards {
     if (existing && !this.canEdit(existing)) {
       throw new UserError(`The name "${input.name}" is already used in this team by a dashboard you cannot edit. Choose another name.`, 'forbidden');
     }
+    if (existing && input.baseVersion !== undefined) this.#checkBase(existing.slug, existing.draft_version, input.baseVersion);
     const saved = await this.#s.db.transaction(async (tx) => {
       if (!existing) {
         const id = randomUUID();
@@ -260,7 +266,10 @@ export class Dashboards {
     action: 'replace' | 'insert_after' | 'insert_before' | 'remove';
     block: string;
     html?: string;
+    /** Data sources to add or replace by name in the same draft; null removes one. */
+    data?: Record<string, Record<string, unknown> | null>;
     source: VersionSource;
+    baseVersion?: number | undefined;
   }) {
     const current = await this.get(input.name, 'draft').catch(async (err: unknown) => {
       const d = await this.#find(input.name);
@@ -290,7 +299,36 @@ export class Dashboards {
         next = html.slice(0, target.start) + html.slice(target.end);
         break;
     }
-    return this.save({ name: input.name, doc: { ...current.doc, html: next }, source: input.source });
+    if (input.baseVersion !== undefined) this.#checkBase(input.name, current.version.number, input.baseVersion);
+    let data = current.doc.data;
+    if (input.data) {
+      const merged: Record<string, unknown> = { ...(current.doc.data ?? {}) };
+      for (const [source, entry] of Object.entries(input.data)) {
+        if (entry === null) delete merged[source];
+        else merged[source] = entry;
+      }
+      data = merged as typeof data;
+    }
+    return this.save({ name: input.name, doc: { ...current.doc, html: next, ...(data ? { data } : {}) }, source: input.source });
+  }
+
+  #checkBase(name: string, draft: number, base: number | null) {
+    if (base === null) {
+      throw new UserError(
+        `"${name}" already exists: pass base_version, the draft version you read with get_dashboard, so changes saved since are not overwritten.`,
+        'invalid',
+        'dashboard.base_required',
+        { p1: name },
+      );
+    }
+    if (base !== draft) {
+      throw new UserError(
+        `Nothing was saved: the draft of "${name}" is now version ${draft}, not version ${base}. Someone saved it after you read it. Read it again with get_dashboard and make your change on version ${draft}.`,
+        'invalid',
+        'dashboard.stale',
+        { p1: name, p2: draft, p3: base },
+      );
+    }
   }
 
   /** One saved version of a dashboard the caller can edit, to compare or restore it. */

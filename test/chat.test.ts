@@ -1,5 +1,6 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import type { Hono } from 'hono';
+import Anthropic from '@anthropic-ai/sdk';
 import type { BetaMessage, BetaMessageStreamParams } from '@anthropic-ai/sdk/resources/beta/messages/messages';
 import { createApp } from '../src/app.js';
 import { addOrganizationAdmin } from '../src/access.js';
@@ -18,15 +19,31 @@ const KEY = 'sk-ant-test-0123456789abcdef';
 let world: World;
 let app: Hono;
 
-type Scripted = { content: unknown[]; stop_reason: BetaMessage['stop_reason'] };
+type Scripted = { content: unknown[]; stop_reason: BetaMessage['stop_reason'] } | { fail: true };
 const replies: Scripted[] = [];
+/** Requests the real API would refuse. Every test expects none. */
+const violations: string[] = [];
 const seen: BetaMessageStreamParams[] = [];
 
 /** Plays the queued replies in order and remembers every request. */
 const fakeModel = (): ModelCall => async (params, on) => {
+  // The API's rules: a system message comes right after a person's message,
+  // and an answer (or nothing) comes right after it.
+  params.messages.forEach((m, i) => {
+    if (m.role !== 'system') return;
+    if (params.messages[i - 1]?.role !== 'user') violations.push(`messages.${i}: role 'system' must follow a 'user' message`);
+    const next = params.messages[i + 1];
+    if (next && next.role !== 'assistant') violations.push(`messages.${i}: role 'system' must precede an 'assistant' message or end the array`);
+  });
+  if (violations.length) throw new Anthropic.BadRequestError(400, undefined, violations.at(-1), new Headers());
+  const reply0 = replies[0];
+  if (reply0 && 'fail' in reply0) {
+    replies.shift();
+    throw new Anthropic.InternalServerError(500, undefined, 'Scripted failure', new Headers());
+  }
   seen.push(JSON.parse(JSON.stringify(params)) as BetaMessageStreamParams);
   const reply = replies.shift();
-  if (!reply) throw new Error('No scripted reply left');
+  if (!reply || 'fail' in reply) throw new Error('No scripted reply left');
   for (const b of reply.content as { type: string; text?: string; thinking?: string; id?: string; name?: string }[]) {
     if (b.type === 'text') {
       on.onBlock('text', {});
@@ -121,6 +138,10 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await world?.db.close();
+});
+
+afterEach(() => {
+  expect(violations).toEqual([]);
 });
 
 describe('assistant settings', () => {
@@ -282,30 +303,74 @@ describe('a turn', () => {
   it('keeps the earlier conversation word for word in the next turn and repeats the context only when it changes', async () => {
     replies.push({ content: [{ type: 'text', text: 'Understood.' }], stop_reason: 'end_turn' });
     const r = await ana.say(conversation, 'Thanks', { dashboard: 'sales', version: 'draft', language: 'es', filters: { period: 'last_7_days' } });
+    expect(r.events.filter((e) => e.type === 'error')).toEqual([]);
     expect(r.events.at(-1)!.type).toBe('done');
     const prev = seen[2]!.messages;
     const now = seen[3]!.messages;
     expect(JSON.stringify(now.slice(0, prev.length))).toBe(JSON.stringify(prev));
     const added = now.slice(prev.length);
-    // The final answer of turn 1, the undo note, then the new message. The draft
-    // version changed, so the context is sent again.
-    expect(added.map((m) => m.role)).toEqual(['assistant', 'system', 'user', 'system']);
-    expect(String(added[1]!.content)).toContain('undid the changes');
+    // The final answer of turn 1, the new message, then one system message with
+    // the context (the draft version changed) and the undo note.
+    expect(added.map((m) => m.role)).toEqual(['assistant', 'user', 'system']);
+    expect(String(added[2]!.content)).toContain('version');
+    expect(String(added[2]!.content)).toContain('undid the changes');
+    expect(String(added[2]!.content).match(/Context from the web app:/g)).toHaveLength(1);
 
     replies.push({ content: [{ type: 'text', text: 'Yes.' }], stop_reason: 'end_turn' });
     await ana.say(conversation, 'Still there?', { dashboard: 'sales', version: 'draft', language: 'es', filters: { period: 'last_7_days' } });
+    // The note went once; nothing changed, so no system message this time.
     expect(seen[4]!.messages.slice(seen[3]!.messages.length).map((m) => m.role)).toEqual(['assistant', 'user']);
+  });
+
+  it('sends a waiting note on its own when the context did not change', async () => {
+    const c = (await ana.req('POST', '/api/chat', { dashboard: 'sales' })).json.id as string;
+    const ctx = { dashboard: 'sales', version: 'draft', language: 'es' };
+    replies.push({ content: [{ type: 'text', text: 'Hola.' }], stop_reason: 'end_turn' });
+    await ana.say(c, 'Hola', ctx);
+    const who = (await authenticate(world.db, world.tokens.anaSpain))!;
+    const { Conversations } = await import('../src/ai/conversations.js');
+    await new Conversations(world.db, who).addNote(c, '- A note for the assistant.');
+    replies.push({ content: [{ type: 'text', text: 'Vale.' }], stop_reason: 'end_turn' });
+    const r = await ana.say(c, 'Sigue', ctx);
+    expect(r.events.filter((e) => e.type === 'error')).toEqual([]);
+    const last = seen.at(-1)!.messages;
+    expect(last.slice(-2).map((m) => m.role)).toEqual(['user', 'system']);
+    expect(last.at(-1)!.content).toBe('Context from the web app:\n- A note for the assistant.');
+    expect(await new Conversations(world.db, who).note(c)).toBeNull();
   });
 });
 
 describe('when the model cannot finish', () => {
-  it('drops a declined answer and says so', async () => {
+  it('drops a declined request and its answer, and the conversation goes on', async () => {
     const c = (await ana.req('POST', '/api/chat', { dashboard: 'sales' })).json.id as string;
+    const ctx = { dashboard: 'sales', version: 'draft', language: 'es' };
+    replies.push({ content: [{ type: 'text', text: 'Hola.' }], stop_reason: 'end_turn' });
+    await ana.say(c, 'Hola', ctx);
     replies.push({ content: [{ type: 'text', text: 'Partial' }], stop_reason: 'refusal' });
-    const r = await ana.say(c, 'Something declined');
+    const r = await ana.say(c, 'Something declined', { ...ctx, tab: 'none' , version: 'published' });
     expect(r.events.find((e) => e.type === 'notice')?.code).toBe('refusal');
     const t = await ana.req('GET', `/api/chat/${c}`);
-    expect(t.json.items.map((i: { kind: string }) => i.kind)).toEqual(['user']);
+    expect(t.json.items.map((i: { kind: string }) => i.kind)).toEqual(['user', 'text']);
+    replies.push({ content: [{ type: 'text', text: 'Sigo aquí.' }], stop_reason: 'end_turn' });
+    const next = await ana.say(c, 'Otra cosa', ctx);
+    expect(next.events.filter((e) => e.type === 'error')).toEqual([]);
+    expect(JSON.stringify(seen.at(-1)!.messages)).not.toContain('Something declined');
+  });
+
+  it('keeps nothing of a turn that failed, so the next one works', async () => {
+    const c = (await ana.req('POST', '/api/chat', { dashboard: 'sales' })).json.id as string;
+    const ctx = { dashboard: 'sales', version: 'draft', language: 'es' };
+    replies.push({ fail: true });
+    const failed = await ana.say(c, 'This one fails', ctx);
+    expect(failed.events.find((e) => e.type === 'error')?.code).toBe('ai.unavailable');
+    expect((await ana.req('GET', `/api/chat/${c}`)).json.items).toEqual([]);
+    replies.push({ content: [{ type: 'text', text: 'Ahora sí.' }], stop_reason: 'end_turn' });
+    const ok = await ana.say(c, 'Try again', ctx);
+    expect(ok.events.filter((e) => e.type === 'error')).toEqual([]);
+    const sent = seen.at(-1)!.messages;
+    // The context goes again with the new message, since the failed turn never reached the model.
+    expect(sent.map((m) => m.role)).toEqual(['user', 'system']);
+    expect(JSON.stringify(sent)).not.toContain('This one fails');
   });
 
   it('never runs a tool call that was cut off', async () => {
@@ -318,6 +383,22 @@ describe('when the model cannot finish', () => {
     const r = await ana.say(c, 'Remove the detail');
     expect(r.events.find((e) => e.type === 'notice')?.code).toBe('truncated');
     expect(r.events.some((e) => e.type === 'tool_done')).toBe(false);
+    expect((await draft()).version.number).toBe(before);
+  });
+
+  it('makes the assistant say which draft it read before replacing a dashboard', async () => {
+    const c = (await ana.req('POST', '/api/chat', { dashboard: 'sales' })).json.id as string;
+    const before = (await draft()).version.number;
+    replies.push(
+      { content: [{ type: 'tool_use', id: 'toolu_s1', name: 'save_dashboard', input: { name: 'sales', doc: sampleDashboard() } }], stop_reason: 'tool_use' },
+      { content: [{ type: 'tool_use', id: 'toolu_s2', name: 'save_dashboard', input: { name: 'sales', doc: sampleDashboard(), base_version: before - 1 } }], stop_reason: 'tool_use' },
+      { content: [{ type: 'text', text: 'Leo el borrador otra vez.' }], stop_reason: 'end_turn' },
+    );
+    const r = await ana.say(c, 'Rehaz el tablero');
+    expect(r.events.filter((e) => e.type === 'tool_done').map((e) => e.ok)).toEqual([false, false]);
+    const results = JSON.stringify(seen.at(-1)!.messages.slice(-3));
+    expect(results).toContain('pass base_version');
+    expect(results).toContain('Nothing was saved');
     expect((await draft()).version.number).toBe(before);
   });
 

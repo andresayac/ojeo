@@ -177,13 +177,11 @@ export function chatRoutes(app: ApiApp, services: McpServices, options: ChatApiO
       if (!change.undoable) throw new UserError('This change can no longer be undone: the dashboard was saved again after it.', 'invalid', 'chat.not_undoable');
       const saved = await new Dashboards(services, ctx.who).revert(name, change.from);
       await conversations.markUndone(conv.id, turn, change.dashboardId);
-      // The assistant learns about it in the next turn.
-      await conversations.append(conv.id, await conversations.lastTurn(conv.id), [
-        {
-          role: 'system',
-          content: `Context from the web app:\n- The person undid the changes you made to the dashboard "${name}" in turn ${turn}: its draft is back to the content of version ${change.from}, saved as version ${saved.version}. Read the draft again before changing it.`,
-        },
-      ]);
+      // The assistant learns about it with the person's next message.
+      await conversations.addNote(
+        conv.id,
+        `- The person undid the changes you made to the dashboard "${name}" in turn ${turn}: its draft is back to the content of version ${change.from}, saved as version ${saved.version}. Read the draft again before changing it.`,
+      );
       return c.json({ dashboard: name, version: saved.version });
     } catch (err) {
       return fail(c, err);

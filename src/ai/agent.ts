@@ -13,7 +13,7 @@ import { Dashboards } from '../dashboards/service.js';
 import { diffDashboards, type BlockChanges } from '../dashboards/diff.js';
 import { buildMcpServer, SERVER_INFO, type McpServices } from '../mcp.js';
 import { Conversations, titleFrom, type ConversationRow } from './conversations.js';
-import { CHAT_SYSTEM_PROMPT } from './prompt.js';
+import { CHAT_SYSTEM_PROMPT, CONTEXT_HEADER } from './prompt.js';
 import { AI_MODELS, costOf, recordUsage, teamUsage, type AiModel } from './settings.js';
 
 /**
@@ -206,7 +206,8 @@ function apiErrorEvent(err: unknown): Extract<ChatEvent, { type: 'error' }> {
 /**
  * Runs one turn: the person's message, then model calls and tool runs until
  * the model is done, the team's monthly limit is reached, or the person stops it.
- * Only complete steps are stored, so the stored conversation is always valid.
+ * Only complete steps are stored, and the person's message only with the first
+ * answer, so the stored conversation is always one the API accepts.
  */
 export async function runTurn(deps: TurnDeps, input: TurnInput, emit: (e: ChatEvent) => void, signal: AbortSignal): Promise<void> {
   const { services, who, conversations } = deps;
@@ -227,17 +228,30 @@ export async function runTurn(deps: TurnDeps, input: TurnInput, emit: (e: ChatEv
     return;
   }
 
-  // The person's message, then the context it was written in.
+  // The person's message, then the context it was written in and any waiting
+  // note. The API accepts a system message only between a person's message and
+  // an answer, so the opening is stored together with the first answer: a turn
+  // that gets none (an error, a refusal, a stop) leaves the conversation as it was.
+  const note = await conversations.note(conv.id);
   const opening: BetaMessageParam[] = [{ role: 'user', content: [{ type: 'text', text: input.text }] }];
-  if (input.context) opening.push({ role: 'system', content: input.context });
-  await conversations.append(conv.id, turn, opening);
-  await conversations.update(conv.id, { title: titleFrom(input.text), ...(input.context ? { lastContext: input.context } : {}) });
+  const system = [input.context ?? (note ? CONTEXT_HEADER : null), note].filter(Boolean).join('\n');
+  if (system) opening.push({ role: 'system', content: system });
+  await conversations.update(conv.id, { title: titleFrom(input.text) });
+  let opened = false;
+  const store = async (entries: BetaMessageParam[]) => {
+    await conversations.append(conv.id, turn, opened ? entries : [...opening, ...entries]);
+    if (!opened) {
+      opened = true;
+      if (input.context) await conversations.update(conv.id, { lastContext: input.context });
+      if (note) await conversations.clearNote(conv.id, note);
+    }
+  };
 
   const box = await (deps.toolBox ?? openToolBox)(services, who);
   const boards = new Dashboards(services, who);
   /** Per dashboard: the version before the assistant's first save in this turn. */
   const firstVersion = new Map<string, number>();
-  let messages = await conversations.messages(conv.id);
+  let messages = [...(await conversations.messages(conv.id)), ...opening];
   let retries = 0;
 
   try {
@@ -294,7 +308,7 @@ export async function runTurn(deps: TurnDeps, input: TurnInput, emit: (e: ChatEv
       }
 
       if (message.stop_reason === 'refusal') {
-        // The partial answer is dropped; the conversation continues from the person's message.
+        // The partial answer is dropped, and a declined request is not kept in the conversation.
         emit({ type: 'notice', code: 'refusal', message: 'The model declined this request. Try asking in a different way.' });
         break;
       }
@@ -305,12 +319,12 @@ export async function runTurn(deps: TurnDeps, input: TurnInput, emit: (e: ChatEv
         break;
       }
       if (message.stop_reason === 'pause_turn') {
-        await conversations.append(conv.id, turn, [{ role: 'assistant', content: message.content }]);
+        await store([{ role: 'assistant', content: message.content }]);
         messages = [...messages, { role: 'assistant', content: message.content }];
         continue;
       }
       if (!toolUses.length) {
-        await conversations.append(conv.id, turn, [{ role: 'assistant', content: message.content }]);
+        await store([{ role: 'assistant', content: message.content }]);
         if (message.stop_reason === 'max_tokens') {
           emit({ type: 'notice', code: 'truncated', message: 'The answer was too long and was cut off.' });
         }
@@ -335,7 +349,7 @@ export async function runTurn(deps: TurnDeps, input: TurnInput, emit: (e: ChatEv
         { role: 'assistant', content: message.content },
         { role: 'user', content: results },
       ];
-      await conversations.append(conv.id, turn, stepMessages);
+      await store(stepMessages);
       messages = [...messages, ...stepMessages];
     }
   } catch (err) {

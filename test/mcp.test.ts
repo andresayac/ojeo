@@ -221,6 +221,43 @@ describe('dashboards', () => {
     expect(got.data.published).toBe(false);
   });
 
+  it('never overwrites a draft saved after the one that was read', async () => {
+    const client = await connect(world.tokens.anaSpain);
+    const read = (await call(client, 'get_dashboard', { name: 'sales', version: 'draft' })).data;
+    const base = read.version.number as number;
+    // Someone else saves in between.
+    await call(client, 'edit_dashboard_block', { name: 'sales', action: 'remove', block: 'Note' });
+    const stale = await call(client, 'save_dashboard', { name: 'sales', doc: read.doc, base_version: base });
+    expect(stale.isError).toBe(true);
+    expect(stale.text).toMatch(new RegExp(`now version ${base + 1}, not version ${base}`));
+    const staleEdit = await call(client, 'edit_dashboard_block', { name: 'sales', action: 'remove', block: 'Detail', base_version: base });
+    expect(staleEdit.text).toMatch(/Nothing was saved/);
+    expect((await call(client, 'get_dashboard', { name: 'sales', version: 'draft' })).data.version.number).toBe(base + 1);
+    const fresh = await call(client, 'save_dashboard', { name: 'sales', doc: read.doc, base_version: base + 1 });
+    expect(fresh.data).toMatchObject({ status: 'updated', version: base + 2 });
+  });
+
+  it('adds, replaces and removes data sources together with a block', async () => {
+    const client = await connect(world.tokens.anaSpain);
+    const added = await call(client, 'edit_dashboard_block', {
+      name: 'sales',
+      action: 'insert_after',
+      block: 'Summary',
+      html: '<section data-block="Trend"><pt-bar-chart data="trend" x="campaign" y="sales"></pt-bar-chart></section>',
+      data: { trend: { dataset: DATASET.name, params: { from: '{{filters.period.from}}' } } },
+    });
+    expect(added.isError).toBe(false);
+    let doc = (await call(client, 'get_dashboard', { name: 'sales', version: 'draft' })).data.doc;
+    expect(Object.keys(doc.data).sort()).toEqual(['sales', 'trend']);
+    // A block that uses a source that does not exist is refused, and nothing is saved.
+    const broken = await call(client, 'edit_dashboard_block', { name: 'sales', action: 'remove', block: 'Trend', data: { sales: null } });
+    expect(broken.isError).toBe(true);
+    const removed = await call(client, 'edit_dashboard_block', { name: 'sales', action: 'remove', block: 'Trend', data: { trend: null } });
+    expect(removed.isError).toBe(false);
+    doc = (await call(client, 'get_dashboard', { name: 'sales', version: 'draft' })).data.doc;
+    expect(Object.keys(doc.data)).toEqual(['sales']);
+  });
+
   it('keeps private drafts away from other people and teams', async () => {
     const viewer = await call(await connect(world.tokens.luisSpain), 'get_dashboard', { name: 'sales' });
     expect(viewer.text).toMatch(/no dashboard "sales" that you can see/);

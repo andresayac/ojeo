@@ -21,6 +21,8 @@ export interface ConversationRow {
   title: string;
   model: string;
   last_context: string | null;
+  /** A note for the assistant, sent with the person's next message. */
+  pending_note: string | null;
   created_at: string | Date;
   updated_at: string | Date;
 }
@@ -144,6 +146,25 @@ export class Conversations {
     if (fields.dashboardId !== undefined) {
       await this.#db.query('UPDATE conversations SET dashboard_id = $2 WHERE id = $1 AND dashboard_id IS NULL', [id, fields.dashboardId]);
     }
+  }
+
+  /** Keeps a note for the assistant until the person's next message. */
+  async addNote(id: string, line: string): Promise<void> {
+    await this.#db.query(
+      `UPDATE conversations SET pending_note = CASE WHEN pending_note IS NULL THEN $2 ELSE pending_note || chr(10) || $2 END WHERE id = $1`,
+      [id, line],
+    );
+  }
+
+  /** The waiting note, if any. */
+  async note(id: string): Promise<string | null> {
+    const rows = await this.#db.query<{ pending_note: string | null }>('SELECT pending_note FROM conversations WHERE id = $1', [id]);
+    return rows[0]?.pending_note ?? null;
+  }
+
+  /** Clears a note once it reached the model; a newer one stays. */
+  async clearNote(id: string, sent: string): Promise<void> {
+    await this.#db.query('UPDATE conversations SET pending_note = NULL WHERE id = $1 AND pending_note = $2', [id, sent]);
   }
 
   async recordChange(input: { conversationId: string; turn: number; dashboardId: string; from: number; to: number; blocks: BlockChanges }): Promise<void> {

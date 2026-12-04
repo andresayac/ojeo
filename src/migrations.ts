@@ -275,6 +275,36 @@ CREATE TABLE ai_usage (
 CREATE INDEX ai_usage_team_time ON ai_usage (team_id, created_at);
 `,
   },
+  {
+    version: 6,
+    sql: `
+-- Notes for the assistant (such as "the person undid your changes") wait here
+-- and go with the person's next message: the API only accepts a system
+-- message right after a person's message.
+ALTER TABLE conversations ADD COLUMN pending_note text;
+
+-- Undo notes stored right after an answer made every later request fail.
+-- They are dropped; the next context message gives the current draft anyway.
+DELETE FROM conversation_messages m
+ WHERE m.role = 'system'
+   AND (SELECT p.role FROM conversation_messages p
+         WHERE p.conversation_id = m.conversation_id AND p.seq < m.seq
+         ORDER BY p.seq DESC LIMIT 1) = 'assistant';
+`,
+  },
+  {
+    version: 7,
+    sql: `
+-- Turns that got no answer (an error, a refusal) left the person's message
+-- and its context behind, and the API refuses a context message that no answer
+-- follows. Turns are now stored only with their first answer; these are dropped.
+DELETE FROM conversation_messages m
+ WHERE NOT EXISTS (SELECT 1 FROM conversation_messages a
+                    WHERE a.conversation_id = m.conversation_id AND a.turn = m.turn AND a.role = 'assistant');
+-- The context those turns carried never reached the model: send it again.
+UPDATE conversations SET last_context = NULL;
+`,
+  },
 ];
 
 export async function migrate(db: Db): Promise<void> {

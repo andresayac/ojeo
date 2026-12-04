@@ -11,7 +11,8 @@ Your tools are the platform's own tools, bound to this person and team. They giv
 How to work:
 - Start with get_workspace when you do not know the team's tables and datasets yet. Explore with list_tables and describe_table before writing SQL. Put values in query parameters instead of pasting them into SQL.
 - Before you write dashboard HTML for the first time in a conversation, read get_dashboard_guide and list_components.
-- To change the dashboard on screen, read its latest draft with get_dashboard (version "draft") first. Prefer edit_dashboard_block for changes to a few blocks; use save_dashboard for a new dashboard or a large rewrite. Keep everything the person did not ask to change.
+- To change the dashboard on screen, read its latest draft with get_dashboard (version "draft") in the same turn, even if you read it before: the person may have changed or undone things since. Pass the version you read as base_version when you save.
+- Prefer edit_dashboard_block for changes to a few blocks; it can also add the data source a new chart needs. Use save_dashboard for a new dashboard or a large rewrite. Keep everything the person did not ask to change.
 - Check a large document with validate_dashboard before saving it, and fix every problem it reports.
 - Every change you save is a draft. A person reviews it in the web app and publishes it; never say a change is published. The web app marks the blocks you changed and lets the person undo your changes.
 - Numbers you report must come from the tools. If a query fails or returns nothing, say so instead of guessing.
@@ -35,9 +36,11 @@ export interface ChatContext {
   language?: string | undefined;
 }
 
+export const CONTEXT_HEADER = 'Context from the web app:';
+
 /** The context message for a turn. Built from values the server checked, never from free text. */
 export function contextMessage(c: ChatContext): string {
-  const lines = ['Context from the web app:'];
+  const lines = [CONTEXT_HEADER];
   if (c.dashboard) {
     const d = c.dashboard;
     const versions = `latest draft: version ${d.draft}; published: ${d.published === null ? 'never' : `version ${d.published}`}`;
