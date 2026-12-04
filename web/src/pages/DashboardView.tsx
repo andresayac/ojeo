@@ -1236,6 +1236,9 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
       setNotice(t('dash.publish.done'));
       shell.refreshLibrary();
       go('published');
+      // A dashboard never published before opens at the address of its published version already:
+      // going there changes nothing, so the page is read again to show what was published.
+      setDashReload((n) => n + 1);
     } catch (err) {
       setPublishError(errorText(err, t('app.error')));
       if (isApiError(err, 400, 'dashboard.stale') || isApiError(err, 409, 'dashboard.stale')) reloadDraft();
