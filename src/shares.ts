@@ -4,7 +4,7 @@ import { hashToken } from './crypto.js';
 import type { Db } from './db.js';
 import { UserError } from './errors.js';
 import { hashPassword, verifyPassword } from './sessions.js';
-import { Limiter, MAX_PASSWORD_LENGTH } from './limiter.js';
+import { addressKey, Limiter, MAX_PASSWORD_LENGTH } from './limiter.js';
 
 /**
  * Share links: a published dashboard opens, read-only and with its filters,
@@ -19,8 +19,10 @@ export const SHARE_TOKEN_PREFIX = 'sl_';
 /** Days a new link lasts; 0: until it is revoked. */
 export const SHARE_EXPIRY_DAYS = [7, 30, 90, 0] as const;
 export const SHARE_PASSWORD_MIN = 8;
-/** Wrong passwords allowed per link in a window before it refuses more for a while. */
+/** Password attempts allowed per link and address in a window before it refuses more for a while. */
 const MAX_FAILURES = 10;
+/** The same, per link from every address together. */
+const MAX_FAILURES_PER_LINK = 200;
 const FAILURE_WINDOW_MS = 15 * 60_000;
 /** How long an unlocked link stays unlocked in one browser. */
 const UNLOCK_MS = 12 * 60 * 60_000;
@@ -141,35 +143,50 @@ export async function countShareUse(db: Db, linkId: string) {
 
 // ---- passwords --------------------------------------------------------------
 
-const unlocked = new Map<string, { linkId: string; expires: number }>();
 /**
- * Password attempts per link. Each attempt counts when it starts, before the
+ * Password attempts on a link: ten per link and visitor's address, so someone
+ * holding the link cannot lock it for everyone else, and a backstop per link
+ * from every address together. Each attempt counts when it starts, before the
  * password is checked, so guesses sent all at once get no more tries than
- * guesses sent one by one.
+ * guesses sent one by one. A right password gives its attempt back to the
+ * backstop. Without an address (tests) every attempt counts as one visitor's.
  */
-const attempts = new Limiter(MAX_FAILURES, FAILURE_WINDOW_MS);
+export const UNLOCK_BRAKES = {
+  visitor: new Limiter('share', MAX_FAILURES, FAILURE_WINDOW_MS),
+  link: new Limiter('share-link', MAX_FAILURES_PER_LINK, FAILURE_WINDOW_MS),
+} as const;
 
-/** Checks a link's password and returns a key that keeps it open in this browser for a while. */
-export async function unlockShareLink(link: ShareLinkRow, password: string): Promise<string> {
+/**
+ * Checks a link's password and returns a key that keeps it open in this
+ * browser for a while, on every server process. Only the key's hash is stored.
+ */
+export async function unlockShareLink(db: Db, link: ShareLinkRow, password: string, address?: string): Promise<string> {
   if (!link.password_hash) return '';
-  if (password.length > MAX_PASSWORD_LENGTH || !attempts.take(link.id)) {
+  const visitor = `${link.id}\n${(address && addressKey(address)) ?? ''}`;
+  if (
+    password.length > MAX_PASSWORD_LENGTH ||
+    !(await UNLOCK_BRAKES.visitor.take(db, visitor)) ||
+    !(await UNLOCK_BRAKES.link.take(db, link.id))
+  ) {
     throw new UserError('Too many wrong passwords. Try again in a few minutes.', 'invalid', 'share.locked');
   }
   if (!(await verifyPassword(password, link.password_hash))) {
     throw new UserError('That is not the password of this link.', 'invalid', 'share.wrong_password');
   }
-  attempts.clear(link.id);
+  await UNLOCK_BRAKES.visitor.clear(db, visitor);
+  await UNLOCK_BRAKES.link.giveBack(db, link.id);
   const key = randomBytes(24).toString('base64url');
-  unlocked.set(key, { linkId: link.id, expires: Date.now() + UNLOCK_MS });
-  if (unlocked.size > 5_000) {
-    for (const [k, v] of unlocked) if (v.expires < Date.now()) unlocked.delete(k);
-  }
+  await db.query(
+    `INSERT INTO share_unlocks (key_hash, link_id, expires_at) VALUES ($1, $2, now() + $3::double precision * interval '1 millisecond')`,
+    [hashToken(key), link.id, UNLOCK_MS],
+  );
   return key;
 }
 
-/** True when the link needs no password, or the key came from unlocking it. */
-export function isUnlocked(link: ShareLinkRow, key: string | undefined): boolean {
+/** True when the link needs no password, or the key came from unlocking it and has not expired. */
+export async function isUnlocked(db: Db, link: ShareLinkRow, key: string | undefined): Promise<boolean> {
   if (!link.password_hash) return true;
-  const k = key ? unlocked.get(key) : undefined;
-  return Boolean(k && k.linkId === link.id && k.expires > Date.now());
+  if (!key || key.length > 100) return false;
+  const rows = await db.query('SELECT 1 FROM share_unlocks WHERE key_hash = $1 AND link_id = $2 AND expires_at > now()', [hashToken(key), link.id]);
+  return rows.length > 0;
 }

@@ -19,6 +19,7 @@ import {
 import { Dashboards, type VersionRef, type Visibility } from '../dashboards/service.js';
 import { resetMail, trySend, type Mailer } from '../mail.js';
 import { openSession, readSession, SESSION_COOKIE, signIn, signOut, switchTeam, type Session } from '../sessions.js';
+import { clientAddress } from '../limiter.js';
 import type { checkApiKey } from '../ai/agent.js';
 import type { McpServices } from '../mcp.js';
 import { adminRoutes } from './admin-api.js';
@@ -51,6 +52,15 @@ export interface ApiOptions {
   mailer?: Mailer | undefined;
   /** The assistant's model client and key check; tests replace them. */
   ai?: (ChatApiOptions & { checkKey?: typeof checkApiKey | undefined }) | undefined;
+  /** Reverse proxies in front of the platform (TRUST_PROXY): where a visitor's address is read. */
+  trustProxy?: number | undefined;
+}
+
+/** The address of the connection, as @hono/node-server hands it over. */
+function socketAddress(env: unknown): string | undefined {
+  type Bindings = { incoming?: { socket?: { remoteAddress?: string } } };
+  const e = env as (Bindings & { server?: Bindings }) | undefined;
+  return (e?.incoming ?? e?.server?.incoming)?.socket?.remoteAddress;
 }
 
 export function apiRoutes(root: Hono, services: McpServices, options: ApiOptions) {
@@ -58,6 +68,19 @@ export function apiRoutes(root: Hono, services: McpServices, options: ApiOptions
   const db = services.db;
   const secure = options.publicUrl.startsWith('https://');
   const allowedOrigins = new Set([new URL(options.publicUrl).origin]);
+  const trustProxy = options.trustProxy ?? 0;
+  let proxyHinted = false;
+  /** Where a request comes from, for the brakes on guessing. Undefined when the server cannot tell. */
+  const addressOf = (c: Ctx): string | undefined => {
+    const forwarded = c.req.header('x-forwarded-for');
+    if (forwarded && !trustProxy && !proxyHinted) {
+      proxyHinted = true;
+      console.warn(
+        '[api] A request came with X-Forwarded-For while TRUST_PROXY is 0. If the platform runs behind a reverse proxy, set TRUST_PROXY to the number of proxies: until then every visitor counts as the proxy for the brakes on guessing. Without a proxy, leave it at 0.',
+      );
+    }
+    return clientAddress(socketAddress(c.env), forwarded, trustProxy);
+  };
 
   // Cross-site requests cannot change anything: state-changing calls must come from our own pages.
   app.use('/api/*', async (c, next) => {
@@ -103,7 +126,7 @@ export function apiRoutes(root: Hono, services: McpServices, options: ApiOptions
     const email = typeof b['email'] === 'string' ? b['email'] : '';
     const password = typeof b['password'] === 'string' ? b['password'] : '';
     try {
-      const result = email && password ? await signIn(db, email, password) : null;
+      const result = email && password ? await signIn(db, email, password, addressOf(c)) : null;
       if (!result) return c.json({ error: 'Wrong email or password.' }, 401);
       setSessionCookie(c, result, secure);
       return c.json({ ok: true });
@@ -119,7 +142,14 @@ export function apiRoutes(root: Hono, services: McpServices, options: ApiOptions
   app.post('/api/auth/forgot', async (c) => {
     const email = (str(await body(c), 'email') ?? '').trim().toLowerCase();
     if (!options.mailer) return c.json({ ok: true, mail: false });
-    if (email && allowResetRequest(email)) {
+    let allowed = false;
+    try {
+      // The brakes do not depend on whether the person exists, so waiting for them reveals nothing.
+      allowed = Boolean(email) && (await allowResetRequest(db, email, addressOf(c)));
+    } catch (err) {
+      return fail(c, err);
+    }
+    if (allowed) {
       // Not awaited: the answer takes the same time whether or not the person exists.
       void (async () => {
         try {
@@ -543,7 +573,7 @@ export function apiRoutes(root: Hono, services: McpServices, options: ApiOptions
   const shared = async (c: Ctx): Promise<{ opened: OpenedLink; dashboards: Dashboards } | Response> => {
     try {
       const opened = await openShareLink(db, c.req.param('token') ?? '');
-      if (!isUnlocked(opened.link, c.req.header('x-share-key') ?? c.req.query('key'))) {
+      if (!(await isUnlocked(db, opened.link, c.req.header('x-share-key') ?? c.req.query('key')))) {
         return c.json({ error: 'This link has a password.', code: 'share.password_needed', needs_password: true }, 401);
       }
       c.header('cache-control', 'no-store');
@@ -591,7 +621,7 @@ export function apiRoutes(root: Hono, services: McpServices, options: ApiOptions
   app.post('/api/shared/:token/unlock', async (c) => {
     try {
       const opened = await openShareLink(db, c.req.param('token') ?? '');
-      const key = await unlockShareLink(opened.link, str(await body(c), 'password') ?? '');
+      const key = await unlockShareLink(db, opened.link, str(await body(c), 'password') ?? '', addressOf(c));
       return c.json({ key });
     } catch (err) {
       return sharedFail(c, err);

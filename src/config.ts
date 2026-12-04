@@ -22,7 +22,11 @@ const Env = z.object({
   MAIL_FROM: z.string().optional(),
   ADMIN_EMAIL: z.string().optional(),
   ADMIN_NAME: z.string().optional(),
+  TRUST_PROXY: z.string().optional(),
 });
+
+/** More reverse proxies than this in front of one server is a mistake in the setting. */
+export const MAX_TRUST_PROXY = 10;
 
 export interface Config {
   host: string;
@@ -45,6 +49,11 @@ export interface Config {
   mail?: { smtpUrl: string; from: string };
   /** Installation admin to create on start when there is none (Docker installs). */
   admin?: { email: string; name?: string };
+  /**
+   * Reverse proxies in front of the platform. 0: a visitor's address is the
+   * connection's; otherwise the X-Forwarded-For entry that many places from the right.
+   */
+  trustProxy: number;
 }
 
 /** Loads `.env` if present. Variables already set in the environment win. */
@@ -73,6 +82,15 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   // A locale that does not parse (es_ES, with an underscore) would only fail later, when numbers are formatted.
   const locale = canonicalLocale(e.LOCALE.replace(/_/g, '-'));
   if (!locale) throw new Error(`Invalid configuration: LOCALE "${e.LOCALE}" is not a language tag (e.g. en-US, es-ES).`);
+  // An empty TRUST_PROXY= is unset. Anything but a small whole number (true, a list of
+  // addresses) is refused: guessing what it meant could trust a header anyone can write.
+  const trustProxyText = e.TRUST_PROXY?.trim() ?? '';
+  const trustProxy = trustProxyText === '' ? 0 : /^\d{1,2}$/.test(trustProxyText) ? Number(trustProxyText) : Number.NaN;
+  if (!(trustProxy >= 0 && trustProxy <= MAX_TRUST_PROXY)) {
+    throw new Error(
+      `Invalid configuration: TRUST_PROXY "${e.TRUST_PROXY}" must be the number of reverse proxies in front of the platform, from 0 (none: people reach it directly) to ${MAX_TRUST_PROXY}, e.g. 1 behind one nginx.`,
+    );
+  }
   // An IPv6 address needs brackets inside a URL.
   const urlHost = e.HOST === '0.0.0.0' || e.HOST === '::' ? 'localhost' : e.HOST.includes(':') ? `[${e.HOST}]` : e.HOST;
   const config: Config = {
@@ -86,6 +104,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     timeZone: e.TIMEZONE,
     locale,
     currency: e.CURRENCY,
+    trustProxy,
   };
   // Host names the server answers to: compared without port and case.
   const hostName = (h: string) => h.trim().toLowerCase().replace(/^\[(.*)\](:\d+)?$/, '$1').replace(/:\d+$/, '');

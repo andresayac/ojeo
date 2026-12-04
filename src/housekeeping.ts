@@ -3,9 +3,10 @@ import { sweepStaleTurns } from './turns.js';
 
 /**
  * Tables that only grow are trimmed at start and once an hour: sessions past
- * their end, password links and invitations long closed, assistant turns
- * whose process stopped without saying so, and the query log beyond what
- * connection health and the people who look at it use.
+ * their end, password links and invitations long closed, brake windows that
+ * ended, share-link unlock keys that expired, assistant turns whose process
+ * stopped without saying so, and the query log beyond what connection health
+ * and the people who look at it use.
  */
 
 /** Days the query log keeps; connection health reads the last day. */
@@ -22,6 +23,8 @@ export async function sweep(db: Db): Promise<Record<string, number>> {
           AND GREATEST(created_at, expires_at, COALESCE(accepted_at, created_at), COALESCE(revoked_at, created_at)) < now() - interval '90 days'`,
     ),
     query_log: await run(`DELETE FROM query_log WHERE created_at < now() - interval '${QUERY_LOG_DAYS} days'`),
+    rate_limits: await run('DELETE FROM rate_limits WHERE window_end < now()'),
+    share_unlocks: await run('DELETE FROM share_unlocks WHERE expires_at < now()'),
     running_turns: await sweepStaleTurns(db),
   };
 }

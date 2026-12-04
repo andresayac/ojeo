@@ -171,7 +171,7 @@ export async function storePasswordHash(tx: Db, user: { id: string; email: strin
   await tx.query('UPDATE users SET password_hash = $2 WHERE id = $1', [user.id, hash]);
   await tx.query('DELETE FROM sessions WHERE user_id = $1', [user.id]);
   await tx.query('UPDATE api_tokens SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL', [user.id]);
-  clearSignInBrake(user.email);
+  await clearSignInBrake(tx, user.email);
 }
 
 export async function setPassword(db: Db, input: { email: string; password: string }) {
