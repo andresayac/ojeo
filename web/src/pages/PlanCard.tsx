@@ -1,3 +1,4 @@
+import { memo } from 'react';
 import type { Plan, Proposal } from '../api';
 import { t } from '../i18n';
 
@@ -6,7 +7,8 @@ import { t } from '../i18n';
  * comes from, what it counts, the filters and blocks, what it did not find and
  * what it assumed. The queries stay folded unless someone asks to see them.
  */
-export function PlanCard({ plan, compact = false }: { plan: Plan; compact?: boolean }) {
+/** Drawn again only when its plan changes. */
+export const PlanCard = memo(function PlanCard({ plan, compact = false }: { plan: Plan; compact?: boolean }) {
   const body = (
     <div className="plan-body">
       <section className="plan-section" aria-label={t('plan.sources')}>
@@ -135,10 +137,10 @@ export function PlanCard({ plan, compact = false }: { plan: Plan; compact?: bool
       {body}
     </article>
   );
-}
+});
 
 /** Dashboards the team's data supports; the person picks one. */
-export function ProposalList(props: { proposals: Proposal[]; chosen?: number | null; onChoose?: (i: number) => void }) {
+export const ProposalList = memo(function ProposalList(props: { proposals: Proposal[]; chosen?: number | null; onChoose?: (i: number) => void }) {
   return (
     <ul className="proposal-list" role={props.onChoose ? 'radiogroup' : undefined} aria-label={t('wizard.proposals')}>
       {props.proposals.map((p, i) => {
@@ -163,4 +165,4 @@ export function ProposalList(props: { proposals: Proposal[]; chosen?: number | n
       })}
     </ul>
   );
-}
+});

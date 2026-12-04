@@ -444,8 +444,11 @@ a.auth-fine { color: var(--accent); }
 .chat-tool { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); }
 .chat-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--line); flex: none; }
 .chat-dot.running { background: var(--ai); animation: chat-pulse 1s ease-in-out infinite; }
-.chat-dot.ok { background: var(--good); }
-.chat-dot.bad { background: var(--bad); }
+/* A finished step: a check or a cross, not a coloured dot alone. */
+.chat-mark { width: 14px; height: 14px; flex: none; stroke-width: 2.25; }
+svg.lucide.chat-mark { width: 14px; height: 14px; }
+.chat-mark.ok { color: var(--good); }
+.chat-mark.bad { color: var(--bad); }
 @keyframes chat-pulse { 50% { opacity: 0.3; } }
 @media (prefers-reduced-motion: reduce) { .chat-dot.running { animation: none; } }
 .chat-change { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; font-size: 13px; border: 1px solid color-mix(in srgb, var(--ai) 35%, var(--line)); background: color-mix(in srgb, var(--ai-soft) 55%, var(--surface)); border-radius: var(--radius-lg); }
@@ -454,7 +457,8 @@ a.auth-fine { color: var(--accent); }
 .block-chip { font-size: 12px; padding: 1px 8px; border-radius: var(--radius-sm); background: var(--surface); border: 1px solid var(--line); }
 .block-chip.added { color: var(--good); border-color: color-mix(in srgb, var(--good) 40%, var(--line)); }
 .block-chip.removed { color: var(--bad); text-decoration: line-through; }
-.chat-notice { margin: 0; font-size: 13px; color: var(--warn); background: var(--warn-soft); padding: 6px 10px; border-radius: var(--radius-md); }
+.chat-notice { display: flex; align-items: flex-start; gap: 8px; margin: 0; font-size: 13px; color: var(--warn); background: var(--warn-soft); padding: 6px 10px; border-radius: var(--radius-md); }
+.chat-notice > svg.lucide { width: 14px; height: 14px; margin-top: 3px; }
 .chat-empty { margin: auto 0; display: flex; flex-direction: column; gap: 12px; color: var(--muted); }
 .chat-empty p { margin: 0; }
 .chat-suggest { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 40px; padding: 8px 14px; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--surface); color: var(--ink); font: inherit; font-size: 13px; text-align: left; cursor: pointer; transition: border-color 0.12s ease, background-color 0.12s ease; }
@@ -514,7 +518,8 @@ a.auth-fine { color: var(--accent); }
 .ana-conclusion { margin: 0; font-size: 15px; font-weight: 600; line-height: 1.5; }
 .ana-head { margin: 4px 0 4px; font-size: 13px; color: var(--muted); font-weight: 600; }
 .ana-list { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 6px; font-size: 14px; line-height: 1.5; }
-.ana-confidence { display: inline-block; font-size: 11px; font-weight: 700; padding: 1px 7px; border-radius: var(--radius-sm); vertical-align: 1px; }
+.ana-confidence { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; font-weight: 700; padding: 1px 7px; border-radius: var(--radius-sm); vertical-align: 1px; }
+.ana-confidence svg.lucide { width: 12px; height: 12px; stroke-width: 2.25; }
 .ana-confidence.confirmed { background: var(--good-soft); color: var(--good); }
 .ana-confidence.likely { background: var(--warn-soft); color: var(--warn); }
 .ana-confidence.inconclusive { background: var(--sunken); color: var(--muted); }
