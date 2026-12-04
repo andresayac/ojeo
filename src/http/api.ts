@@ -19,6 +19,7 @@ import { adminRoutes } from './admin-api.js';
 import { chatRoutes, type ChatApiOptions } from './chat-api.js';
 import { body, fail, setSessionCookie, str, type ApiApp, type Ctx } from './common.js';
 import { csvFileName, toCsv } from './csv.js';
+import { numberNodes } from '../dashboards/nodes.js';
 
 /** JSON API used by the web app. Every call is scoped to the session's active team. */
 
@@ -206,7 +207,13 @@ export function apiRoutes(root: Hono, services: McpServices, options: ApiOptions
     const v = c.req.query('version');
     try {
       const dashboard = await ctx.dashboards.get(c.req.param('name'), v === 'draft' || v === 'published' ? v : undefined);
-      return c.json({ ...dashboard, frame_plugins: await ctx.dashboards.pluginScripts(), locale: options.locale });
+      return c.json({
+        ...dashboard,
+        // The page as the frame draws it: every element numbered, so a selection can name it.
+        frame_html: numberNodes(dashboard.doc.html),
+        frame_plugins: await ctx.dashboards.pluginScripts(),
+        locale: options.locale,
+      });
     } catch (err) {
       return fail(c, err);
     }
@@ -291,6 +298,18 @@ export function apiRoutes(root: Hono, services: McpServices, options: ApiOptions
       const r = await ctx.dashboards.drill(name, q.kind, q.values, c.req.param('drill'), q.inputs, c.req.raw.signal, { limit: 5_000 });
       const columns = r.columns.map((col) => ({ name: r.headers[col.name] ?? col.name }));
       return csvResponse(c, csvFileName(name, r.label, new Date().toISOString().slice(0, 10)), columns, r.rows, r.truncated);
+    } catch (err) {
+      return fail(c, err);
+    }
+  });
+
+  /** Where a data source comes from: its dataset, parameters and query. */
+  app.get('/api/dashboards/:name/sources/:source', async (c) => {
+    const ctx = withTeam(c);
+    if (ctx.error) return ctx.error;
+    const v = c.req.query('version');
+    try {
+      return c.json(await ctx.dashboards.sourceInfo(c.req.param('name'), v === 'draft' || v === 'published' ? v : undefined, c.req.param('source')));
     } catch (err) {
       return fail(c, err);
     }

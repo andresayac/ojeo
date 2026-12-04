@@ -261,6 +261,33 @@ export class Dashboards {
   }
 
   /** Replaces, inserts or removes one block of the latest draft and saves it as a new draft. */
+  /** The latest draft, for a change; the named block's place in it. */
+  async #draftBlock(name: string, block: string, baseVersion: number | undefined) {
+    const current = await this.get(name, 'draft').catch(async (err: unknown) => {
+      const d = await this.#find(name);
+      if (d && !this.canEdit(d)) throw new UserError(`You cannot edit "${name}".`, 'forbidden', 'dashboard.cannot_edit', { p1: name });
+      throw err;
+    });
+    if (baseVersion !== undefined) this.#checkBase(name, current.version.number, baseVersion);
+    const blocks = splitBlocks(current.doc.html);
+    const target = blocks.find((b) => b.name === block);
+    if (!target) {
+      throw new UserError(`There is no block "${block}" in "${name}". Blocks: ${blocks.map((b) => `"${b.name}"`).join(', ')}.`);
+    }
+    return { current, target };
+  }
+
+  /** Data sources after adding or replacing some by name; null removes one. */
+  #mergeData(data: DashboardDoc['data'], changes: Record<string, Record<string, unknown> | null> | undefined): DashboardDoc['data'] {
+    if (!changes) return data;
+    const merged: Record<string, unknown> = { ...(data ?? {}) };
+    for (const [source, entry] of Object.entries(changes)) {
+      if (entry === null) delete merged[source];
+      else merged[source] = entry;
+    }
+    return merged as DashboardDoc['data'];
+  }
+
   async editBlock(input: {
     name: string;
     action: 'replace' | 'insert_after' | 'insert_before' | 'remove';
@@ -271,17 +298,8 @@ export class Dashboards {
     source: VersionSource;
     baseVersion?: number | undefined;
   }) {
-    const current = await this.get(input.name, 'draft').catch(async (err: unknown) => {
-      const d = await this.#find(input.name);
-      if (d && !this.canEdit(d)) throw new UserError(`You cannot edit "${input.name}".`, 'forbidden', 'dashboard.cannot_edit', { p1: input.name });
-      throw err;
-    });
+    const { current, target } = await this.#draftBlock(input.name, input.block, input.baseVersion);
     const html = current.doc.html;
-    const blocks = splitBlocks(html);
-    const target = blocks.find((b) => b.name === input.block);
-    if (!target) {
-      throw new UserError(`There is no block "${input.block}" in "${input.name}". Blocks: ${blocks.map((b) => `"${b.name}"`).join(', ')}.`);
-    }
     if (input.action !== 'remove' && !input.html?.trim()) throw new UserError('Send the html of the block.');
     const piece = `\n${input.html?.trim() ?? ''}\n`;
     let next: string;
@@ -299,17 +317,58 @@ export class Dashboards {
         next = html.slice(0, target.start) + html.slice(target.end);
         break;
     }
-    if (input.baseVersion !== undefined) this.#checkBase(input.name, current.version.number, input.baseVersion);
-    let data = current.doc.data;
-    if (input.data) {
-      const merged: Record<string, unknown> = { ...(current.doc.data ?? {}) };
-      for (const [source, entry] of Object.entries(input.data)) {
-        if (entry === null) delete merged[source];
-        else merged[source] = entry;
-      }
-      data = merged as typeof data;
-    }
+    const data = this.#mergeData(current.doc.data, input.data);
     return this.save({ name: input.name, doc: { ...current.doc, html: next, ...(data ? { data } : {}) }, source: input.source });
+  }
+
+  /**
+   * Replaces one exact piece of a block of the latest draft: the piece must
+   * appear exactly once in that block. Lets the AI change only what a person
+   * selected, without sending the whole block.
+   */
+  async replaceInBlock(input: {
+    name: string;
+    block: string;
+    old: string;
+    html: string;
+    data?: Record<string, Record<string, unknown> | null>;
+    source: VersionSource;
+    baseVersion?: number | undefined;
+  }) {
+    if (!input.old) throw new UserError('Send old_html: the exact text to replace.');
+    const { current, target } = await this.#draftBlock(input.name, input.block, input.baseVersion);
+    const html = current.doc.html;
+    const text = html.slice(target.start, target.end);
+    const at = text.indexOf(input.old);
+    if (at < 0) {
+      throw new UserError(
+        `old_html does not appear in block "${input.block}" of the latest draft. Read the draft with get_dashboard and copy the exact text.`,
+      );
+    }
+    const count = text.split(input.old).length - 1;
+    if (count > 1) {
+      throw new UserError(`old_html appears ${count} times in block "${input.block}". Include more of the surrounding html so it appears once.`);
+    }
+    const next = html.slice(0, target.start) + text.slice(0, at) + input.html + text.slice(at + input.old.length) + html.slice(target.end);
+    const data = this.#mergeData(current.doc.data, input.data);
+    return this.save({ name: input.name, doc: { ...current.doc, html: next, ...(data ? { data } : {}) }, source: input.source });
+  }
+
+  /** Where a data source of a dashboard comes from, for a person who can see that version. */
+  async sourceInfo(slug: string, kind: VersionKind | undefined, source: string) {
+    const dashboard = await this.get(slug, kind);
+    const entry = dashboard.doc.data?.[source];
+    if (!entry) throw new UserError(`This dashboard has no data source "${source}".`, 'not_found', 'dashboard.no_source', { p1: source });
+    const dataset = (await this.#ws.listDatasets({ name: entry.dataset }).catch(() => null))?.datasets[0];
+    return {
+      source,
+      label: entry.label ?? source,
+      dataset: entry.dataset,
+      params: entry.params ?? {},
+      description: dataset?.description ?? null,
+      columns: dataset?.columns ?? [],
+      sql: dataset?.sql ?? null,
+    };
   }
 
   #checkBase(name: string, draft: number, base: number | null) {

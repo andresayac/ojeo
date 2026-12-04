@@ -159,7 +159,7 @@ export interface TurnInput {
   context?: string | undefined;
 }
 
-const DASHBOARD_TOOLS = new Set(['save_dashboard', 'edit_dashboard_block']);
+const DASHBOARD_TOOLS = new Set(['save_dashboard', 'edit_dashboard_block', 'replace_in_dashboard']);
 
 /**
  * Cached for an hour: people read an answer and think before writing again,

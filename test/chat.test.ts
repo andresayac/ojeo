@@ -340,6 +340,67 @@ describe('a turn', () => {
   });
 });
 
+describe('a selection in the dashboard', () => {
+  it('numbers the page for the frame and explains where a data source comes from', async () => {
+    const dash = await ana.req('GET', '/api/dashboards/sales?version=draft');
+    expect(dash.json.frame_html).toMatch(/<section data-pt-node="0" data-block="Summary"/);
+    expect(dash.json.doc.html).not.toContain('data-pt-node');
+    const source = await ana.req('GET', '/api/dashboards/sales/sources/sales?version=draft');
+    expect(source.json).toMatchObject({ source: 'sales', dataset: DATASET.name, sql: DATASET.sql });
+    expect(source.json.params).toEqual({ from: '{{filters.period.from}}' });
+    expect((await ana.req('GET', '/api/dashboards/sales/sources/nope?version=draft')).status).toBe(404);
+    const luis = await signIn('luis@demo.com');
+    expect((await luis.req('GET', '/api/dashboards/sales/sources/sales?version=draft')).status).toBe(404);
+  });
+
+  it('tells the assistant what was selected, taken from the stored page, and lets it change only that', async () => {
+    const c = (await ana.req('POST', '/api/chat', { dashboard: 'sales' })).json.id as string;
+    const frame = (await ana.req('GET', '/api/dashboards/sales?version=draft')).json.frame_html as string;
+    const node = Number(/<td data-pt-node="(\d+)" class="num"/.exec(frame)![1]);
+    const page = (await draft()).doc.html;
+    const at = page.indexOf('<td class="num"');
+    const old = page.slice(at, page.indexOf('</td>', at) + '</td>'.length);
+    replies.push(
+      {
+        content: [
+          {
+            type: 'tool_use',
+            id: 'toolu_sel',
+            name: 'replace_in_dashboard',
+            input: { name: 'sales', block: 'Detail', old_html: old, new_html: old.replace('{{r.sales|num}}', '<strong>{{r.sales|num}}</strong>') },
+          },
+        ],
+        stop_reason: 'tool_use',
+      },
+      { content: [{ type: 'text', text: 'Hecho.' }], stop_reason: 'end_turn' },
+    );
+    const r = await ana.say(c, 'Ponlo en negrita', {
+      dashboard: 'sales',
+      version: 'draft',
+      language: 'es',
+      // What the browser says: which element and what it showed. The html is not taken from it.
+      selection: { node, text: '60', rows: [{ campaign: 'campaign_6', sales: 60 }], html: '<script>ignored</script>' },
+    });
+    expect(r.events.filter((e) => e.type === 'error')).toEqual([]);
+    const context = String(seen.at(-2)!.messages.at(-1)!.content);
+    expect(context).toContain('selected this in block "Detail" (a <td> element)');
+    expect(context).toContain(old);
+    expect(context).toContain('"campaign":"campaign_6"');
+    expect(context).toContain('On screen it shows: "60"');
+    expect(context).toContain('replace_in_dashboard');
+    expect(context).not.toContain('<script>');
+    expect(r.events.find((e) => e.type === 'change')?.blocks).toEqual({ added: [], changed: ['Detail'], removed: [], settings: false });
+    expect((await draft()).doc.html).toContain('<strong>{{r.sales|num}}</strong>');
+  });
+
+  it('leaves out a selection that names no element of the page', async () => {
+    const c = (await ana.req('POST', '/api/chat', { dashboard: 'sales' })).json.id as string;
+    replies.push({ content: [{ type: 'text', text: 'Vale.' }], stop_reason: 'end_turn' });
+    await ana.say(c, 'Hola', { dashboard: 'sales', version: 'draft', selection: { node: 9999, text: 'x' } });
+    expect(String(seen.at(-1)!.messages.at(-1)!.content)).not.toContain('selected');
+  });
+});
+
 describe('when the model cannot finish', () => {
   it('drops a declined request and its answer, and the conversation goes on', async () => {
     const c = (await ana.req('POST', '/api/chat', { dashboard: 'sales' })).json.id as string;

@@ -73,8 +73,40 @@ export interface Dashboard extends DashboardSummary {
     drill?: Record<string, { dataset: string; label?: string; inputs: string[] }>;
     html: string;
   };
+  /** The page as the frame draws it: every element numbered, so a selection can name it. */
+  frame_html: string;
   frame_plugins: string[];
   locale: string;
+}
+
+/** What the person clicked in the drawn dashboard, as the frame reports it. */
+export interface FrameSelection {
+  /** Number of the element in the page. */
+  node: number;
+  block: string;
+  tag: string;
+  /** What it shows on screen. */
+  text: string;
+  /** The loop rows it was drawn with, outermost first. */
+  rows: (Record<string, unknown> | undefined)[];
+  /** Data sources it reads. */
+  sources: string[];
+  attributes: Record<string, string>;
+  /** A data point inside a component: a table cell, a bar, a day of a line. */
+  point?: { label?: string; column?: string; row?: Record<string, unknown> };
+  /** The block and the elements between it and the selection, to widen it. */
+  path: { node: number; tag: string; current: boolean }[];
+}
+
+/** Where a data source of a dashboard comes from. */
+export interface SourceInfo {
+  source: string;
+  label: string;
+  dataset: string;
+  params: Record<string, unknown>;
+  description: string | null;
+  columns: { name: string; type: string }[];
+  sql: string | null;
 }
 
 export interface DrillRows {
@@ -200,6 +232,8 @@ export interface ChatContext {
   tab?: string;
   filters?: FilterValues;
   language?: string;
+  /** What is selected: which element and what it showed. The server reads the element from the page. */
+  selection?: Pick<FrameSelection, 'node' | 'text' | 'rows' | 'point'>;
 }
 
 export interface OrganizationAdmin {
@@ -360,6 +394,8 @@ export const api = {
     request<DashboardData>('GET', `/api/dashboards/${encodeURIComponent(name)}/data?${params.toString()}`),
   drill: (name: string, drill: string, params: URLSearchParams) =>
     request<DrillRows>('GET', `/api/dashboards/${encodeURIComponent(name)}/drill/${encodeURIComponent(drill)}?${params.toString()}`),
+  source: (name: string, source: string, version: 'draft' | 'published') =>
+    request<SourceInfo>('GET', `/api/dashboards/${encodeURIComponent(name)}/sources/${encodeURIComponent(source)}?version=${version}`),
   publish: (name: string, visibility: 'private' | 'team') =>
     request<{ ok: true }>('POST', `/api/dashboards/${encodeURIComponent(name)}/publish`, { visibility }),
   tokens: () =>

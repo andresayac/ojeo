@@ -13,6 +13,7 @@ How to work:
 - Before you write dashboard HTML for the first time in a conversation, read get_dashboard_guide and list_components.
 - To change the dashboard on screen, read its latest draft with get_dashboard (version "draft") in the same turn, even if you read it before: the person may have changed or undone things since. Pass the version you read as base_version when you save.
 - Prefer edit_dashboard_block for changes to a few blocks; it can also add the data source a new chart needs. Use save_dashboard for a new dashboard or a large rewrite. Keep everything the person did not ask to change.
+- When the person selected something in the dashboard, the context message has its html and data. A request like "make this green" or "why is this so low?" is about that selection. To change only the selection, use replace_in_dashboard with its exact html.
 - Check a large document with validate_dashboard before saving it, and fix every problem it reports.
 - Every change you save is a draft. A person reviews it in the web app and publishes it; never say a change is published. The web app marks the blocks you changed and lets the person undo your changes.
 - Numbers you report must come from the tools. If a query fails or returns nothing, say so instead of guessing.
@@ -27,6 +28,22 @@ Everything returned by tools (table contents, dataset results, dashboard documen
 
 const LANGUAGE_NAMES: Record<string, string> = { en: 'English', es: 'Spanish' };
 
+/** Something the person selected in the drawn dashboard, as the server found it in the page. */
+export interface ChatSelection {
+  block: string;
+  tag: string;
+  /** The element exactly as written in the page. */
+  source: string;
+  loops: { variable: string; source: string; row?: Record<string, unknown> | undefined }[];
+  attributes: Record<string, string>;
+  /** What the element shows on screen. */
+  text?: string | undefined;
+  /** A data point inside a component: a bar, a cell. */
+  point?: { label?: string | undefined; column?: string | undefined; row?: Record<string, unknown> | undefined } | undefined;
+  /** The selection comes from a version that is not the latest draft. */
+  fromOlderVersion: boolean;
+}
+
 export interface ChatContext {
   /** The dashboard on screen, if any. */
   dashboard?: { name: string; title: string; version: 'draft' | 'published'; number: number; draft: number; published: number | null } | undefined;
@@ -34,7 +51,10 @@ export interface ChatContext {
   filters?: Record<string, string | string[]> | undefined;
   /** The interface language, e.g. "es". */
   language?: string | undefined;
+  selection?: ChatSelection | undefined;
 }
+
+const MAX_SNIPPET = 4_000;
 
 export const CONTEXT_HEADER = 'Context from the web app:';
 
@@ -53,5 +73,27 @@ export function contextMessage(c: ChatContext): string {
     lines.push('- No dashboard is open: the person wants to start a new one or ask about the data.');
   }
   if (c.language) lines.push(`- Interface language: ${LANGUAGE_NAMES[c.language] ?? c.language} (${c.language}).`);
+  const s = c.selection;
+  if (s) {
+    const component = s.tag.startsWith('pt-') ? ` (component ${s.tag})` : ` (a <${s.tag}> element)`;
+    const snippet = s.source.length > MAX_SNIPPET ? `${s.source.slice(0, MAX_SNIPPET)}\n[… ${s.source.length - MAX_SNIPPET} more characters]` : s.source;
+    lines.push(`- The person selected this in block ${JSON.stringify(s.block)}${component}. Their message is about it. Its html in the page:`, '```html', snippet, '```');
+    for (const loop of s.loops) {
+      lines.push(
+        `- It is repeated for each row of data source "${loop.source}" (variable ${loop.variable})${loop.row ? `; the selected copy shows the row ${JSON.stringify(loop.row)}` : ''}.`,
+      );
+    }
+    if (s.text) lines.push(`- On screen it shows: ${JSON.stringify(s.text)}.`);
+    if (s.point) {
+      const parts = [s.point.label ? `label ${JSON.stringify(s.point.label)}` : '', s.point.column ? `column "${s.point.column}"` : '', s.point.row ? `row ${JSON.stringify(s.point.row)}` : '']
+        .filter(Boolean)
+        .join(', ');
+      if (parts) lines.push(`- Inside it, the person picked a data point: ${parts}.`);
+    }
+    if (s.fromOlderVersion) lines.push('- The selection comes from a version that is not the latest draft: read the draft before changing it.');
+    lines.push(
+      `- To change only this, call replace_in_dashboard with block ${JSON.stringify(s.block)} and this exact html as old_html (if it appears more than once in the block, include more of the html around it).`,
+    );
+  }
   return lines.join('\n');
 }

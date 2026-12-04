@@ -271,3 +271,36 @@ input[type='date'] { padding: 0 8px; }
 .chat-table th, .chat-table td { padding: 5px 10px 5px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
 .chat-table th { font-weight: 600; color: var(--muted); white-space: nowrap; }
 .chat-table .num { white-space: nowrap; }
+
+/* Selecting part of the dashboard */
+.side { position: sticky; top: 70px; height: calc(100vh - 82px); min-height: 420px; display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.side .chat { position: static; height: auto; flex: 1 1 auto; min-height: 280px; }
+.sel-card { flex: 0 1 auto; max-height: 55%; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; padding: 12px 14px; background: var(--surface); border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--line)); border-radius: 14px; }
+.sel-card:only-child { max-height: none; }
+.sel-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.sel-head strong { font-family: var(--display); font-size: 15px; }
+.sel-path { display: flex; flex-wrap: wrap; gap: 2px; font-size: 12px; }
+.sel-path button { border: 0; background: none; padding: 2px 4px; color: var(--muted); font: inherit; cursor: pointer; border-radius: 6px; }
+.sel-path button:not(:last-child)::after { content: '›'; margin-left: 6px; color: var(--line); }
+.sel-path button[aria-current='true'] { color: var(--accent); font-weight: 600; }
+.sel-path button:hover { background: var(--sunken); }
+.sel-what, .sel-text { margin: 0; overflow-wrap: anywhere; }
+.sel-text { font-size: 13px; color: var(--muted); }
+.sel-values { margin: 0; display: grid; gap: 2px; font-size: 13px; }
+.sel-values div { display: grid; grid-template-columns: minmax(80px, 40%) 1fr; gap: 8px; }
+.sel-values dt { color: var(--muted); overflow-wrap: anywhere; }
+.sel-values dd { margin: 0; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.sel-sources { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.sel-source { display: flex; flex-direction: column; gap: 2px; }
+.sel-query-toggle { align-self: flex-start; padding-left: 0; }
+.sel-query { display: flex; flex-direction: column; gap: 6px; }
+.sel-sql { margin: 0; max-height: 220px; overflow: auto; padding: 8px 10px; font-size: 12px; line-height: 1.45; background: var(--sunken); border-radius: 8px; white-space: pre; }
+.sel-notice { margin: 0; }
+.chat-selection { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 13px; padding: 4px 4px 4px 10px; border-radius: 8px; background: var(--accent-soft); color: var(--accent); }
+.chat-selection span, .chat-about { overflow-wrap: anywhere; }
+.chat-about { display: block; font-size: 12px; color: var(--accent); margin-bottom: 2px; }
+@media (max-width: 1000px) {
+  .dash-layout.open .side { position: fixed; left: 0; right: 0; bottom: 0; top: auto; z-index: 45; height: min(80vh, 640px); min-height: 0; padding: 8px; background: var(--bg); border-radius: 14px 14px 0 0; box-shadow: 0 -12px 40px rgba(0, 0, 0, 0.22); }
+  .dash-layout.open .side .chat { position: static; box-shadow: none; border-radius: 14px; height: auto; min-height: 220px; }
+  .dash-layout.open .side .sel-card { flex: 0 0 auto; max-height: 45%; }
+}

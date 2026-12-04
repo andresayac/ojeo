@@ -70,7 +70,7 @@ describe('authentication', () => {
     expect(tools.map((t) => t.name).sort()).toEqual(
       [
         'describe_table', 'edit_dashboard_block', 'get_dashboard', 'get_dashboard_guide', 'get_workspace', 'list_components',
-        'list_dashboards', 'list_datasets', 'list_tables', 'run_dataset', 'run_query', 'save_dashboard', 'save_dataset', 'validate_dashboard',
+        'list_dashboards', 'list_datasets', 'list_tables', 'replace_in_dashboard', 'run_dataset', 'run_query', 'save_dashboard', 'save_dataset', 'validate_dashboard',
       ].sort(),
     );
     expect(tools.some((t) => t.name.includes('publish'))).toBe(false);
@@ -235,6 +235,27 @@ describe('dashboards', () => {
     expect((await call(client, 'get_dashboard', { name: 'sales', version: 'draft' })).data.version.number).toBe(base + 1);
     const fresh = await call(client, 'save_dashboard', { name: 'sales', doc: read.doc, base_version: base + 1 });
     expect(fresh.data).toMatchObject({ status: 'updated', version: base + 2 });
+  });
+
+  it('changes one exact piece of a block, and only when it appears once', async () => {
+    const client = await connect(world.tokens.anaSpain);
+    const before = (await call(client, 'get_dashboard', { name: 'sales', version: 'draft' })).data;
+    const changed = await call(client, 'replace_in_dashboard', {
+      name: 'sales',
+      block: 'Summary',
+      old_html: '<h2 class="title">Sales</h2>',
+      new_html: '<h2 class="title">Sales this period</h2>',
+      base_version: before.version.number,
+    });
+    expect(changed.data).toMatchObject({ status: 'updated', version: before.version.number + 1 });
+    const after = (await call(client, 'get_dashboard', { name: 'sales', version: 'draft' })).data.doc.html as string;
+    expect(after.replace('Sales this period', 'Sales')).toBe(before.doc.html);
+    const elsewhere = await call(client, 'replace_in_dashboard', { name: 'sales', block: 'Detail', old_html: '<h2 class="title">Sales this period</h2>', new_html: 'x' });
+    expect(elsewhere.text).toMatch(/does not appear in block "Detail"/);
+    const twice = await call(client, 'replace_in_dashboard', { name: 'sales', block: 'Detail', old_html: '<td', new_html: '<td' });
+    expect(twice.text).toMatch(/appears 2 times/);
+    const stale = await call(client, 'replace_in_dashboard', { name: 'sales', block: 'Summary', old_html: 'Sales this period', new_html: 'Sales', base_version: before.version.number });
+    expect(stale.text).toMatch(/Nothing was saved/);
   });
 
   it('adds, replaces and removes data sources together with a block', async () => {

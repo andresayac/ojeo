@@ -159,6 +159,18 @@
     };
   }
 
+  /** Tells the frame which data point is under the pointer, so a person can select a bar or a day. */
+  function pointsOnHover(ctx, chart, axis, pointAt) {
+    if (!ctx.hover) return;
+    chart.off('updateAxisPointer');
+    chart.off('globalout');
+    chart.on('updateAxisPointer', function (e) {
+      var info = (e.axesInfo || []).filter(function (a) { return a.axisDim === axis; })[0];
+      ctx.hover(info && typeof info.value === 'number' ? pointAt(info.value) : null);
+    });
+    chart.on('globalout', function () { ctx.hover(null); });
+  }
+
   function startChart(ctx) {
     var echarts = ctx.libs.echarts;
     if (!echarts) {
@@ -307,6 +319,9 @@
       }
       if (showLabels) option.grid.right = 56;
       chart.setOption(option);
+      pointsOnHover(ctx, chart, horizontal ? 'y' : 'x', function (i) {
+        return rows[i] ? { label: categories[i], column: ys.join(','), row: rows[i] } : null;
+      });
       truncatedNote(ctx, table);
       return function () { chart.dispose(); };
     },
@@ -450,6 +465,13 @@
       }
       if (direct) option.grid.right = 96;
       chart.setOption(option, true);
+      var byCategory = {};
+      if (!split) table.rows.forEach(function (r) { if (!(String(r[x]) in byCategory)) byCategory[String(r[x])] = r; });
+      pointsOnHover(ctx, chart, 'x', function (i) {
+        var key = categories[i];
+        if (key === undefined) return null;
+        return { label: dateLabel ? dateLabel(key) : key, column: ys.join(','), row: byCategory[key] };
+      });
       }
       draw();
       truncatedNote(ctx, table);
@@ -636,6 +658,7 @@
           columns.forEach(function (col, ci) {
             var td = document.createElement('td');
             if (numeric[col]) td.className = 'num';
+            if (ctx.mark) ctx.mark(td, { column: col, label: headers[ci] || col, row: r });
             if (computed && !(col in r)) {
               tr.appendChild(td);
               return;

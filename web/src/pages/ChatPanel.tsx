@@ -27,6 +27,9 @@ export interface ChatPanelProps {
   onChange?: ((change: ChatChange & { undone?: boolean }) => void) | undefined;
   /** Shows a change of the dashboard on screen. */
   onShow?: ((change: ChatChange) => void) | undefined;
+  /** A short name of what is selected in the dashboard: the message will be about it. */
+  selection?: string | null | undefined;
+  onClearSelection?: (() => void) | undefined;
   onClose?: (() => void) | undefined;
 }
 
@@ -45,6 +48,7 @@ const TOOL_KEYS = new Set([
   'validate_dashboard',
   'save_dashboard',
   'edit_dashboard_block',
+  'replace_in_dashboard',
 ]);
 
 const NOTICES = new Set(['refusal', 'limit', 'max_steps', 'truncated', 'stopped', 'fallback']);
@@ -230,6 +234,14 @@ export function ChatPanel(props: ChatPanelProps) {
 
   useEffect(() => setUsage(props.usage), [props.usage]);
 
+  // Selecting something is the start of a question about it.
+  useEffect(() => {
+    if (props.selection) input.current?.focus();
+  }, [props.selection]);
+
+  /** What each message of this session was about, by turn. */
+  const [abouts, setAbouts] = useState<Record<number, string>>({});
+
   useEffect(() => {
     const el = log.current;
     if (el) el.scrollTop = el.scrollHeight;
@@ -302,7 +314,8 @@ export function ChatPanel(props: ChatPanelProps) {
 
   const send = async (message: string) => {
     const body = message.trim();
-    if (!body || running) return;
+    // While the conversation loads, a message would be drawn and then lost.
+    if (!body || running || loading) return;
     setError('');
     setRunning(true);
     setText('');
@@ -317,6 +330,8 @@ export function ChatPanel(props: ChatPanelProps) {
         if (!props.dashboard) history.replaceState(null, '', `/assistant?chat=${encodeURIComponent(id)}`);
       }
       setItems((prev) => [...prev, { kind: 'user', turn: turn.current + 1, text: body }]);
+      const about = props.selection;
+      if (about) setAbouts((a) => ({ ...a, [turn.current + 1]: about }));
       newBlock.current = true;
       await chat.send(id, body, { ...props.context(), language: currentLanguage() }, onEvent, controller.signal);
     } catch (err) {
@@ -418,6 +433,7 @@ export function ChatPanel(props: ChatPanelProps) {
             case 'user':
               return (
                 <div key={i} className="chat-user">
+                  {abouts[item.turn] && <span className="chat-about">{t('chat.about', { what: abouts[item.turn]! })}</span>}
                   {item.text}
                 </div>
               );
@@ -499,6 +515,16 @@ export function ChatPanel(props: ChatPanelProps) {
       >
         {error && <p className="form-error small">{error}</p>}
         {overLimit && <p className="chat-notice">{t('chat.notice.limit')}</p>}
+        {props.selection && (
+          <div className="chat-selection">
+            <span>{t('chat.about', { what: props.selection })}</span>
+            {props.onClearSelection && (
+              <button type="button" className="btn btn-small btn-ghost" onClick={props.onClearSelection} aria-label={t('sel.clear')}>
+                ✕
+              </button>
+            )}
+          </div>
+        )}
         <label className="sr-only" htmlFor="chat-input">
           {t('chat.placeholder')}
         </label>
@@ -507,7 +533,7 @@ export function ChatPanel(props: ChatPanelProps) {
           ref={input}
           rows={3}
           value={text}
-          placeholder={t(props.dashboard ? 'chat.placeholder' : 'chat.placeholderNew')}
+          placeholder={t(props.selection ? 'chat.placeholderSelection' : props.dashboard ? 'chat.placeholder' : 'chat.placeholderNew')}
           onChange={(e) => setText(e.target.value)}
           onKeyDown={onKey}
           disabled={overLimit}
@@ -520,7 +546,7 @@ export function ChatPanel(props: ChatPanelProps) {
               {t('chat.stop')}
             </button>
           ) : (
-            <button type="submit" className="btn btn-small btn-primary" disabled={!text.trim() || overLimit}>
+            <button type="submit" className="btn btn-small btn-primary" disabled={!text.trim() || overLimit || loading}>
               {t('chat.send')}
             </button>
           )}

@@ -313,5 +313,38 @@ The draft is visible to you (and to the team's editors if the dashboard is alrea
       }),
   );
 
+  server.registerTool(
+    'replace_in_dashboard',
+    {
+      title: 'Change one part of a block',
+      description: `Replace one exact piece of html inside a block of the latest draft, and save it as a new draft. old_html must appear exactly once in that block (copy it exactly, e.g. from the selection the person made); new_html replaces only that piece. Use it to change a selected element without sending the whole block. data adds or replaces data sources by name in the same save (null removes one).`,
+      inputSchema: z.object({
+        name: dashboardName,
+        block: z.string().describe('Name of the block (its data-block) that contains old_html.'),
+        old_html: z.string().min(1).max(20_000),
+        new_html: z.string().max(60_000).describe('The replacement; empty to remove the piece.'),
+        data: z
+          .record(z.string(), z.record(z.string(), z.unknown()).nullable())
+          .optional()
+          .describe('Data sources to add or replace by name, in the same format as "data" in the document; null removes one.'),
+        base_version: baseVersion.optional(),
+      }),
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    },
+    (args) =>
+      guard(async () => {
+        const r = await boards.replaceInBlock({
+          name: args.name,
+          block: args.block,
+          old: args.old_html,
+          html: args.new_html,
+          source,
+          ...(args.data ? { data: args.data } : {}),
+          ...(args.base_version !== undefined ? { baseVersion: args.base_version } : {}),
+        });
+        return { ...r, url: link(args.name, 'draft') };
+      }),
+  );
+
   return server;
 }

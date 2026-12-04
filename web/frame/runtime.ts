@@ -3,7 +3,9 @@
  * The parent page sends {type:'render', html, data, filters, theme, locale, tab};
  * this script turns the template into DOM and asks plugin components to draw.
  * The frame can only ask the parent for two things: open a detail list
- * ({type:'drill'}) and download a data source ({type:'download'}).
+ * ({type:'drill'}) and download a data source ({type:'download'}). In
+ * selection mode it also tells the parent what the person clicked
+ * ({type:'select'}): which numbered element of the page, and the data it shows.
  */
 import '@fontsource-variable/inter';
 import '@fontsource/space-grotesk/500.css';
@@ -37,6 +39,13 @@ interface RenderMessage {
   tab?: string;
   /** Blocks the assistant just changed: they are marked so people see what moved. */
   highlight?: string[];
+}
+
+/** A data point inside a component: a table cell, a bar. */
+export interface SelectionPoint {
+  label?: string;
+  column?: string;
+  row?: Record<string, unknown>;
 }
 
 export interface Table {
@@ -78,6 +87,10 @@ export interface ComponentContext {
   download(source: string): void;
   /** Interface text in the page's language. Plugins pass a fallback for keys the platform does not know. */
   t(key: string, vars?: Record<string, string | number>, fallback?: string): string;
+  /** Says which data a part of the component shows (a cell, a bar), so a person can select it. */
+  mark(part: Element, point: SelectionPoint): void;
+  /** For drawings without an element per data point (charts): the point under the pointer, or null. */
+  hover(point: SelectionPoint | null): void;
 }
 
 export interface ComponentImpl {
@@ -253,6 +266,19 @@ function test(condition: string | null, scope: Scope): boolean {
 
 const pending: HTMLElement[] = [];
 
+// ---- what each drawn element came from, for selections -----------------------
+
+/** Data source of each row object, set when the data arrives. */
+let rowSource = new WeakMap<object, string>();
+/** The loop rows (outermost first) a drawn element was made with. */
+let drawnRows = new WeakMap<Element, Record<string, unknown>[]>();
+/** The template element a drawn element was made from. */
+let templateOf = new WeakMap<Element, Element>();
+/** Parts of components that show one data point. */
+let marks = new WeakMap<Element, SelectionPoint>();
+/** The data point under the pointer, per component. */
+let hovered = new WeakMap<Element, SelectionPoint | null>();
+
 function renderNode(node: Node, scope: Scope): Node[] {
   if (node.nodeType === Node.TEXT_NODE) return [document.createTextNode(fill(node.nodeValue ?? '', scope))];
   if (node.nodeType !== Node.ELEMENT_NODE) return [];
@@ -273,6 +299,8 @@ function renderElement(src: Element, scope: Scope): Node[] {
   const isComponent = tag.startsWith('pt-');
   if (!isComponent && !ALLOWED_TAGS.has(tag)) return [];
   const el = document.createElement(tag);
+  templateOf.set(el, src);
+  if (scope.size) drawnRows.set(el, [...scope.values()]);
   let style = '';
   const drill: { name?: string; title?: string; inputs: Record<string, string> } = { inputs: {} };
   for (const attr of Array.from(src.attributes)) {
@@ -384,6 +412,10 @@ function drawComponent(el: HTMLElement, theme: Theme) {
     drill: (name, inputs, title) => openDrill(name, inputs, title),
     download: (source) => toParent({ type: 'download', source }),
     t: translate,
+    mark: (part, point) => {
+      if (part instanceof Element && point && typeof point === 'object') marks.set(part, point);
+    },
+    hover: (point) => hovered.set(el, point && typeof point === 'object' ? point : null),
   };
   const source = ctx.data();
   if (source?.error) {
@@ -408,6 +440,181 @@ function toTable(payload: SourcePayload): Table {
   };
 }
 
+// ---- selection mode ------------------------------------------------------------
+
+let selecting = false;
+/** The selected element and its numbered ancestors, from the block down. */
+let chain: HTMLElement[] = [];
+let chainIndex = -1;
+let chainPoint: { part: Element; point: SelectionPoint } | null = null;
+/** The data point is selected, not only the element around it. */
+let pointSelected = false;
+let hoverBox: HTMLDivElement | null = null;
+let selectBox: HTMLDivElement | null = null;
+
+const NODE = 'data-pt-node';
+
+function box(kind: 'hover' | 'select'): HTMLDivElement {
+  const current = kind === 'hover' ? hoverBox : selectBox;
+  if (current?.isConnected) return current;
+  const b = document.createElement('div');
+  b.className = `pt-select-${kind}`;
+  b.setAttribute('aria-hidden', 'true');
+  document.body.appendChild(b);
+  if (kind === 'hover') hoverBox = b;
+  else selectBox = b;
+  return b;
+}
+
+function place(b: HTMLDivElement, target: Element | null) {
+  if (!target) {
+    b.hidden = true;
+    return;
+  }
+  const r = target.getBoundingClientRect();
+  b.hidden = false;
+  b.style.top = `${r.top + window.scrollY - 3}px`;
+  b.style.left = `${r.left + window.scrollX - 3}px`;
+  b.style.width = `${r.width + 6}px`;
+  b.style.height = `${r.height + 6}px`;
+}
+
+/** The element a pointer event is on, and the component data point under it if any. */
+function pick(target: EventTarget | null): { el: HTMLElement; part: Element | null; point: SelectionPoint | null } | null {
+  const start = target instanceof Element ? target : null;
+  const el = start?.closest<HTMLElement>(`[${NODE}]`) ?? null;
+  if (!el) return null;
+  for (let e: Element | null = start; e && e !== el.parentElement; e = e.parentElement) {
+    const point = marks.get(e);
+    if (point) return { el, part: e, point };
+  }
+  const point = el.tagName.toLowerCase().startsWith('pt-') ? (hovered.get(el) ?? null) : null;
+  return { el, part: null, point };
+}
+
+function plainRow(row: Record<string, unknown> | undefined): Record<string, unknown> | undefined {
+  if (!row) return undefined;
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(row).slice(0, 30)) {
+    out[k] = v === null || typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean' ? v : String(v);
+  }
+  return out;
+}
+
+/** Data sources an element reads: its loops, its component attributes and the bindings in its template. */
+function sourcesOf(el: HTMLElement): string[] {
+  const out = new Set<string>();
+  for (const row of drawnRows.get(el) ?? []) {
+    const s = rowSource.get(row);
+    if (s) out.add(s);
+  }
+  for (const attr of Array.from(el.attributes)) if (tables.has(attr.value)) out.add(attr.value);
+  const src = templateOf.get(el);
+  if (src) {
+    BINDING.lastIndex = 0;
+    for (const m of src.outerHTML.matchAll(BINDING)) {
+      const head = (m[1] ?? '').split('.')[0]?.trim() ?? '';
+      if (tables.has(head)) out.add(head);
+    }
+  }
+  return [...out];
+}
+
+function sendSelection() {
+  const el = chain[chainIndex];
+  if (!el) return;
+  const point = pointSelected && chainIndex === chain.length - 1 ? chainPoint : null;
+  const block = el.closest('[data-block]');
+  // A cell shows its own text; a point of a chart has no element of its own, so its label stands for it.
+  // A drawing's text is its axis labels: it says nothing about what was selected.
+  const drawing = Boolean(el.querySelector('svg, canvas'));
+  const shown = point ? (point.part === el ? (point.point.label ?? '') : (point.part as HTMLElement).innerText) : drawing ? '' : el.innerText;
+  const text = (shown ?? '').replace(/\s+/g, ' ').trim();
+  place(box('select'), point ? point.part : el);
+  toParent({
+    type: 'select',
+    selection: {
+      node: Number(el.getAttribute(NODE)),
+      block: block?.getAttribute('data-block') ?? '',
+      tag: el.tagName.toLowerCase(),
+      text: text.slice(0, 300),
+      rows: (drawnRows.get(el) ?? []).map((r) => plainRow(r)),
+      sources: sourcesOf(el),
+      attributes: el.tagName.toLowerCase().startsWith('pt-') ? Object.fromEntries(Array.from(el.attributes).map((a) => [a.name, a.value])) : {},
+      ...(point ? { point: { ...point.point, row: plainRow(point.point.row) } } : {}),
+      // Wider selections the person can switch to: the numbered ancestors, from the block down.
+      path: [
+        ...chain.map((e, i) => ({ node: Number(e.getAttribute(NODE)), tag: e.tagName.toLowerCase(), current: !point && i === chainIndex })),
+        ...(chainPoint ? [{ node: Number(chain.at(-1)!.getAttribute(NODE)), tag: 'point', current: Boolean(point) }] : []),
+      ],
+    },
+  });
+}
+
+function select(target: EventTarget | null) {
+  const found = pick(target);
+  if (!found) return;
+  chain = [];
+  for (let e: HTMLElement | null = found.el; e; e = e.parentElement?.closest<HTMLElement>(`[${NODE}]`) ?? null) {
+    chain.unshift(e);
+    if (e.hasAttribute('data-block')) break;
+  }
+  chainIndex = chain.length - 1;
+  chainPoint = found.point ? { part: found.part ?? found.el, point: found.point } : null;
+  pointSelected = Boolean(chainPoint);
+  sendSelection();
+}
+
+function clearSelection(tell: boolean) {
+  chain = [];
+  chainIndex = -1;
+  chainPoint = null;
+  pointSelected = false;
+  if (selectBox) selectBox.hidden = true;
+  if (tell) toParent({ type: 'select-cleared' });
+}
+
+function setSelecting(on: boolean) {
+  selecting = on;
+  document.documentElement.classList.toggle('pt-selecting', on);
+  if (!on && hoverBox) hoverBox.hidden = true;
+}
+
+document.addEventListener(
+  'mousemove',
+  (e) => {
+    if (!selecting) return;
+    const found = pick(e.target);
+    place(box('hover'), found ? (found.part ?? found.el) : null);
+  },
+  true,
+);
+
+document.addEventListener(
+  'click',
+  (e) => {
+    if (!selecting) return;
+    // In selection mode a click selects; links, detail lists and buttons wait.
+    e.preventDefault();
+    e.stopPropagation();
+    e.stopImmediatePropagation();
+    select(e.target);
+  },
+  true,
+);
+
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && selecting) {
+    setSelecting(false);
+    toParent({ type: 'select-mode', on: false });
+  }
+});
+
+window.addEventListener('resize', () => {
+  const el = chain[chainIndex];
+  if (el && selectBox && !selectBox.hidden) place(selectBox, pointSelected && chainPoint ? chainPoint.part : el);
+});
+
 function render(msg: RenderMessage) {
   for (const fn of cleanups) {
     try {
@@ -421,6 +628,16 @@ function render(msg: RenderMessage) {
   locale = msg.locale || 'en-US';
   filters = msg.filters ?? {};
   tables = new Map(Object.entries(msg.data ?? {}).map(([k, v]) => [k, toTable(v)]));
+  rowSource = new WeakMap();
+  for (const [name, table] of tables) for (const row of table.rows) rowSource.set(row, name);
+  drawnRows = new WeakMap();
+  templateOf = new WeakMap();
+  marks = new WeakMap();
+  hovered = new WeakMap();
+  // A new drawing has new elements: an earlier selection no longer points at anything.
+  if (chain.length) clearSelection(true);
+  hoverBox = null;
+  selectBox = null;
   document.documentElement.dataset['theme'] = msg.theme === 'dark' ? 'dark' : 'light';
 
   const template = new DOMParser().parseFromString(`<body>${msg.html}</body>`, 'text/html').body;
@@ -465,6 +682,27 @@ new ResizeObserver(() => reportHeight()).observe(document.documentElement);
 
 window.addEventListener('message', (event: MessageEvent) => {
   if (event.source !== window.parent) return;
+  const control = event.data as { type?: string; on?: unknown; depth?: unknown } | undefined;
+  if (control?.type === 'select-mode') {
+    setSelecting(control.on === true);
+    return;
+  }
+  if (control?.type === 'select-clear') {
+    clearSelection(false);
+    return;
+  }
+  if (control?.type === 'select-path' && typeof control.depth === 'number') {
+    // One step past the elements is the data point inside the last one.
+    if (control.depth === chain.length && chainPoint) {
+      chainIndex = chain.length - 1;
+      pointSelected = true;
+    } else if (chain[control.depth]) {
+      chainIndex = control.depth;
+      pointSelected = false;
+    } else return;
+    sendSelection();
+    return;
+  }
   const msg = event.data as RenderMessage | undefined;
   if (!msg || msg.type !== 'render' || typeof msg.html !== 'string') return;
   try {

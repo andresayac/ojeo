@@ -198,3 +198,11 @@ details[open] > summary { margin-bottom: 8px; }
   .pt-block.pt-changed { animation: pt-changed-in 0.9s ease-out; }
   @keyframes pt-changed-in { from { box-shadow: 0 0 0 2px var(--accent), 0 0 0 14px var(--accent-soft); } }
 }
+
+/* Selection mode: what the pointer is on, and what is selected */
+.pt-selecting, .pt-selecting * { cursor: crosshair !important; }
+.pt-select-hover, .pt-select-select {
+  position: absolute; z-index: 30; pointer-events: none; box-sizing: border-box; border-radius: 8px;
+}
+.pt-select-hover { border: 1.5px dashed var(--accent); background: color-mix(in srgb, var(--accent) 6%, transparent); }
+.pt-select-select { border: 2px solid var(--accent); background: color-mix(in srgb, var(--accent) 10%, transparent); }

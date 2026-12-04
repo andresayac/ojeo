@@ -10,9 +10,11 @@ import {
   type DashboardFilter,
   type DrillRows,
   type FilterValues,
+  type FrameSelection,
   type Me,
 } from '../api';
 import { ChatPanel } from './ChatPanel';
+import { SelectionCard, selectionLabel } from './SelectionCard';
 import { relativeTime, t, type MessageKey } from '../i18n';
 import { Link, navigate, useLocation } from '../router';
 
@@ -34,6 +36,40 @@ export type FrameRequest =
   | { type: 'drill'; name: string; inputs: Record<string, string>; title?: string }
   | { type: 'download'; source: string };
 
+const isRecord = (v: unknown): v is Record<string, unknown> => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+const clip = (v: unknown, max: number) => (typeof v === 'string' ? v.slice(0, max) : '');
+
+/** A selection reported by the frame, checked and trimmed: the frame runs page code, so nothing is taken as is. */
+function frameSelection(value: unknown): FrameSelection | null {
+  if (!isRecord(value) || typeof value['node'] !== 'number' || !Number.isInteger(value['node'])) return null;
+  const point = isRecord(value['point']) ? value['point'] : null;
+  const path = Array.isArray(value['path']) ? value['path'] : [];
+  return {
+    node: value['node'],
+    block: clip(value['block'], 120),
+    tag: clip(value['tag'], 40),
+    text: clip(value['text'], 300),
+    rows: (Array.isArray(value['rows']) ? value['rows'] : []).slice(0, 5).map((r) => (isRecord(r) ? r : undefined)),
+    sources: (Array.isArray(value['sources']) ? value['sources'] : []).filter((s): s is string => typeof s === 'string').slice(0, 10),
+    attributes: isRecord(value['attributes'])
+      ? Object.fromEntries(Object.entries(value['attributes']).filter((e): e is [string, string] => typeof e[1] === 'string').slice(0, 30))
+      : {},
+    ...(point
+      ? {
+          point: {
+            ...(typeof point['label'] === 'string' ? { label: clip(point['label'], 200) } : {}),
+            ...(typeof point['column'] === 'string' ? { column: clip(point['column'], 120) } : {}),
+            ...(isRecord(point['row']) ? { row: point['row'] } : {}),
+          },
+        }
+      : {}),
+    path: path
+      .filter(isRecord)
+      .slice(0, 20)
+      .map((p) => ({ node: Number(p['node']), tag: clip(p['tag'], 40), current: p['current'] === true })),
+  };
+}
+
 function frameRequest(msg: unknown): FrameRequest | null {
   if (!msg || typeof msg !== 'object') return null;
   const m = msg as Record<string, unknown>;
@@ -49,17 +85,32 @@ function frameRequest(msg: unknown): FrameRequest | null {
 }
 
 /** The sandboxed frame the page is drawn in. It only receives the page and its data. */
+interface SelectionEvents {
+  select(selection: FrameSelection): void;
+  cleared(): void;
+  /** The person left selection mode from inside the frame (Esc). */
+  stopped(): void;
+}
+
 function DashboardFrame({
   plugins,
   payload,
   onRequest,
   onFocus,
+  selecting,
+  command,
+  selection,
 }: {
   plugins: string[];
   payload: FramePayload | null;
   onRequest: (r: FrameRequest) => void;
   /** The frame drew a marked block at this height of the page. */
   onFocus?: (pageTop: number) => void;
+  /** Selection mode: a click selects instead of acting. */
+  selecting: boolean;
+  /** A message for the frame (clear the selection, widen it); sent once per seq. */
+  command: { seq: number; msg: Record<string, unknown> } | null;
+  selection: SelectionEvents;
 }) {
   const ref = useRef<HTMLIFrameElement>(null);
   const [ready, setReady] = useState(false);
@@ -68,6 +119,8 @@ function DashboardFrame({
   handler.current = onRequest;
   const focus = useRef(onFocus);
   focus.current = onFocus;
+  const events = useRef(selection);
+  events.current = selection;
 
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {
@@ -79,6 +132,12 @@ function DashboardFrame({
       if (msg?.type === 'focus' && typeof top === 'number' && Number.isFinite(top)) {
         focus.current?.(ref.current.getBoundingClientRect().top + window.scrollY + top);
       }
+      if (msg?.type === 'select') {
+        const s = frameSelection((msg as { selection?: unknown }).selection);
+        if (s) events.current.select(s);
+      }
+      if (msg?.type === 'select-cleared') events.current.cleared();
+      if (msg?.type === 'select-mode' && (msg as { on?: unknown }).on === false) events.current.stopped();
       const request = frameRequest(msg);
       if (request) handler.current(request);
     };
@@ -91,6 +150,15 @@ function DashboardFrame({
     // the message goes to this frame's window only.
     if (ready && payload) ref.current?.contentWindow?.postMessage({ type: 'render', ...payload }, '*');
   }, [ready, payload]);
+
+  useEffect(() => {
+    if (ready) ref.current?.contentWindow?.postMessage({ type: 'select-mode', on: selecting }, '*');
+  }, [ready, selecting]);
+
+  useEffect(() => {
+    if (ready && command) ref.current?.contentWindow?.postMessage(command.msg, '*');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ready, command?.seq]);
 
   return (
     <iframe
@@ -285,6 +353,11 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
   const [chatId] = useState(() => query.get('chat'));
   const [aiUsage, setAiUsage] = useState<AiUsage | null>(null);
   const [highlight, setHighlight] = useState<string[]>([]);
+  // Selecting part of the dashboard: what it is and where it comes from.
+  const [selecting, setSelecting] = useState(false);
+  const [selection, setSelection] = useState<FrameSelection | null>(null);
+  const [frameCommand, setFrameCommand] = useState<{ seq: number; msg: Record<string, unknown> } | null>(null);
+  const tellFrame = (msg: Record<string, unknown>) => setFrameCommand((c) => ({ seq: (c?.seq ?? 0) + 1, msg }));
   const [dashReload, setDashReload] = useState(0);
   /** Reload the document without clearing the page (after the assistant saved a draft). */
   const quiet = useRef(false);
@@ -346,7 +419,7 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
     () =>
       dash && dash !== 'missing' && data
         ? {
-            html: dash.doc.html,
+            html: dash.frame_html,
             data: data.data,
             filters: data.filters,
             theme,
@@ -361,6 +434,8 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
   /** Shows the draft with the changed blocks marked, scrolling to the first one. */
   const showChange = (change: ChatChange & { undone?: boolean }) => {
     if (change.dashboard !== name) return;
+    // The page changed: element numbers may point elsewhere now.
+    setSelection(null);
     setHighlight(change.undone ? [] : [...change.blocks.added, ...change.blocks.changed]);
     focusPending.current = !change.undone;
     quiet.current = true;
@@ -382,7 +457,13 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
     version: dash && dash !== 'missing' ? dash.version.kind : (version ?? 'published'),
     ...(activeTab ? { tab: activeTab } : {}),
     filters: values,
+    ...(selection ? { selection: { node: selection.node, text: selection.text, rows: selection.rows, ...(selection.point ? { point: selection.point } : {}) } } : {}),
   });
+
+  const clearSelection = () => {
+    setSelection(null);
+    tellFrame({ type: 'select-clear' });
+  };
 
   if (dash === null) return <p className="muted page">{t('app.loading')}</p>;
   if (dash === 'missing') {
@@ -437,8 +518,8 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
   };
 
   return (
-    <section className={`page wide${chatOpen ? ' with-chat' : ''}`}>
-      <div className={`dash-layout${chatOpen ? ' open' : ''}`}>
+    <section className={`page wide${chatOpen || selection ? ' with-chat' : ''}`}>
+      <div className={`dash-layout${chatOpen || selection ? ' open' : ''}`}>
         <div className="dash-main">
           <nav className="crumbs">
             <Link href="/">{t('dash.back')}</Link>
@@ -456,6 +537,15 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
               {dash.doc.description && <p className="muted">{dash.doc.description}</p>}
             </div>
             <div className="row">
+              <button
+                type="button"
+                className="btn"
+                aria-pressed={selecting}
+                title={t('sel.modeHint')}
+                onClick={() => setSelecting((v) => !v)}
+              >
+                {t('sel.mode')}
+              </button>
               {aiUsage?.enabled && (
                 <button type="button" className="btn" aria-pressed={chatOpen} onClick={() => setChatOpen((v) => !v)}>
                   {t('chat.open')}
@@ -587,6 +677,11 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
           </div>
 
           {error && <p className="form-error">{error}</p>}
+          {selecting && (
+            <p className="notice sel-notice" role="status">
+              {t('sel.modeNotice')}
+            </p>
+          )}
           <div className={`frame-wrap${loading ? ' is-loading' : ''}`}>
             <DashboardFrame
               key={dash.frame_plugins.join(',')}
@@ -594,6 +689,16 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
               payload={payload}
               onRequest={onFrameRequest}
               onFocus={scrollToChange}
+              selecting={selecting}
+              command={frameCommand}
+              selection={{
+                select: (s) => {
+                  setSelection(s);
+                  setSelecting(false);
+                },
+                cleared: () => setSelection(null),
+                stopped: () => setSelecting(false),
+              }}
             />
           </div>
           {drill && (
@@ -607,16 +712,34 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
             />
           )}
         </div>
-        {chatOpen && (
-          <ChatPanel
-            dashboard={name}
-            conversation={chatId}
-            usage={aiUsage}
-            context={chatContext}
-            onChange={showChange}
-            onShow={showChange}
-            onClose={() => setChatOpen(false)}
-          />
+        {(chatOpen || selection) && (
+          <div className="side">
+            {selection && (
+              <SelectionCard
+                selection={selection}
+                dashboard={dash}
+                data={data}
+                canAsk={Boolean(aiUsage?.enabled) && !chatOpen}
+                onAsk={() => setChatOpen(true)}
+                onClear={clearSelection}
+                onPath={(depth) => tellFrame({ type: 'select-path', depth })}
+                onSelectAnother={() => setSelecting(true)}
+              />
+            )}
+            {chatOpen && (
+              <ChatPanel
+                dashboard={name}
+                conversation={chatId}
+                usage={aiUsage}
+                context={chatContext}
+                selection={selection ? selectionLabel(selection) : null}
+                onClearSelection={clearSelection}
+                onChange={showChange}
+                onShow={showChange}
+                onClose={() => setChatOpen(false)}
+              />
+            )}
+          </div>
         )}
       </div>
     </section>

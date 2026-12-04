@@ -1,7 +1,8 @@
 import { streamSSE } from 'hono/streaming';
 import { anthropicModel, runTurn, type ChatEvent, type ModelCall, type ToolBox } from '../ai/agent.js';
 import { Conversations } from '../ai/conversations.js';
-import { contextMessage, type ChatContext } from '../ai/prompt.js';
+import { contextMessage, type ChatContext, type ChatSelection } from '../ai/prompt.js';
+import { nodeInfo } from '../dashboards/nodes.js';
 import { aiCredentials, teamUsage } from '../ai/settings.js';
 import type { Principal } from '../auth.js';
 import { Dashboards } from '../dashboards/service.js';
@@ -27,6 +28,44 @@ const LANGUAGE = /^[a-z]{2}$/;
 
 /** Conversations with a turn running in this process. One turn at a time per conversation. */
 const running = new Set<string>();
+
+/** A row of values from the browser: plain values only, short, few. */
+function rowFrom(value: unknown): Record<string, unknown> | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(value as Record<string, unknown>).slice(0, 30)) {
+    if (k.length > 80) continue;
+    if (typeof v === 'string') out[k] = v.slice(0, 200);
+    else if (typeof v === 'number' || typeof v === 'boolean' || v === null) out[k] = v;
+  }
+  return out;
+}
+
+const shortText = (value: unknown, max: number) => (typeof value === 'string' && value.trim() ? value.trim().slice(0, max) : undefined);
+
+/**
+ * What the person selected, found in the page on screen. The element and its
+ * html come from the stored page, never from the browser; the browser only
+ * says which element (by number) and what it showed.
+ */
+function selectionFrom(raw: unknown, html: string, latestDraft: boolean): ChatSelection | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const r = raw as Record<string, unknown>;
+  const info = typeof r['node'] === 'number' ? nodeInfo(html, r['node']) : null;
+  if (!info) return undefined;
+  const rows = Array.isArray(r['rows']) ? r['rows'] : [];
+  const p = r['point'] && typeof r['point'] === 'object' ? (r['point'] as Record<string, unknown>) : null;
+  return {
+    block: info.block,
+    tag: info.tag,
+    source: info.source,
+    loops: info.loops.map((loop, i) => ({ ...loop, row: rowFrom(rows[i]) })),
+    attributes: info.attributes,
+    text: shortText(r['text'], 300),
+    point: p ? { label: shortText(p['label'], 200), column: shortText(p['column'], 80), row: rowFrom(p['row']) } : undefined,
+    fromOlderVersion: !latestDraft,
+  };
+}
 
 function filtersFrom(value: unknown): Record<string, string | string[]> | undefined {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
@@ -75,6 +114,9 @@ export function chatRoutes(app: ApiApp, services: McpServices, options: ChatApiO
         if (typeof r['tab'] === 'string' && (d.doc.tabs ?? []).some((t) => t.id === r['tab'])) context.tab = r['tab'] as string;
         const filters = filtersFrom(r['filters']);
         if (filters) context.filters = filters;
+        const latestDraft = d.version.kind === 'draft' || d.version.number === versions[0]?.draft_version;
+        const selection = selectionFrom(r['selection'], d.doc.html, latestDraft);
+        if (selection) context.selection = selection;
       } catch {
         // A dashboard the person cannot see is left out of the context.
       }

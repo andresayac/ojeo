@@ -15,6 +15,8 @@ Delivery 1 done: the three phases, administration, password recovery and the Doc
 - Each organization adds its own Anthropic API key (checked with the API, stored encrypted, never shown again) and chooses the model. Each team has a monthly budget in US dollars; the assistant stops when it is spent. Organization admins see what each team spent this month.
 - Conversations are private to their author and stored exactly as sent to the model, so later turns keep the earlier reasoning and reuse the cached prompt. The cache lasts an hour, so a pause to read an answer does not mean paying for the whole conversation again.
 - If Claude declines a request, the API retries it on another Claude model (server-side fallback), billed at that model's prices; the admin screen says so.
+- **Select and ask.** With **Select**, any part of a dashboard can be clicked: a block, a figure, a table cell, a bar or a day of a line chart. A card shows what it is and where it comes from: the row of data behind it, the data source and dataset, how fresh the data is and, on request, the query. Wider parts are one click away (block › table › data point).
+- From the card, the person asks about the selection or asks for a change to it. The assistant receives the exact piece of the page that was selected (read by the platform from the stored page, never from the browser) and can change only that piece with the `replace_in_dashboard` tool, instead of rewriting the block or the dashboard.
 
 **Phase 1, MCP server and data**
 
