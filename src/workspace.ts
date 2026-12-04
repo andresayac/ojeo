@@ -133,6 +133,17 @@ export function toOutput(result: QueryResult, budget = MAX_RESULT_CHARS): QueryO
 
 const CUT_NOTE = 'Rows were cut to keep the answer small. Aggregate, filter or select fewer columns.';
 
+/** Two JSON values are the same, whatever the order of their keys. */
+function sameJson(a: unknown, b: unknown): boolean {
+  const canon = (v: unknown): unknown =>
+    Array.isArray(v)
+      ? v.map(canon)
+      : v && typeof v === 'object'
+        ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, canon((v as Record<string, unknown>)[k])]))
+        : v;
+  return JSON.stringify(canon(a)) === JSON.stringify(canon(b));
+}
+
 export class Workspace {
   readonly #s: Services;
   readonly who: Principal;
@@ -345,6 +356,15 @@ export class Workspace {
       }
     }
     const values = resolveParams(parameters, {});
+    // Certification covers the query: changing it (or its parameters or connection) removes it.
+    const before = await this.#s.db.query<{ sql: string; parameters: ParamDef[]; connection_id: string; certified: boolean }>(
+      'SELECT sql, parameters, connection_id, certified_at IS NOT NULL AS certified FROM datasets WHERE team_id = $1 AND name = $2',
+      [this.who.teamId, input.name],
+    );
+    const old = before[0];
+    // The database may store the parameters with their keys in another order.
+    const sameQuery = Boolean(old && old.sql === sql && old.connection_id === conn.id && sameJson(old.parameters, parameters));
+    if (old && !sameQuery) await this.#assertNotPublished(input.name);
     const trial = await this.#logged(
       { connectionId: conn.id, source: 'save_dataset', sql, params: values },
       () =>
@@ -356,13 +376,6 @@ export class Workspace {
         }),
     );
     const columns = trial.columns.map(({ name, type }) => ({ name, type }));
-    // Certification covers the query: changing it (or its parameters or connection) removes it.
-    const before = await this.#s.db.query<{ sql: string; parameters: ParamDef[]; connection_id: string; certified: boolean }>(
-      'SELECT sql, parameters, connection_id, certified_at IS NOT NULL AS certified FROM datasets WHERE team_id = $1 AND name = $2',
-      [this.who.teamId, input.name],
-    );
-    const old = before[0];
-    const sameQuery = Boolean(old && old.sql === sql && old.connection_id === conn.id && JSON.stringify(old.parameters) === JSON.stringify(parameters));
     const keepCertified = Boolean(old?.certified && sameQuery);
     const rows = await this.#s.db.query<{ created: boolean }>(
       `INSERT INTO datasets (id, team_id, connection_id, name, description, sql, parameters, columns, created_by, updated_by)
@@ -402,6 +415,33 @@ export class Workspace {
       columns,
       preview_rows: trial.rows,
     };
+  }
+
+  /**
+   * Dashboards read datasets by name, so a new query for a dataset would be
+   * live at once on every published dashboard (and share link) that reads
+   * it, with nobody reviewing it and nothing to undo. Those keep their
+   * dataset; a new query goes under a new name, into a draft a person
+   * publishes. Archived dashboards count: restoring one would show the change.
+   */
+  async #assertNotPublished(name: string) {
+    const rows = await this.#s.db.query<{ title: string }>(
+      `SELECT DISTINCT d.slug, v.doc->>'title' AS title
+         FROM dashboards d JOIN dashboard_versions v ON v.dashboard_id = d.id AND v.version = d.published_version
+        WHERE d.team_id = $1
+          AND (EXISTS (SELECT 1 FROM jsonb_each(COALESCE(v.doc->'data', '{}'::jsonb)) e WHERE e.value->>'dataset' = $2)
+            OR EXISTS (SELECT 1 FROM jsonb_each(COALESCE(v.doc->'drill', '{}'::jsonb)) e WHERE e.value->>'dataset' = $2))
+        ORDER BY d.slug`,
+      [this.who.teamId, name],
+    );
+    if (!rows.length) return;
+    const list = rows.map((r) => `"${r.title}"`).join(', ');
+    throw new UserError(
+      `Nothing was saved: the published dashboards ${list} read the dataset "${name}", and a new query, parameters or connection would change them for everyone at once, without review. Save the new query as a dataset with another name and point the draft at it; it goes live when a person publishes the draft.`,
+      'invalid',
+      'dataset.published',
+      { p1: list, p2: name },
+    );
   }
 
   async #execDataset(

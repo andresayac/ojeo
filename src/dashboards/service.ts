@@ -423,7 +423,7 @@ export class Dashboards {
     });
   }
 
-  async #draftBlock(name: string, block: string, baseVersion: number | undefined) {
+  async #draftBlock(name: string, block: string, baseVersion: number | null | undefined) {
     const current = await this.#latestDraft(name);
     if (baseVersion !== undefined) this.#checkBase(name, current.version.number, baseVersion);
     const blocks = splitBlocks(current.doc.html);
@@ -454,7 +454,7 @@ export class Dashboards {
     /** Data sources to add or replace by name in the same draft; null removes one. */
     data?: Record<string, Record<string, unknown> | null>;
     source: VersionSource;
-    baseVersion?: number | undefined;
+    baseVersion?: number | null | undefined;
   }) {
     const { current, target } = await this.#draftBlock(input.name, input.block, input.baseVersion);
     const html = current.doc.html;
@@ -492,7 +492,7 @@ export class Dashboards {
     html: string;
     data?: Record<string, Record<string, unknown> | null>;
     source: VersionSource;
-    baseVersion?: number | undefined;
+    baseVersion?: number | null | undefined;
   }) {
     if (!input.old) throw new UserError('Send old_html: the exact text to replace.');
     const { current, target } = await this.#draftBlock(input.name, input.block, input.baseVersion);

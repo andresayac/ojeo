@@ -370,3 +370,75 @@ describe('the history of a dashboard', () => {
     expect(all.versions.at(-1)!.changes.added).toEqual(['Summary', 'By campaign', 'Detail']);
   });
 });
+
+describe('datasets that published dashboards read', () => {
+  const other = { ...DATASET, sql: 'SELECT campaign, count() AS sales FROM orders WHERE day >= {from:Date} AND campaign != \'\' GROUP BY campaign' };
+
+  it('keep their query: a new one goes under a new name', async () => {
+    const ws = new Workspace(world.services, ana);
+    // "sales" is published and reads sales_by_campaign.
+    expect((await boards().get('sales', 'published')).doc.data?.['sales']?.dataset).toBe(DATASET.name);
+    await expect(ws.saveDataset(other)).rejects.toMatchObject({ code: 'dataset.published', params: { p2: DATASET.name } });
+    await expect(ws.saveDataset({ ...DATASET, parameters: [{ name: 'from', type: 'date', default: '2026-01-01' }] })).rejects.toMatchObject({ code: 'dataset.published' });
+    const stored = await world.db.query<{ sql: string }>('SELECT sql FROM datasets WHERE name = $1', [DATASET.name]);
+    expect(stored[0]!.sql).toBe(DATASET.sql);
+    // The same query again (as loading the sample data does) is fine, and so is a new name.
+    expect((await ws.saveDataset({ ...DATASET, description: 'Reworded.' })).status).toBe('updated');
+    expect((await ws.saveDataset({ ...other, name: 'sales_by_campaign_v2' })).status).toBe('created');
+  });
+
+  it('can change while only drafts read them', async () => {
+    const ws = new Workspace(world.services, ana);
+    await ws.saveDataset({ ...DATASET, name: 'draft_only' });
+    await boards().save({ name: 'draft-reader', doc: sampleDashboard('draft_only'), source: 'web' });
+    expect((await ws.saveDataset({ ...other, name: 'draft_only' })).status).toBe('updated');
+  });
+});
+
+describe('the MCP tools', () => {
+  const connect = async (source: 'mcp' | 'ai') => {
+    const { buildMcpServer } = await import('../src/mcp.js');
+    const { Client, InMemoryTransport } = await import('@modelcontextprotocol/client');
+    const server = buildMcpServer(world.services, ana, { source });
+    const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
+    await server.connect(serverSide);
+    const client = new Client({ name: 'test', version: '1' });
+    await client.connect(clientSide);
+    return client;
+  };
+  const text = (r: { content: unknown }) => (r.content as { text?: string }[]).map((c) => c.text ?? '').join('\n');
+
+  it('mark save_dataset as able to change what others see, and cap the SQL they take', async () => {
+    const client = await connect('mcp');
+    const { tools } = await client.listTools();
+    const save = tools.find((t) => t.name === 'save_dataset')!;
+    expect(save.annotations).toMatchObject({ destructiveHint: true, readOnlyHint: false });
+    for (const name of ['run_query', 'save_dataset']) {
+      const sql = (tools.find((t) => t.name === name)!.inputSchema as { properties: Record<string, { maxLength?: number }> }).properties['sql']!;
+      expect(sql.maxLength).toBe(100_000);
+    }
+    const tooLong = await client.callTool({ name: 'run_query', arguments: { sql: `SELECT 1 ${' '.repeat(100_001)}` } });
+    expect(tooLong.isError).toBe(true);
+    await client.close();
+  });
+
+  it('make the assistant say which draft it edited, as save_dashboard does', async () => {
+    const client = await connect('ai');
+    const before = await draftOf('sales');
+    for (const call of [
+      { name: 'edit_dashboard_block', arguments: { name: 'sales', action: 'remove', block: 'Detail' } },
+      { name: 'replace_in_dashboard', arguments: { name: 'sales', block: 'Summary', old_html: '<h2 class="title">Sales</h2>', new_html: '<h2>X</h2>' } },
+    ]) {
+      const r = await client.callTool(call);
+      expect(r.isError).toBe(true);
+      expect(text(r)).toContain('pass base_version');
+    }
+    expect(await draftOf('sales')).toBe(before);
+    // Claude over MCP may still leave it out.
+    const mcp = await connect('mcp');
+    const r = await mcp.callTool({ name: 'replace_in_dashboard', arguments: { name: 'sales', block: 'Summary', old_html: '<h2 class="title">Sales</h2>', new_html: '<h2 class="title">Sales</h2>' } });
+    expect(r.isError).toBeFalsy();
+    await client.close();
+    await mcp.close();
+  });
+});

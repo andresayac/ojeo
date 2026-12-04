@@ -191,6 +191,7 @@ describe('a turn', () => {
     const created = await ana.req('POST', '/api/chat', { dashboard: 'sales' });
     expect(created.status).toBe(200);
     conversation = created.json.id;
+    const before = (await draft()).version.number;
     replies.push(
       {
         content: [
@@ -203,13 +204,12 @@ describe('a turn', () => {
       {
         content: [
           { type: 'thinking', thinking: 'The detail table goes; a short note replaces it.', signature: 'sig-update' },
-          { type: 'tool_use', id: 'toolu_2', name: 'edit_dashboard_block', input: { name: 'sales', action: 'replace', block: 'Detail', html: NEW_DETAIL } },
+          { type: 'tool_use', id: 'toolu_2', name: 'edit_dashboard_block', input: { name: 'sales', action: 'replace', block: 'Detail', html: NEW_DETAIL, base_version: before } },
         ],
         stop_reason: 'tool_use',
       },
       { content: [{ type: 'text', text: 'Done: the Detail block now shows a note.' }], stop_reason: 'end_turn' },
     );
-    const before = (await draft()).version.number;
     const r = await ana.say(conversation, 'Replace the detail table with a short note', {
       dashboard: 'sales',
       version: 'draft',
@@ -371,7 +371,7 @@ describe('a selection in the dashboard', () => {
             type: 'tool_use',
             id: 'toolu_sel',
             name: 'replace_in_dashboard',
-            input: { name: 'sales', block: 'Detail', old_html: old, new_html: old.replace('{{r.sales|num}}', '<strong>{{r.sales|num}}</strong>') },
+            input: { name: 'sales', block: 'Detail', old_html: old, new_html: old.replace('{{r.sales|num}}', '<strong>{{r.sales|num}}</strong>'), base_version: (await draft()).version.number },
           },
         ],
         stop_reason: 'tool_use',
