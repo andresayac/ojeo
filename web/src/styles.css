@@ -372,3 +372,7 @@ input[type='date'] { padding: 0 8px; }
   .topbar-actions.open .btn, .topbar-actions.open select { width: 100%; justify-content: flex-start; }
   .topbar-actions.open .user { padding: 6px 2px; color: var(--muted); }
 }
+
+/* The assistant's guides */
+.guide-item code { font-size: 13px; }
+.guide-body { width: 100%; min-height: 280px; resize: vertical; font: 13px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color: var(--ink); background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; }

@@ -210,6 +210,16 @@ export interface TeamAdmin {
   }[];
   plugins: { name: string; title: string; description: string; version: string; builtin: boolean; enabled: boolean; components: string[] }[];
   ai: AiUsage;
+  guides: { name: string; description: string; size: number; updated_at: string; updated_by: string | null }[];
+}
+
+/** A guide for the assistant, written by the team's leads. */
+export interface TeamGuide {
+  name: string;
+  description: string;
+  body: string;
+  updated_at: string;
+  updated_by: string | null;
 }
 
 /** A team's assistant spending this month, in US dollars. */
@@ -367,6 +377,12 @@ export const admin = {
   deleteConnection: (team: string, name: string) => request<{ ok: true }>('DELETE', `${teamPath(team)}/connections/${enc(name)}`),
   setPlugin: (team: string, plugin: string, enabled: boolean) =>
     request<{ ok: true }>(enabled ? 'PUT' : 'DELETE', `${teamPath(team)}/plugins/${enc(plugin)}`),
+  guide: (team: string, name: string) => request<TeamGuide>('GET', `${teamPath(team)}/guides/${enc(name)}`),
+  createGuide: (team: string, guide: { name: string; description: string; body: string }) =>
+    request<{ name: string; status: 'created' }>('POST', `${teamPath(team)}/guides`, guide),
+  updateGuide: (team: string, name: string, guide: { name: string; description: string; body: string }) =>
+    request<{ name: string; status: 'updated' }>('PUT', `${teamPath(team)}/guides/${enc(name)}`, guide),
+  deleteGuide: (team: string, name: string) => request<{ ok: true }>('DELETE', `${teamPath(team)}/guides/${enc(name)}`),
   organizationAi: (org: string) => request<OrganizationAi>('GET', `/api/admin/orgs/${enc(org)}/ai`),
   saveOrganizationAi: (org: string, input: { api_key?: string; model?: string; team_monthly_limit_usd?: number }) =>
     request<OrganizationAi>('PUT', `/api/admin/orgs/${enc(org)}/ai`, input),

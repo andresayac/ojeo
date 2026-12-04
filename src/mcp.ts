@@ -5,6 +5,7 @@ import { Dashboards, type PlatformServices, type VersionSource } from './dashboa
 import { dashboardGuide } from './dashboards/guide.js';
 import { ALLOWED_TAG_LIST } from './dashboards/validate.js';
 import { isUserError } from './errors.js';
+import { readGuide } from './guides.js';
 import { ParamDefSchema, ParamValue, PARAM_TYPES } from './params.js';
 import { TOOL_ROW_LIMIT, Workspace } from './workspace.js';
 
@@ -83,11 +84,23 @@ export function buildMcpServer(services: McpServices, who: Principal, options: {
     {
       title: 'Your team and what you can use',
       description:
-        'Who you are acting as and what you can use: your team, your role, the database connections with the databases each one may read, and the saved datasets. Call this first.',
+        "Who you are acting as and what you can use: your team, your role, the database connections with the databases each one may read, the saved datasets, and the team's guides. Call this first.",
       inputSchema: z.object({}),
       annotations: read,
     },
     () => guard(() => ws.info()),
+  );
+
+  server.registerTool(
+    'read_guide',
+    {
+      title: "Read one of the team's guides",
+      description:
+        "The full instructions of one of the team's guides (listed in get_workspace with a description of when to use each). The team's leads write them: how to investigate a kind of question, which datasets hold the business rules, how the team names things. When a guide fits the request, read it before you start and follow it.",
+      inputSchema: z.object({ name: z.string().max(64) }),
+      annotations: read,
+    },
+    (args) => guard(() => readGuide(services.db, who.teamId, args.name)),
   );
 
   server.registerTool(

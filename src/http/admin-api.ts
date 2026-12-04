@@ -48,6 +48,7 @@ import {
 } from '../ai/settings.js';
 import type { PlatformServices } from '../dashboards/service.js';
 import { UserError } from '../errors.js';
+import { deleteGuide, listGuidesForAdmin, readGuide, saveGuide } from '../guides.js';
 import { invitationMail, trySend, type Mailer } from '../mail.js';
 import { body, fail, str, type ApiApp, type Ctx } from './common.js';
 
@@ -361,9 +362,50 @@ export function adminRoutes(app: ApiApp, services: PlatformServices, options: Ad
         can_manage_organization: await canManageOrganization(db, s.userId, team.organizationId),
         ...(await teamAdminView(db, services.plugins, team.id)),
         ai: await teamUsage(db, { teamId: team.id, timeZone: services.timeZone }),
+        guides: await listGuidesForAdmin(db, team.id),
         invitations: await listInvitations(db, { teamId: team.id }),
         mail: Boolean(options.mailer),
       });
+    }),
+  );
+
+  // Guides for the assistant: the team's leads write them.
+  app.get(
+    '/api/admin/teams/:org/:team/guides/:name',
+    guarded(async (c, s) => {
+      const team = await managedTeam(c, s.userId);
+      return c.json(await readGuide(db, team.id, c.req.param('name') ?? ''));
+    }),
+  );
+
+  app.post(
+    '/api/admin/teams/:org/:team/guides',
+    guarded(async (c, s) => {
+      const team = await managedTeam(c, s.userId);
+      const b = await body(c);
+      const guide = { name: str(b, 'name') ?? '', description: str(b, 'description') ?? '', body: str(b, 'body') ?? '' };
+      return c.json(await saveGuide(db, { teamId: team.id, userId: s.userId, guide }));
+    }),
+  );
+
+  /** Changes the guide named in the path; a different name in the body renames it. */
+  app.put(
+    '/api/admin/teams/:org/:team/guides/:name',
+    guarded(async (c, s) => {
+      const team = await managedTeam(c, s.userId);
+      const b = await body(c);
+      const previous = c.req.param('name') ?? '';
+      const guide = { name: str(b, 'name') ?? previous, description: str(b, 'description') ?? '', body: str(b, 'body') ?? '' };
+      return c.json(await saveGuide(db, { teamId: team.id, userId: s.userId, guide, previous }));
+    }),
+  );
+
+  app.delete(
+    '/api/admin/teams/:org/:team/guides/:name',
+    guarded(async (c, s) => {
+      const team = await managedTeam(c, s.userId);
+      await deleteGuide(db, team.id, c.req.param('name') ?? '');
+      return c.json({ ok: true });
     }),
   );
 

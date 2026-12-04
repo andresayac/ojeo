@@ -70,7 +70,7 @@ describe('authentication', () => {
     expect(tools.map((t) => t.name).sort()).toEqual(
       [
         'describe_table', 'edit_dashboard_block', 'get_dashboard', 'get_dashboard_guide', 'get_workspace', 'list_components',
-        'list_dashboard_versions', 'list_dashboards', 'list_datasets', 'list_tables', 'replace_in_dashboard', 'run_dataset', 'run_query', 'save_dashboard', 'save_dataset', 'validate_dashboard',
+        'list_dashboard_versions', 'list_dashboards', 'list_datasets', 'list_tables', 'read_guide', 'replace_in_dashboard', 'run_dataset', 'run_query', 'save_dashboard', 'save_dataset', 'validate_dashboard',
       ].sort(),
     );
     expect(tools.some((t) => t.name.includes('publish'))).toBe(false);

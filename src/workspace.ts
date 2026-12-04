@@ -5,6 +5,7 @@ import type { Principal } from './auth.js';
 import type { ConnectorPool } from './connectors/pool.js';
 import type { QueryResult } from './connectors/types.js';
 import { UserError } from './errors.js';
+import { listGuides } from './guides.js';
 import { checkParamDefs, resolveParams, type ParamDef } from './params.js';
 import type { DatasetInfo } from './dashboards/validate.js';
 import { checkReadOnlySql } from './sql-guard.js';
@@ -182,6 +183,7 @@ export class Workspace {
         query_timeout_s: Math.round(c.settings.timeoutMs / 1000),
       })),
       datasets,
+      guides: await listGuides(this.#s.db, this.who.teamId),
     };
   }
 

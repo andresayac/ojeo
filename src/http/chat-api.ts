@@ -2,6 +2,7 @@ import { streamSSE } from 'hono/streaming';
 import { anthropicModel, runTurn, type ChatEvent, type ModelCall, type ToolBox } from '../ai/agent.js';
 import { Conversations } from '../ai/conversations.js';
 import { contextMessage, type ChatContext, type ChatSelection } from '../ai/prompt.js';
+import { listGuides } from '../guides.js';
 import { nodeInfo } from '../dashboards/nodes.js';
 import { pinVisual, PinSchema } from '../ai/pin.js';
 import { aiCredentials, teamUsage } from '../ai/settings.js';
@@ -95,6 +96,8 @@ export function chatRoutes(app: ApiApp, services: McpServices, options: ChatApiO
     const context: ChatContext = {};
     const language = typeof r['language'] === 'string' ? r['language'] : '';
     if (LANGUAGE.test(language)) context.language = language;
+    const guides = await listGuides(db, who.teamId);
+    if (guides.length) context.guides = guides;
     const name = typeof r['dashboard'] === 'string' ? r['dashboard'] : '';
     if (name) {
       const v = r['version'];

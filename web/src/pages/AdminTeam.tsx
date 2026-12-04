@@ -4,12 +4,13 @@ import { currentLanguage, t, type MessageKey } from '../i18n';
 import { Link, navigate, useLocation } from '../router';
 import { DeliveryNote, ErrorText, formatDate, useAction, useLoad } from '../ui';
 import { AssistantUsage } from './AdminAssistant';
+import { Guides } from './AdminGuides';
 
 const ROLES: Role[] = ['lead', 'editor', 'viewer'];
-const TABS = ['members', 'areas', 'connections', 'plugins'] as const;
+const TABS = ['members', 'areas', 'connections', 'plugins', 'guides'] as const;
 type Tab = (typeof TABS)[number];
 
-/** A team's administration: members, areas, connections and plugins. */
+/** A team's administration: members, areas, connections, plugins and the assistant's guides. */
 export function AdminTeam({ team, me, onChanged }: { team: string; me: Me; onChanged: () => Promise<void> }) {
   const { query } = useLocation();
   const tab: Tab = (TABS as readonly string[]).includes(query.get('tab') ?? '') ? (query.get('tab') as Tab) : 'members';
@@ -58,6 +59,7 @@ export function AdminTeam({ team, me, onChanged }: { team: string; me: Me; onCha
       {tab === 'areas' && <Areas team={team} data={data} reload={reload} />}
       {tab === 'connections' && <Connections team={team} data={data} reload={reload} />}
       {tab === 'plugins' && <Plugins team={team} data={data} reload={reload} />}
+      {tab === 'guides' && <Guides team={team} data={data} reload={reload} />}
     </section>
   );
 }
