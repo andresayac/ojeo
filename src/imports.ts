@@ -29,15 +29,21 @@ export interface ImportedTable {
   imported_at: string;
 }
 
-/** Values of a column that were in the file but could not be read as the column's type: they were left empty. */
+/**
+ * Values of a column that were in the file but could not be read as the
+ * column's type: they were left empty. Each type has its own code, so the web
+ * app translates the whole sentence instead of putting an English word in it.
+ */
 export interface ImportWarning {
   column: string;
-  type: string;
+  /** What the column holds: whole_numbers, numbers, true_false, dates or dates_times. */
+  type: ValueType;
   count: number;
   example: string;
   message: string;
-  code: 'import.values_left_empty';
-  params: { p1: number; p2: string; p3: string; p4: string };
+  code: `import.values_left_empty.${ValueType}`;
+  /** p1: how many values, p2: the column, p4: an example (p3, the type, is in the code). */
+  params: { p1: number; p2: string; p4: string };
 }
 
 // ---------------------------------------------------------------- reading files
@@ -282,17 +288,28 @@ function convert(column: string, kind: ColumnKind): string {
   }
 }
 
-const KIND_TEXT: Record<ColumnKind, string> = {
-  BIGINT: 'whole numbers',
-  BIGINT_GROUPED: 'whole numbers',
+/** What a column of each kind holds, as the suffix of its warning's code. */
+const KIND_TYPE = {
+  BIGINT: 'whole_numbers',
+  BIGINT_GROUPED: 'whole_numbers',
   DOUBLE: 'numbers',
   DOUBLE_COMMA: 'numbers',
-  BOOLEAN: 'true or false',
+  BOOLEAN: 'true_false',
   DATE: 'dates',
   DATE_DMY: 'dates',
   DATE_MDY: 'dates',
-  TIMESTAMP: 'dates and times',
+  TIMESTAMP: 'dates_times',
   VARCHAR: 'text',
+} as const satisfies Record<ColumnKind, string>;
+type ValueType = Exclude<(typeof KIND_TYPE)[ColumnKind], 'text'>;
+
+/** The English words for each type, for the message that goes with the code. */
+const TYPE_TEXT: Record<ValueType, string> = {
+  whole_numbers: 'whole numbers',
+  numbers: 'numbers',
+  true_false: 'true or false',
+  dates: 'dates',
+  dates_times: 'dates and times',
 };
 
 // ---------------------------------------------------------------- the store
@@ -400,16 +417,17 @@ export async function importTable(
           const counts = (lost.getRowsJson()[0] ?? []) as (string | number | null)[];
           typed.forEach(({ n, kind }, i) => {
             const count = Number(counts[i * 2] ?? 0);
-            if (!count) return;
+            const type = KIND_TYPE[kind];
+            if (!count || type === 'text') return;
             const example = String(counts[i * 2 + 1] ?? '').slice(0, 60);
             warnings.push({
               column: n,
-              type: KIND_TEXT[kind],
+              type,
               count,
               example,
-              code: 'import.values_left_empty',
-              params: { p1: count, p2: n, p3: KIND_TEXT[kind], p4: example },
-              message: `${count} value(s) of "${n}" could not be read as ${KIND_TEXT[kind]} and were left empty, for example "${example}".`,
+              code: `import.values_left_empty.${type}`,
+              params: { p1: count, p2: n, p4: example },
+              message: `${count} value(s) of "${n}" could not be read as ${TYPE_TEXT[type]} and were left empty, for example "${example}".`,
             });
           });
         }
