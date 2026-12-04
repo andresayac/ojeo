@@ -23,7 +23,8 @@ describe('reading administration requests', () => {
       target: 'sales / ana@demo.com',
     });
     expect(adminAction('PUT', '/api/admin/orgs/demo/ai')).toEqual({ action: 'ai.settings', org: 'demo', team: null, target: '' });
-    expect(adminAction('POST', '/api/admin/teams/demo/spain/connections/check')).toBeNull();
+    // A check can use a connection's stored password, so who tried which address is recorded.
+    expect(adminAction('POST', '/api/admin/teams/demo/spain/connections/check')).toEqual({ action: 'connection.check', org: 'demo', team: 'spain', target: '' });
     expect(adminAction('GET', '/api/admin/teams/demo/spain')).toBeNull();
   });
 

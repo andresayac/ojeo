@@ -73,6 +73,23 @@ export interface AdminApiOptions {
 
 const NOT_FOUND = 'Not found, or you cannot manage it.';
 
+/**
+ * Why a connection could not be made, in words that say what to check and
+ * nothing of what the other end answered (it may not be a database at all).
+ */
+export function connectionProblem(err: unknown): { code: string; text: string } {
+  const message = err instanceof Error ? err.message : String(err);
+  const status = (err as { code?: unknown; statusCode?: unknown } | null)?.statusCode;
+  if (/ECONNREFUSED/i.test(message)) return { code: 'connection.refused', text: 'nothing answers at that address and port.' };
+  if (/ENOTFOUND|EAI_AGAIN/i.test(message)) return { code: 'connection.unknown_host', text: 'the host name is not known.' };
+  if (/ETIMEDOUT|timeout|timed out|EHOSTUNREACH|ENETUNREACH/i.test(message)) return { code: 'connection.timeout', text: 'the server did not answer in time.' };
+  if (/Authentication failed|password is incorrect|AUTHENTICATION_FAILED|REQUIRED_PASSWORD|\b516\b/i.test(message) || status === 401 || status === 403) {
+    return { code: 'connection.rejected', text: 'the server refused the user or the password.' };
+  }
+  if (/self[- ]signed|certificate|SSL|TLS/i.test(message)) return { code: 'connection.tls', text: 'the secure connection could not be set up (check https and the certificate).' };
+  return { code: 'connection.failed', text: 'the server did not answer as a ClickHouse server does. Check the address and the port (8123 for http, 8443 for https).' };
+}
+
 function list(value: unknown): string[] | undefined {
   if (!Array.isArray(value)) return undefined;
   return value.filter((v): v is string => typeof v === 'string').map((v) => v.trim()).filter(Boolean);
@@ -93,37 +110,53 @@ export function adminRoutes(app: ApiApp, services: PlatformServices, options: Ad
 
   // Every administration change that worked goes to the audit log.
   app.use('/api/admin/*', async (c, next) => {
-    await next();
-    if (c.req.method === 'GET' || c.res.status >= 400) return;
-    const found = adminAction(c.req.method, c.req.path);
-    const s = session(c);
-    if (!found || !s) return;
-    let organizationId: string | null = null;
+    const found = c.req.method === 'GET' ? null : adminAction(c.req.method, c.req.path);
+    // Where it happens is resolved before the change: renaming a team's id
+    // would otherwise leave the path naming a team that no longer exists.
+    let organizationIds: string[] = [];
     let teamId: string | null = null;
-    if (found.org && found.team) {
+    if (found?.org && found.team) {
       const team = await findTeam(db, `${found.org}/${found.team}`).catch(() => null);
-      organizationId = team?.organizationId ?? null;
+      if (team) organizationIds = [team.organizationId];
       teamId = team?.id ?? null;
-    } else {
-      let slug = found.org;
-      if (!slug && found.action === 'organization.create') {
-        slug = ((await c.res.clone().json().catch(() => ({}))) as { id?: string }).id ?? null;
-      }
-      if (slug) organizationId = (await findOrganization(db, slug).catch(() => null))?.id ?? null;
+    } else if (found?.org) {
+      const org = await findOrganization(db, found.org).catch(() => null);
+      if (org) organizationIds = [org.id];
     }
-    // Installation-wide actions (a reset link) belong to no organization's log.
-    if (!organizationId) return;
+    await next();
+    if (!found || c.res.status >= 400) return;
+    const s = session(c);
+    if (!s) return;
     const b = await body(c);
+    if (found.action === 'organization.create') {
+      const slug = ((await c.res.clone().json().catch(() => ({}))) as { id?: string }).id;
+      const org = slug ? await findOrganization(db, slug).catch(() => null) : null;
+      if (org) organizationIds = [org.id];
+    } else if (found.action === 'person.reset_link' && typeof b['email'] === 'string') {
+      // A reset link is installation-wide; it is recorded in every organization the person belongs to.
+      organizationIds = (
+        await db.query<{ id: string }>(
+          `SELECT DISTINCT o.id FROM users u
+             JOIN organizations o ON o.id IN (
+               SELECT t.organization_id FROM team_members m JOIN teams t ON t.id = m.team_id WHERE m.user_id = u.id
+               UNION SELECT a.organization_id FROM organization_admins a WHERE a.user_id = u.id)
+            WHERE u.email = $1`,
+          [b['email'].trim().toLowerCase()],
+        )
+      ).map((r) => r.id);
+    }
     // What it acts on: named in the path, or for something new, its name or email.
     const named = typeof b['name'] === 'string' ? b['name'] : typeof b['email'] === 'string' ? b['email'] : '';
-    await audit(db, {
-      organizationId,
-      teamId,
-      actorId: s.userId,
-      action: found.action,
-      target: found.target || named || found.team || found.org || '',
-      details: redact(b) as Record<string, unknown>,
-    });
+    for (const organizationId of organizationIds) {
+      await audit(db, {
+        organizationId,
+        teamId,
+        actorId: s.userId,
+        action: found.action,
+        target: found.target || named || found.team || found.org || '',
+        details: redact(b) as Record<string, unknown>,
+      });
+    }
   });
 
   /** Runs a handler with a session, mapping errors to answers. */
@@ -687,7 +720,14 @@ export function adminRoutes(app: ApiApp, services: PlatformServices, options: Ad
     try {
       return await probe.listDatabases();
     } catch (err) {
-      throw new UserError(`Could not connect to ${settings.url} as ${settings.username}: ${err instanceof Error ? err.message : String(err)}`, 'invalid', 'connection.failed', { p1: settings.url, p2: settings.username, p3: err instanceof Error ? err.message : String(err) });
+      // What the other end answered stays in the server's log: it may be an internal
+      // service's page, and the address is whatever the lead typed.
+      console.error('[connection check]', settings.url, err instanceof Error ? err.message : String(err));
+      const reason = connectionProblem(err);
+      throw new UserError(`Could not connect to ${settings.url} as ${settings.username}: ${reason.text}`, 'invalid', reason.code, {
+        p1: settings.url,
+        p2: settings.username,
+      });
     } finally {
       await probe.close().catch(() => undefined);
     }
@@ -703,13 +743,27 @@ export function adminRoutes(app: ApiApp, services: PlatformServices, options: Ad
     return found.filter((d) => !chosen.includes(d));
   };
 
-  /** Credential to check: the one typed now, or the stored one of an existing connection. */
+  /**
+   * Credential to check: the one typed now, or the stored one of an existing
+   * connection. A stored password is only sent to the address and user it was
+   * saved for; a new address or user needs the password typed again, so a
+   * saved password can never be sent to a server someone else chooses.
+   */
   const credential = async (team: TeamRef, b: Record<string, unknown>) => {
     const name = str(b, 'name');
     const stored = name ? await getConnection(db, teamRef(team), name).catch(() => null) : null;
     const url = str(b, 'url') !== undefined ? connectionUrl(str(b, 'url')!) : stored?.settings.url;
     const username = str(b, 'username')?.trim() || stored?.settings.username;
-    const password = str(b, 'password') ?? (stored ? pool.box.open(stored.secret) : undefined);
+    const typed = str(b, 'password');
+    const sameTarget = Boolean(stored && url === stored.settings.url && username === stored.settings.username);
+    if (typed === undefined && stored && !sameTarget) {
+      throw new UserError(
+        'Type the password again: a saved password is only used with the address and user it was saved for.',
+        'invalid',
+        'connection.password_again',
+      );
+    }
+    const password = typed ?? (stored && sameTarget ? pool.box.open(stored.secret) : undefined);
     if (!url || !username || password === undefined) throw new UserError('Give the address, the database user and the password.', 'invalid', 'connection.credential_required');
     return { url, username, password };
   };

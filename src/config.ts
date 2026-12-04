@@ -1,12 +1,13 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { isCurrency } from './shared/template.js';
+import { canonicalLocale, isCurrency } from './shared/template.js';
 import { randomBytes } from 'node:crypto';
 import { join, resolve } from 'node:path';
 import { z } from 'zod';
 
 const Env = z.object({
   HOST: z.string().default('127.0.0.1'),
-  PORT: z.coerce.number().int().min(0).max(65535).default(4000),
+  // An empty PORT= is unset, not port 0 (a random port, with links built for it).
+  PORT: z.preprocess((v) => (v === '' ? undefined : v), z.coerce.number().int().min(1).max(65535).default(4000)),
   ALLOWED_HOSTS: z.string().optional(),
   DATABASE_URL: z.string().optional(),
   DATA_DIR: z.string().default('./data'),
@@ -69,32 +70,47 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     throw new Error(`Invalid configuration: TIMEZONE "${e.TIMEZONE}" is not a known time zone (e.g. Europe/Madrid).`);
   }
   if (!isCurrency(e.CURRENCY)) throw new Error(`Invalid configuration: CURRENCY "${e.CURRENCY}" is not an ISO 4217 currency code (e.g. EUR, USD).`);
+  // A locale that does not parse (es_ES, with an underscore) would only fail later, when numbers are formatted.
+  const locale = canonicalLocale(e.LOCALE.replace(/_/g, '-'));
+  if (!locale) throw new Error(`Invalid configuration: LOCALE "${e.LOCALE}" is not a language tag (e.g. en-US, es-ES).`);
+  // An IPv6 address needs brackets inside a URL.
+  const urlHost = e.HOST === '0.0.0.0' || e.HOST === '::' ? 'localhost' : e.HOST.includes(':') ? `[${e.HOST}]` : e.HOST;
   const config: Config = {
     host: e.HOST,
     port: e.PORT,
     dataDir,
     secretKey: readSecretKey(e.SECRET_KEY, dataDir, production),
     production,
-    publicUrl: (e.PUBLIC_URL ?? `http://${e.HOST === '0.0.0.0' ? 'localhost' : e.HOST}:${e.PORT}`).replace(/\/$/, ''),
+    publicUrl: (e.PUBLIC_URL ?? `http://${urlHost}:${e.PORT}`).replace(/\/$/, ''),
     pluginsDir: resolve(e.PLUGINS_DIR),
     timeZone: e.TIMEZONE,
-    locale: e.LOCALE,
+    locale,
     currency: e.CURRENCY,
   };
-  const hosts = e.ALLOWED_HOSTS?.split(',').map((h) => h.trim()).filter(Boolean);
-  if (hosts?.length) config.allowedHosts = hosts;
-  else if (!['127.0.0.1', 'localhost', '::1'].includes(e.HOST)) {
-    // Listening beyond this machine: only answer to the public address (DNS rebinding protection).
-    // localhost stays allowed for health checks from inside the machine or container.
-    config.allowedHosts = [...new Set([new URL(config.publicUrl).hostname, 'localhost', '127.0.0.1'])];
+  // Host names the server answers to: compared without port and case.
+  const hostName = (h: string) => h.trim().toLowerCase().replace(/^\[(.*)\](:\d+)?$/, '$1').replace(/:\d+$/, '');
+  const extra = (e.ALLOWED_HOSTS ?? '').split(',').map(hostName).filter(Boolean);
+  if (extra.length || !['127.0.0.1', 'localhost', '::1'].includes(e.HOST)) {
+    // Listening beyond this machine: only answer to the public address and the extra
+    // names (DNS rebinding protection). localhost stays allowed for health checks from
+    // inside the machine or container.
+    config.allowedHosts = [...new Set([hostName(new URL(config.publicUrl).hostname), 'localhost', '127.0.0.1', ...extra])];
   }
   if (e.ADMIN_EMAIL?.trim()) {
     config.admin = { email: e.ADMIN_EMAIL.trim().toLowerCase(), ...(e.ADMIN_NAME?.trim() ? { name: e.ADMIN_NAME.trim() } : {}) };
   }
   if (e.DATABASE_URL) config.databaseUrl = e.DATABASE_URL;
   if (e.SMTP_URL) {
-    if (!/^smtps?:\/\//.test(e.SMTP_URL)) {
-      throw new Error('Invalid configuration: SMTP_URL must start with smtp:// or smtps://, e.g. smtps://user:password@smtp.example.com:465');
+    let smtp: URL | undefined;
+    try {
+      smtp = new URL(e.SMTP_URL);
+    } catch {
+      // Below: the same message as for a wrong scheme.
+    }
+    if (!smtp || (smtp.protocol !== 'smtp:' && smtp.protocol !== 'smtps:')) {
+      throw new Error(
+        'Invalid configuration: SMTP_URL must be smtp:// or smtps:// with characters such as # @ / in the password percent-encoded, e.g. smtps://user:password@smtp.example.com:465',
+      );
     }
     if (!e.MAIL_FROM) throw new Error('Invalid configuration: MAIL_FROM is required with SMTP_URL, e.g. Dashboards <dashboards@example.com>');
     config.mail = { smtpUrl: e.SMTP_URL, from: e.MAIL_FROM };

@@ -62,7 +62,6 @@ const ADMIN_ACTIONS: [method: string, pattern: string, action: string][] = [
   ['POST', '/api/admin/people/reset-link', 'person.reset_link'],
   ['POST', '/api/admin/orgs/:org/teams', 'team.create'],
   ['PATCH', '/api/admin/orgs/:org/teams/:team', 'team.rename'],
-  ['POST', '/api/admin/orgs/:org/admins', 'org_admin.add'],
   ['DELETE', '/api/admin/orgs/:org/admins/:email', 'org_admin.remove'],
   ['POST', '/api/admin/orgs/:org/invitations', 'invitation.create'],
   ['POST', '/api/admin/orgs/:org/invitations/:id/renew', 'invitation.renew'],
@@ -82,8 +81,9 @@ const ADMIN_ACTIONS: [method: string, pattern: string, action: string][] = [
   ['PUT', '/api/admin/teams/:org/:team/areas/:area/members/:email', 'area.member_add'],
   ['DELETE', '/api/admin/teams/:org/:team/areas/:area/members/:email', 'area.member_remove'],
   ['POST', '/api/admin/teams/:org/:team/connections', 'connection.create'],
+  // Checking a connection can use its stored password: who tried which address is recorded.
+  ['POST', '/api/admin/teams/:org/:team/connections/check', 'connection.check'],
   ['PATCH', '/api/admin/teams/:org/:team/connections/:name', 'connection.update'],
-  ['PUT', '/api/admin/teams/:org/:team/connections/:name', 'connection.update'],
   ['DELETE', '/api/admin/teams/:org/:team/connections/:name', 'connection.delete'],
   ['PUT', '/api/admin/teams/:org/:team/plugins/:plugin', 'plugin.enable'],
   ['PUT', '/api/admin/teams/:org/:team/region', 'team.region'],
@@ -99,8 +99,8 @@ const ADMIN_ACTIONS: [method: string, pattern: string, action: string][] = [
 
 /**
  * The action an administration request records, and the names in its path:
- * organization, team and the thing it acts on. Null for requests that change
- * nothing (reading, checking a connection).
+ * organization, team and the thing it acts on. Null for requests that are not
+ * recorded (reading).
  */
 export function adminAction(method: string, path: string): { action: string; org: string | null; team: string | null; target: string } | null {
   const parts = path
