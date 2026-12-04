@@ -5,7 +5,7 @@ import type { ConnectionRow } from './admin.js';
 import type { Principal } from './auth.js';
 import type { ConnectorPool } from './connectors/pool.js';
 import type { FileStore } from './connectors/files.js';
-import type { QueryResult } from './connectors/types.js';
+import { RESULT_BYTES, type QueryResult } from './connectors/types.js';
 import { UserError } from './errors.js';
 import { listGuides } from './guides.js';
 import { checkParamDefs, resolveParams, type ParamDef } from './params.js';
@@ -244,13 +244,16 @@ export class Workspace {
       throw new UserError(`Table "${database}.${input.table}" was not found. Use list_tables to see the available tables.`);
     }
     const n = Math.max(0, Math.min(input.sample_rows ?? 5, 20));
-    const sample = n > 0 ? await connector.sampleRows(database, input.table, n) : undefined;
+    // Sample rows are cut to size like any query result: wide or long values would fill the model's context.
+    const sample = n > 0 ? toOutput(await connector.sampleRows(database, input.table, n, { maxBytes: RESULT_BYTES.tool })) : undefined;
     return {
       connection: conn.name,
       database,
       table: input.table,
       columns,
-      ...(sample ? { sample_rows: sample.rows } : {}),
+      ...(sample
+        ? { sample_rows: sample.rows, ...(sample.truncated && sample.rows.length < n ? { sample_note: 'Some sample rows were left out to keep the answer small.' } : {}) }
+        : {}),
     };
   }
 
@@ -266,6 +269,7 @@ export class Workspace {
       () =>
         this.#s.pool.get(conn).query(sql, {
           maxRows,
+          maxBytes: RESULT_BYTES.tool,
           timeoutMs: conn.settings.timeoutMs,
           ...(input.params ? { params: input.params } : {}),
           ...(signal ? { signal } : {}),
