@@ -17,6 +17,15 @@ function sameJson(a: unknown, b: unknown): boolean {
         : v;
   return JSON.stringify(canon(a)) === JSON.stringify(canon(b));
 }
+
+/** PostgreSQL refused a row because one with the same key exists (SQLSTATE 23505). */
+function isUniqueViolation(err: unknown): boolean {
+  return typeof err === 'object' && err !== null && (err as { code?: unknown }).code === '23505';
+}
+
+function nameTaken(name: string): UserError {
+  return new UserError(`The name "${name}" is already used in this team. Choose another one.`, 'invalid', 'dashboard.name_taken', { p1: name });
+}
 import {
   PARAM_FILTER_REF,
   sourcesForTab,
@@ -264,13 +273,17 @@ export class Dashboards {
     return rows[0].id;
   }
 
-  /** Saves a new draft version, creating the dashboard if needed. Drafts are never published by this call. */
   /**
+   * Saves a new draft version, creating the dashboard if needed. Drafts are
+   * never published by this call.
+   *
    * baseVersion is the draft version the caller read. When given (or required,
    * with null) and the dashboard exists, nothing is saved if a newer draft
-   * appeared since: the caller would overwrite changes it never saw.
+   * appeared since: the caller would overwrite changes it never saw. The check
+   * and the write happen on the locked dashboard row, so two saves on the same
+   * base cannot both succeed.
    */
-  async save(input: { name: string; doc: unknown; area?: string; source: VersionSource; baseVersion?: number | null }) {
+  async save(input: { name: string; doc: unknown; area?: string | undefined; source: VersionSource; baseVersion?: number | null | undefined }) {
     if (!SLUG.test(input.name) || input.name.length > 60) {
       throw new UserError(`Invalid dashboard name "${input.name}". Use lowercase letters, digits and hyphens, e.g. lead-funnel.`);
     }
@@ -283,9 +296,10 @@ export class Dashboards {
       throw new UserError(`The name "${input.name}" is already used in this team by a dashboard you cannot edit. Choose another name.`, 'forbidden');
     }
     if (existing) this.#assertActive(existing);
+    // A first check before any work; the one that counts is made on the locked row below.
     if (existing && input.baseVersion !== undefined) this.#checkBase(existing.slug, existing.draft_version, input.baseVersion);
     if (existing) {
-      // The same page as the latest draft: no new version, so the history only lists real changes.
+      // The same page as the draft the caller started from: no new version, so the history only lists real changes.
       const latest = await this.#s.db.query<{ doc: DashboardDoc }>('SELECT doc FROM dashboard_versions WHERE dashboard_id = $1 AND version = $2', [
         existing.id,
         existing.draft_version,
@@ -302,31 +316,51 @@ export class Dashboards {
         };
       }
     }
-    const saved = await this.#s.db.transaction(async (tx) => {
-      if (!existing) {
-        const id = randomUUID();
+    let saved: { status: 'created' | 'updated'; version: number };
+    try {
+      saved = await this.#s.db.transaction(async (tx) => {
+        if (!existing) {
+          const id = randomUUID();
+          await tx.query(
+            `INSERT INTO dashboards (id, team_id, area_id, slug, title, owner_id, draft_version)
+             VALUES ($1, $2, $3, $4, $5, $6, 1)`,
+            [id, this.#who.teamId, areaId ?? null, input.name, doc.title, this.#who.userId],
+          );
+          await tx.query(
+            'INSERT INTO dashboard_versions (dashboard_id, version, doc, author_id, source) VALUES ($1, 1, $2, $3, $4)',
+            [id, JSON.stringify(doc), this.#who.userId, input.source],
+          );
+          return { status: 'created' as const, version: 1 };
+        }
+        // The row stays locked until the new version is written: the base is compared with what is there now.
+        const locked = await tx.query<{ draft_version: number; archived_at: Date | string | null }>(
+          'SELECT draft_version, archived_at FROM dashboards WHERE id = $1 FOR UPDATE',
+          [existing.id],
+        );
+        const row = locked[0];
+        if (!row) {
+          throw new UserError(`There is no dashboard "${input.name}" that you can see in this team. Use list_dashboards.`, 'not_found', 'dashboard.not_found', { p1: input.name });
+        }
+        if (row.archived_at !== null) this.#assertActive({ ...existing, archived_at: row.archived_at });
+        if (typeof input.baseVersion === 'number') this.#checkBase(existing.slug, row.draft_version, input.baseVersion);
+        const next = row.draft_version + 1;
         await tx.query(
-          `INSERT INTO dashboards (id, team_id, area_id, slug, title, owner_id, draft_version)
-           VALUES ($1, $2, $3, $4, $5, $6, 1)`,
-          [id, this.#who.teamId, areaId ?? null, input.name, doc.title, this.#who.userId],
+          'INSERT INTO dashboard_versions (dashboard_id, version, doc, author_id, source) VALUES ($1, $2, $3, $4, $5)',
+          [existing.id, next, JSON.stringify(doc), this.#who.userId, input.source],
         );
         await tx.query(
-          'INSERT INTO dashboard_versions (dashboard_id, version, doc, author_id, source) VALUES ($1, 1, $2, $3, $4)',
-          [id, JSON.stringify(doc), this.#who.userId, input.source],
+          `UPDATE dashboards SET draft_version = $2, title = $3, updated_at = now()${areaId !== undefined ? ', area_id = $4' : ''} WHERE id = $1`,
+          areaId !== undefined ? [existing.id, next, doc.title, areaId] : [existing.id, next, doc.title],
         );
-        return { status: 'created' as const, version: 1 };
-      }
-      const next = existing.draft_version + 1;
-      await tx.query(
-        'INSERT INTO dashboard_versions (dashboard_id, version, doc, author_id, source) VALUES ($1, $2, $3, $4, $5)',
-        [existing.id, next, JSON.stringify(doc), this.#who.userId, input.source],
-      );
-      await tx.query(
-        `UPDATE dashboards SET draft_version = $2, title = $3, updated_at = now()${areaId !== undefined ? ', area_id = $4' : ''} WHERE id = $1`,
-        areaId !== undefined ? [existing.id, next, doc.title, areaId] : [existing.id, next, doc.title],
-      );
-      return { status: 'updated' as const, version: next };
-    });
+        return { status: 'updated' as const, version: next };
+      });
+    } catch (err) {
+      if (!isUniqueViolation(err)) throw err;
+      // Someone else wrote first: another version with the same number, or another dashboard with this name.
+      if (!existing) throw nameTaken(input.name);
+      const now = await this.#find(input.name);
+      throw this.#stale(input.name, now?.draft_version ?? existing.draft_version, typeof input.baseVersion === 'number' ? input.baseVersion : existing.draft_version);
+    }
     return { name: input.name, ...saved, blocks: result.blocks, warnings: result.warnings };
   }
 
@@ -396,7 +430,8 @@ export class Dashboards {
         break;
     }
     const data = this.#mergeData(current.doc.data, input.data);
-    return this.save({ name: input.name, doc: { ...current.doc, html: next, ...(data ? { data } : {}) }, source: input.source });
+    // Saved only on top of the draft it was made on.
+    return this.save({ name: input.name, doc: { ...current.doc, html: next, ...(data ? { data } : {}) }, source: input.source, baseVersion: current.version.number });
   }
 
   /**
@@ -429,7 +464,7 @@ export class Dashboards {
     }
     const next = html.slice(0, target.start) + text.slice(0, at) + input.html + text.slice(at + input.old.length) + html.slice(target.end);
     const data = this.#mergeData(current.doc.data, input.data);
-    return this.save({ name: input.name, doc: { ...current.doc, html: next, ...(data ? { data } : {}) }, source: input.source });
+    return this.save({ name: input.name, doc: { ...current.doc, html: next, ...(data ? { data } : {}) }, source: input.source, baseVersion: current.version.number });
   }
 
   /** Where a data source of a dashboard comes from, for a person who can see that version. */
@@ -485,14 +520,16 @@ export class Dashboards {
         { p1: name },
       );
     }
-    if (base !== draft) {
-      throw new UserError(
-        `Nothing was saved: the draft of "${name}" is now version ${draft}, not version ${base}. Someone saved it after you read it. Read it again with get_dashboard and make your change on version ${draft}.`,
-        'invalid',
-        'dashboard.stale',
-        { p1: name, p2: draft, p3: base },
-      );
-    }
+    if (base !== draft) throw this.#stale(name, draft, base);
+  }
+
+  #stale(name: string, draft: number, base: number): UserError {
+    return new UserError(
+      `Nothing was saved: the draft of "${name}" is now version ${draft}, not version ${base}. Someone saved it after you read it. Read it again with get_dashboard and make your change on version ${draft}.`,
+      'invalid',
+      'dashboard.stale',
+      { p1: name, p2: draft, p3: base },
+    );
   }
 
   /** One saved version of a dashboard the caller can edit, to compare or restore it. */
@@ -506,11 +543,14 @@ export class Dashboards {
     return { id: d.id, title: d.title, draft_version: d.draft_version, doc: rows[0].doc };
   }
 
-  /** Saves an earlier version as the new draft. The versions in between stay in the history. */
+  /**
+   * Saves an earlier version as the new draft. The versions in between stay
+   * in the history. With baseVersion, only on top of that draft.
+   */
   async revert(slug: string, version: number, baseVersion?: number) {
     const v = await this.version(slug, version);
     if (baseVersion !== undefined) this.#checkBase(slug, v.draft_version, baseVersion);
-    return this.save({ name: slug, doc: v.doc, source: 'web' });
+    return this.save({ name: slug, doc: v.doc, source: 'web', ...(baseVersion !== undefined ? { baseVersion } : {}) });
   }
 
   /**
@@ -524,15 +564,15 @@ export class Dashboards {
     if (edit.op === 'look') {
       const { look: _old, ...rest } = current.doc;
       const look = lookWithoutDefaults(edit.look);
-      return this.save({ name, doc: look ? { ...rest, look } : rest, source: 'web' });
+      return this.save({ name, doc: look ? { ...rest, look } : rest, source: 'web', baseVersion });
     }
     if (edit.op === 'assumptions') {
       const { assumptions: _old, ...rest } = current.doc;
       const keep = (current.doc.assumptions ?? []).filter((a) => edit.keep.includes(a));
-      return this.save({ name, doc: keep.length ? { ...rest, assumptions: keep } : rest, source: 'web' });
+      return this.save({ name, doc: keep.length ? { ...rest, assumptions: keep } : rest, source: 'web', baseVersion });
     }
     const html = applyTouchEdit(current.doc.html, edit, copyLabel);
-    return this.save({ name, doc: { ...current.doc, html }, source: 'web' });
+    return this.save({ name, doc: { ...current.doc, html }, source: 'web', baseVersion });
   }
 
   /** The team's regional settings, with the page's own currency when it sets one. */
@@ -584,9 +624,7 @@ export class Dashboards {
     const d = await this.#visible(slug);
     const source = await this.get(slug, this.canEdit(d) ? 'draft' : 'published');
     const name = input.name ?? (await this.#freeName(`${d.slug}-copy`));
-    if (await this.#find(name)) {
-      throw new UserError(`The name "${name}" is already used in this team. Choose another one.`, 'invalid', 'dashboard.name_taken', { p1: name });
-    }
+    if (await this.#find(name)) throw nameTaken(name);
     const label = input.copyLabel.trim().slice(0, 20) || 'copy';
     const title = `${source.doc.title.slice(0, 118 - label.length)} (${label})`;
     const saved = await this.save({ name, doc: { ...source.doc, title }, area: d.area_slug ?? undefined, source: 'web' });
@@ -634,8 +672,12 @@ export class Dashboards {
     }
   }
 
-  /** Makes the latest draft the published version, for the owner only or for the whole team. */
-  async publish(name: string, visibility: Visibility) {
+  /**
+   * Publishes the draft the person reviewed (version), for the owner only or
+   * for the whole team. If a newer draft was saved since, nothing is published:
+   * the person would ship changes they never saw.
+   */
+  async publish(name: string, visibility: Visibility, version: number) {
     const d = await this.#visible(name);
     this.#assertActive(d);
     if (!this.canPublish(d, visibility)) {
@@ -646,11 +688,19 @@ export class Dashboards {
         'forbidden',
       );
     }
-    await this.#s.db.query(
-      'UPDATE dashboards SET published_version = draft_version, visibility = $2, updated_at = now() WHERE id = $1',
-      [d.id, visibility],
+    // One statement: the draft is published only while it is still the one reviewed.
+    const rows = await this.#s.db.query<{ published_version: number }>(
+      `UPDATE dashboards SET published_version = draft_version, visibility = $2, updated_at = now()
+        WHERE id = $1 AND draft_version = $3 AND archived_at IS NULL
+        RETURNING published_version`,
+      [d.id, visibility, version],
     );
-    return { name, visibility, version: d.draft_version };
+    if (!rows[0]) {
+      const now = await this.#find(name);
+      if (now) this.#assertActive(now);
+      throw this.#stale(name, now?.draft_version ?? d.draft_version, version);
+    }
+    return { name, visibility, version: rows[0].published_version };
   }
 
   // ---- data -------------------------------------------------------------------

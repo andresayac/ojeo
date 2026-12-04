@@ -124,8 +124,8 @@ describe('dashboards in the web app', () => {
     const ana = new Browser();
     await ana.login('ana@demo.com');
     await ana.req('POST', '/api/me/team', { team: 'demo/spain' });
-    expect((await ana.req('POST', '/api/dashboards/sales/publish', { visibility: 'everyone' })).status).toBe(400);
-    expect((await ana.req('POST', '/api/dashboards/sales/publish', { visibility: 'team' })).status).toBe(200);
+    expect((await ana.req('POST', '/api/dashboards/sales/publish', { visibility: 'everyone', version: 1 })).status).toBe(400);
+    expect((await ana.req('POST', '/api/dashboards/sales/publish', { visibility: 'team', version: 1 })).status).toBe(200);
 
     const luis = new Browser();
     await luis.login('luis@demo.com');
@@ -134,7 +134,7 @@ describe('dashboards in the web app', () => {
     const view = await luis.req('GET', '/api/dashboards/sales');
     expect(view.json).toMatchObject({ version: { kind: 'published' }, can_publish_team: false, can_publish_private: false });
     expect((await luis.req('GET', '/api/dashboards/sales?version=draft')).status).toBe(404);
-    expect((await luis.req('POST', '/api/dashboards/sales/publish', { visibility: 'team' })).status).toBe(403);
+    expect((await luis.req('POST', '/api/dashboards/sales/publish', { visibility: 'team', version: 1 })).status).toBe(403);
   });
 
   it('separates teams and follows the active team', async () => {

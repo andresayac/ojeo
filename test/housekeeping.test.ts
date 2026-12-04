@@ -44,7 +44,7 @@ beforeAll(async () => {
   await new Workspace(world.services, who).saveDataset(DATASET);
   const boards = new Dashboards(world.services, who);
   await boards.save({ name: 'sales', doc: sampleDashboard(), source: 'mcp' });
-  await boards.publish('sales', 'team');
+  await boards.publish('sales', 'team', 1);
   ana = await signIn('ana@demo.com');
   luis = await signIn('luis@demo.com');
 });
@@ -98,7 +98,7 @@ describe('archiving and deleting a dashboard', () => {
     const who = (await authenticate(world.db, world.tokens.anaSpain))!;
     const boards = new Dashboards(world.services, who);
     await expect(boards.save({ name: 'sales', doc: sampleDashboard(), source: 'mcp' })).rejects.toThrow(/is archived/);
-    expect(await req('POST', '/api/dashboards/sales/publish', { visibility: 'team' }, ana)).toMatchObject({ status: 400, json: { code: 'dashboard.archived' } });
+    expect(await req('POST', '/api/dashboards/sales/publish', { visibility: 'team', version: 1 }, ana)).toMatchObject({ status: 400, json: { code: 'dashboard.archived' } });
     expect((await boards.list()).dashboards.map((d) => d.name)).not.toContain('sales');
 
     expect((await req('POST', '/api/dashboards/sales/restore', undefined, ana)).status).toBe(200);

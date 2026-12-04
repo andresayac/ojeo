@@ -336,7 +336,8 @@ export function chatRoutes(app: ApiApp, services: McpServices, options: ChatApiO
       const change = (await conversations.changes(conv.id)).find((x) => x.turn === turn && x.dashboard === name);
       if (!change) throw new UserError('There is no change to undo there.', 'not_found', 'chat.no_change');
       if (!change.undoable) throw new UserError('This change can no longer be undone: the dashboard was saved again after it.', 'invalid', 'chat.not_undoable');
-      const saved = await new Dashboards(services, ctx.who).revert(name, change.from);
+      // Only on top of the assistant's last version: a draft saved since is not overwritten.
+      const saved = await new Dashboards(services, ctx.who).revert(name, change.from, change.to);
       await conversations.markUndone(conv.id, turn, change.dashboardId);
       // The assistant learns about it with the person's next message.
       await conversations.addNote(

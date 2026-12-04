@@ -62,7 +62,7 @@ afterAll(async () => {
 describe('creating a link', () => {
   it('needs a published dashboard and someone who can edit it', async () => {
     expect(await req('POST', '/api/dashboards/sales/links', { expires_days: 30 }, ana)).toMatchObject({ status: 400, json: { code: 'share.unpublished' } });
-    expect((await req('POST', '/api/dashboards/sales/publish', { visibility: 'team' }, ana)).status).toBe(200);
+    expect((await req('POST', '/api/dashboards/sales/publish', { visibility: 'team', version: 1 }, ana)).status).toBe(200);
     expect((await req('POST', '/api/dashboards/sales/links', { expires_days: 30 }, luis)).status).toBe(403);
     expect(await req('POST', '/api/dashboards/sales/links', { expires_days: 12 }, ana)).toMatchObject({ status: 400, json: { code: 'share.expiry' } });
     expect(await req('POST', '/api/dashboards/sales/links', { expires_days: 7, password: 'short' }, ana)).toMatchObject({ status: 400, json: { code: 'share.password_short' } });
