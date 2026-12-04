@@ -275,8 +275,7 @@ input[type='checkbox'], input[type='radio'] { min-height: 0; accent-color: var(-
   .page { padding: var(--space-4) var(--space-4) var(--space-8); }
 }
 
-/* Login */
-.login { min-height: 100vh; display: grid; place-items: center; padding: 16px; }
+/* A form in a card (a shared dashboard's password) */
 .login-card { width: min(400px, 100%); display: flex; flex-direction: column; gap: 14px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-xl); padding: 28px; }
 .login-card h1 { font-size: 24px; }
 
@@ -363,9 +362,55 @@ input[type='checkbox'], input[type='radio'] { min-height: 0; accent-color: var(-
 .drill-table th { position: sticky; top: 0; background: var(--surface); }
 .drill-table td.num { text-align: right; }
 
-/* Language choice on the sign-in and link pages */
-.language-corner { align-self: flex-end; }
-.language-corner select { min-height: 30px; font-size: 13px; color: var(--muted); }
+/* Sign-in pages (AuthFrame.tsx): one page on one background. The brand's half on the left, over the
+   scene (loginScene.ts) that fades out before the form; the form's half on the right. */
+.auth { position: relative; min-height: 100vh; min-height: 100svh; display: grid; grid-template-columns: minmax(420px, 1fr) minmax(0, 1fr); background: var(--surface); color: var(--ink); }
+.auth-brand { position: sticky; top: 0; align-self: start; height: 100vh; height: 100svh; min-height: 540px; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 72px 44px 18vh; overflow: hidden; isolation: isolate; }
+.auth-scene { position: absolute; inset: 0; z-index: -2; display: block; width: 100%; height: 100%; color: var(--ink); pointer-events: none; -webkit-mask-image: linear-gradient(to right, #000 45%, rgb(0 0 0 / 0.5) 72%, transparent); mask-image: linear-gradient(to right, #000 45%, rgb(0 0 0 / 0.5) 72%, transparent); }
+.auth-hero { position: relative; display: flex; flex-direction: column; align-items: center; max-width: 400px; text-align: center; }
+/* A soft clearing in the page's color behind the words, so the squares never cross them. */
+.auth-hero::before { content: ''; position: absolute; inset: -64px -88px; z-index: -1; background: radial-gradient(closest-side, var(--surface) 64%, color-mix(in srgb, var(--surface) 80%, transparent) 82%, transparent); pointer-events: none; }
+.auth-mark { width: 72px; height: 72px; flex: none; filter: drop-shadow(0 10px 28px color-mix(in srgb, var(--accent) 26%, transparent)); }
+.brand-mark-bg { fill: var(--accent); }
+.brand-mark-bar { fill: var(--on-accent); }
+.auth-name { margin: 22px 0 0; font-family: var(--display); font-size: 44px; font-weight: 600; line-height: 1.05; letter-spacing: -0.03em; }
+.auth-tagline { max-width: 360px; margin: 14px 0 0; color: var(--muted); font-size: 17px; line-height: 1.5; text-wrap: balance; }
+.auth-badge { position: absolute; bottom: 24px; left: 24px; display: inline-flex; align-items: center; gap: 8px; height: 30px; margin: 0; padding: 0 12px; border-radius: var(--radius-md); background: var(--surface); box-shadow: inset 0 0 0 1px var(--line); color: var(--muted); font-size: 12.5px; font-weight: 500; white-space: nowrap; }
+.auth-github { flex: none; width: 16px; height: 16px; color: var(--ink); }
+a.auth-badge { text-decoration: none; transition: color .15s, box-shadow .15s; }
+a.auth-badge:hover { color: var(--ink); box-shadow: inset 0 0 0 1px var(--line-button); }
+.auth-tools { position: absolute; top: 20px; right: 24px; z-index: 2; }
+.auth-lang select { min-height: 34px; padding: 0 28px 0 10px; font-size: 13px; color: var(--muted); border-color: var(--line-button); background-color: var(--surface); }
+.auth-main { display: flex; flex-direction: column; min-width: 0; padding: 96px 56px 56px; }
+.auth-form { width: 100%; max-width: 380px; margin: auto; }
+.auth-card { display: flex; flex-direction: column; gap: 16px; }
+.auth-title { margin: 0; font-size: 32px; line-height: 1.1; font-weight: 700; letter-spacing: -0.03em; }
+.auth-lead { margin: -6px 0 6px; color: var(--muted); font-size: 15px; line-height: 1.55; text-wrap: pretty; }
+.auth-card .field { font-size: 13px; }
+.auth-card .field input { min-height: 42px; padding: 0 12px; font-size: 15px; }
+.auth-card .btn-primary { width: 100%; min-height: 44px; font-size: 15px; }
+.auth-fine { align-self: center; color: var(--muted); font-size: 13px; text-align: center; text-wrap: balance; }
+a.auth-fine { color: var(--accent); }
+/* A short window: a smaller brand. */
+@media (min-width: 880px) and (max-height: 700px) {
+  .auth-mark { width: 60px; height: 60px; }
+  .auth-name { margin-top: 18px; font-size: 38px; }
+  .auth-tagline { font-size: 16px; }
+}
+/* Below 880px: one column, the brand centered on a band of the scene, the form under it. */
+@media (max-width: 879px) {
+  .auth { display: flex; flex-direction: column; }
+  .auth-brand { position: relative; align-self: stretch; height: auto; min-height: 0; flex: none; justify-content: flex-end; padding: 72px 24px 36px; }
+  .auth-scene { -webkit-mask-image: linear-gradient(to bottom, #000 62%, transparent); mask-image: linear-gradient(to bottom, #000 62%, transparent); }
+  .auth-hero::before { inset: -28px -40px -12px; }
+  .auth-tagline, .auth-badge { display: none; }
+  .auth-mark { width: 56px; height: 56px; filter: none; }
+  .auth-name { margin-top: 14px; font-size: 28px; }
+  .auth-tools { top: 14px; right: 16px; }
+  .auth-main { flex: 1 0 auto; padding: 16px 24px 40px; }
+  .auth-form { margin: 0 auto; }
+  .auth-title { font-size: 26px; }
+}
 
 /* Assistant: a column next to the dashboard, a sheet on narrow screens */
 .head-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }

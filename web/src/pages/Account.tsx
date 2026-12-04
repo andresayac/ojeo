@@ -2,7 +2,8 @@ import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
 import { account, api, type InvitationView } from '../api';
 import { t, type MessageKey } from '../i18n';
 import { Link, navigate } from '../router';
-import { ErrorText, formatDate, LanguageSelect, useAction } from '../ui';
+import { ErrorText, formatDate, useAction } from '../ui';
+import { AuthFrame } from './AuthFrame';
 
 /** Pages reached from links: forgotten password, new password, invitations. They work signed in or out. */
 
@@ -10,17 +11,12 @@ const MIN_PASSWORD = 10;
 
 function Card({ title, children }: { title: string; children: ReactNode }) {
   return (
-    <div className="login">
-      <div className="login-card">
-        <div className="brand">
-          <span className="brand-mark" aria-hidden="true" />
-          <span>{t('app.name')}</span>
-        </div>
-        <h1>{title}</h1>
+    <AuthFrame>
+      <div className="auth-card">
+        <h1 className="auth-title">{title}</h1>
         {children}
-        <LanguageSelect className="language-corner" />
       </div>
-    </div>
+    </AuthFrame>
   );
 }
 

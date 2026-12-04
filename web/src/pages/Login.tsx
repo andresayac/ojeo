@@ -2,7 +2,7 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { account, api } from '../api';
 import { t } from '../i18n';
 import { Link } from '../router';
-import { LanguageSelect } from '../ui';
+import { AuthFrame } from './AuthFrame';
 
 export function Login({ onSignedIn }: { onSignedIn: () => Promise<void> }) {
   const [email, setEmail] = useState('');
@@ -30,14 +30,10 @@ export function Login({ onSignedIn }: { onSignedIn: () => Promise<void> }) {
   };
 
   return (
-    <div className="login">
-      <form className="login-card" onSubmit={(e) => void submit(e)}>
-        <div className="brand">
-          <span className="brand-mark" aria-hidden="true" />
-          <span>{t('app.name')}</span>
-        </div>
-        <h1>{t('login.title')}</h1>
-        <p className="muted">{t('login.subtitle')}</p>
+    <AuthFrame>
+      <form className="auth-card" onSubmit={(e) => void submit(e)}>
+        <h1 className="auth-title">{t('login.title')}</h1>
+        <p className="auth-lead">{t('login.subtitle')}</p>
         <label className="field">
           <span>{t('login.email')}</span>
           <input type="email" autoComplete="username" required value={email} onChange={(e) => setEmail(e.target.value)} />
@@ -55,13 +51,12 @@ export function Login({ onSignedIn }: { onSignedIn: () => Promise<void> }) {
           {busy ? t('login.submitting') : t('login.submit')}
         </button>
         {mail === true && (
-          <Link href="/forgot" className="small">
+          <Link href="/forgot" className="auth-fine">
             {t('login.forgotLink')}
           </Link>
         )}
-        {mail === false && <p className="muted small">{t('login.forgot')}</p>}
-        <LanguageSelect className="language-corner" />
+        {mail === false && <p className="auth-fine">{t('login.forgot')}</p>}
       </form>
-    </div>
+    </AuthFrame>
   );
 }
