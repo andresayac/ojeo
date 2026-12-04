@@ -6,7 +6,10 @@ import { createApp } from '../src/app.js';
 import { authenticate, type Principal } from '../src/auth.js';
 import { deleteDataset, setCertified, teamDatasets } from '../src/catalog.js';
 import { SecretBox } from '../src/crypto.js';
+import type { Db } from '../src/db.js';
+import { diffDashboards } from '../src/dashboards/diff.js';
 import { Dashboards } from '../src/dashboards/service.js';
+import type { DashboardDoc } from '../src/dashboards/validate.js';
 import { importTable } from '../src/imports.js';
 import { migrate } from '../src/migrations.js';
 import { createShareLink } from '../src/shares.js';
@@ -15,7 +18,8 @@ import { buildWorld, DATASET, PASSWORD, sampleDashboard, type World } from './he
 
 /**
  * Dataset versions: a published dashboard (and its share links) reads the
- * dataset versions it was published with until a person publishes it again.
+ * dataset versions it was published with until a person publishes it again,
+ * and the version history stores what each version changed.
  */
 
 const ORIGIN = 'http://localhost';
@@ -400,5 +404,111 @@ describe('migration 19 on an existing installation', () => {
       { added: [], changed: [], removed: [], settings: true },
       { added: ['Summary', 'By campaign', 'Detail'], changed: [], removed: [], settings: false },
     ]);
+  });
+});
+
+describe('the history of a dashboard', () => {
+  let world: World;
+  let ana: Principal;
+  const boards = (db?: Db) => new Dashboards(db ? { ...world.services, db } : world.services, ana);
+
+  /** The database, noting every statement it runs, also inside transactions. */
+  const counting = (db: Db, seen: string[]): Db => ({
+    query: <T,>(sql: string, params?: unknown[]) => {
+      seen.push(sql);
+      return db.query<T>(sql, params);
+    },
+    exec: (sql: string) => db.exec(sql),
+    transaction: <T,>(fn: (tx: Db) => Promise<T>) => db.transaction((tx) => fn(counting(tx, seen))),
+    close: () => db.close(),
+  });
+  /** Statements that read whole pages. */
+  const pageReads = (seen: string[]) => seen.filter((sql) => /^\s*SELECT\b/i.test(sql) && /\bdoc\b/.test(sql));
+  const history = async (name: string, limit?: number) => {
+    const seen: string[] = [];
+    const h = await boards(counting(world.db, seen)).history(name, limit);
+    return { changes: h.versions.map((v) => [v.number, v.changes] as const), pageReads: pageReads(seen).length };
+  };
+  /** What the history listed before changes were stored: each page compared with the one before it. */
+  const expected = async (name: string) => {
+    const docs = await world.db.query<{ version: number; doc: DashboardDoc }>(
+      'SELECT v.version, v.doc FROM dashboard_versions v JOIN dashboards d ON d.id = v.dashboard_id WHERE d.slug = $1 ORDER BY v.version',
+      [name],
+    );
+    return docs.map((r, i) => [r.version, diffDashboards(i ? docs[i - 1]!.doc : null, r.doc)] as const).reverse();
+  };
+
+  beforeAll(async () => {
+    world = await buildWorld();
+    ana = (await authenticate(world.db, world.tokens.anaSpain))!;
+    await new Workspace(world.services, ana).saveDataset(DATASET);
+    const b = boards();
+    await b.save({ name: 'sales', doc: sampleDashboard(), source: 'mcp' });
+    await b.save({ name: 'sales', doc: { ...sampleDashboard(), title: 'Sales by campaign' }, source: 'web', baseVersion: 1 });
+    await b.editBlock({ name: 'sales', action: 'remove', block: 'Detail', source: 'mcp', baseVersion: 2 });
+    await b.touch('sales', { op: 'width', block: 'By campaign', width: 'full' }, 3, 'copy');
+    await b.revert('sales', 1, 4);
+    await b.editBlock({ name: 'sales', action: 'insert_after', block: 'Summary', html: '<section data-block="Notes"><p>Read me.</p></section>', source: 'ai', baseVersion: 5 });
+    await b.publish('sales', 'team', 6);
+  });
+  afterAll(async () => {
+    await world?.db.close();
+  });
+
+  it('lists what each version changed without reading any page', async () => {
+    const h = await history('sales');
+    expect(h.pageReads).toBe(0);
+    expect(h.changes).toEqual(await expected('sales'));
+    expect(h.changes).toEqual([
+      [6, { added: ['Notes'], changed: [], removed: [], settings: false }],
+      [5, { added: ['Detail'], changed: ['By campaign'], removed: [], settings: true }],
+      [4, { added: [], changed: ['By campaign'], removed: [], settings: false }],
+      [3, { added: [], changed: [], removed: ['Detail'], settings: false }],
+      [2, { added: [], changed: [], removed: [], settings: true }],
+      [1, { added: ['Summary', 'By campaign', 'Detail'], changed: [], removed: [], settings: false }],
+    ]);
+    // Publishing changes no page.
+    const shape = await boards().history('sales', 2);
+    expect(shape).toMatchObject({ draft: 6, published: 6, versions: [{ number: 6, author: 'Ana', source: 'ai' }, { number: 5, source: 'web' }] });
+  });
+
+  it('works out the changes of versions saved before they were stored, once', async () => {
+    const all = await expected('sales');
+    await world.db.query("UPDATE dashboard_versions SET changes = NULL WHERE dashboard_id = (SELECT id FROM dashboards WHERE slug = 'sales') AND version <= 3");
+    // Only the versions listed are worked out: version 3, from its page and version 2's, in one read.
+    const recent = await history('sales', 4);
+    expect(recent).toEqual({ changes: all.slice(0, 4), pageReads: 1 });
+    const stillMissing = await world.db.query<{ version: number }>(
+      "SELECT version FROM dashboard_versions WHERE changes IS NULL AND dashboard_id = (SELECT id FROM dashboards WHERE slug = 'sales') ORDER BY version",
+    );
+    expect(stillMissing.map((r) => r.version)).toEqual([1, 2]);
+    expect(await history('sales')).toEqual({ changes: all, pageReads: 1 });
+    expect(await history('sales')).toEqual({ changes: all, pageReads: 0 });
+  });
+
+  it('compares a save with the version just before it, even one saved after it read the draft', async () => {
+    const current = await boards().get('sales', 'draft');
+    // Someone adds a block between this save's read and its write (no base_version, as Claude over MCP may do).
+    let fired = false;
+    const racing: Db = {
+      query:<T,>(sql: string, params?: unknown[]) => world.db.query<T>(sql, params),
+      exec: (sql: string) => world.db.exec(sql),
+      close: () => world.db.close(),
+      async transaction<T>(fn: (tx: Db) => Promise<T>): Promise<T> {
+        if (!fired) {
+          fired = true;
+          await boards().editBlock({ name: 'sales', action: 'insert_after', block: 'Summary', html: '<section data-block="Extra"><p>x</p></section>', source: 'web' });
+        }
+        return world.db.transaction(fn);
+      },
+    };
+    const saved = await boards(racing).save({ name: 'sales', doc: { ...current.doc, title: 'Mine' }, source: 'mcp' });
+    expect(saved.version).toBe(current.version.number + 2);
+    const h = await history('sales', 2);
+    expect(h.changes).toEqual([
+      [current.version.number + 2, { added: [], changed: [], removed: ['Extra'], settings: true }],
+      [current.version.number + 1, { added: ['Extra'], changed: [], removed: [], settings: false }],
+    ]);
+    expect(h.changes).toEqual((await expected('sales')).slice(0, 2));
   });
 });

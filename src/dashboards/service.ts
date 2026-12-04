@@ -5,7 +5,7 @@ import type { PluginRegistry } from '../plugins.js';
 import { DATE_PRESETS, DATE_RANGE_FIELDS, isIsoDate, resolveDateRange, todayIn, type DatePreset, type DateRange } from '../shared/template.js';
 import { pinOf, teamRegion, Workspace, type DatasetPins, type Region, type Services } from '../workspace.js';
 import { applyTouchEdit, lookWithoutDefaults, type TouchEdit } from './touch.js';
-import { diffParsed, parseVersion } from './diff.js';
+import { diffDashboards, diffParsed, parseVersion, type BlockChanges } from './diff.js';
 
 /** Two JSON values are the same, whatever the order of their keys (the database may reorder them). */
 function sameJson(a: unknown, b: unknown): boolean {
@@ -375,12 +375,15 @@ export class Dashboards {
     if (existing) this.#assertActive(existing);
     // A first check before any work; the one that counts is made on the locked row below.
     if (existing && input.baseVersion !== undefined) this.#checkBase(existing.slug, existing.draft_version, input.baseVersion);
+    // The latest draft when the save started: what the new version is compared with.
+    let previous: DashboardDoc | undefined;
     if (existing) {
       // The same page as the draft the caller started from: no new version, so the history only lists real changes.
       const latest = await this.#s.db.query<{ doc: DashboardDoc }>('SELECT doc FROM dashboard_versions WHERE dashboard_id = $1 AND version = $2', [
         existing.id,
         existing.draft_version,
       ]);
+      previous = latest[0]?.doc;
       if (latest[0] && sameJson(latest[0].doc, doc)) {
         if (areaId !== undefined) await this.#s.db.query('UPDATE dashboards SET area_id = $2, updated_at = now() WHERE id = $1', [existing.id, areaId]);
         return {
@@ -404,8 +407,8 @@ export class Dashboards {
             [id, this.#who.teamId, areaId ?? null, input.name, doc.title, this.#who.userId],
           );
           await tx.query(
-            'INSERT INTO dashboard_versions (dashboard_id, version, doc, author_id, source) VALUES ($1, 1, $2, $3, $4)',
-            [id, JSON.stringify(doc), this.#who.userId, input.source],
+            'INSERT INTO dashboard_versions (dashboard_id, version, doc, author_id, source, changes) VALUES ($1, 1, $2, $3, $4, $5)',
+            [id, JSON.stringify(doc), this.#who.userId, input.source, JSON.stringify(diffDashboards(null, doc))],
           );
           return { status: 'created' as const, version: 1 };
         }
@@ -421,9 +424,15 @@ export class Dashboards {
         if (row.archived_at !== null) this.#assertActive({ ...existing, archived_at: row.archived_at });
         if (typeof input.baseVersion === 'number') this.#checkBase(existing.slug, row.draft_version, input.baseVersion);
         const next = row.draft_version + 1;
+        // What it changed from the version before it, stored so the history does not read every page.
+        // Someone may have saved since this save read the draft (without a base): then that version is the one before.
+        const before =
+          row.draft_version === existing.draft_version && previous
+            ? previous
+            : (await tx.query<{ doc: DashboardDoc }>('SELECT doc FROM dashboard_versions WHERE dashboard_id = $1 AND version = $2', [existing.id, row.draft_version]))[0]?.doc;
         await tx.query(
-          'INSERT INTO dashboard_versions (dashboard_id, version, doc, author_id, source) VALUES ($1, $2, $3, $4, $5)',
-          [existing.id, next, JSON.stringify(doc), this.#who.userId, input.source],
+          'INSERT INTO dashboard_versions (dashboard_id, version, doc, author_id, source, changes) VALUES ($1, $2, $3, $4, $5, $6)',
+          [existing.id, next, JSON.stringify(doc), this.#who.userId, input.source, JSON.stringify(diffDashboards(before ?? null, doc))],
         );
         await tx.query(
           `UPDATE dashboards SET draft_version = $2, title = $3, updated_at = now()${areaId !== undefined ? ', area_id = $4' : ''} WHERE id = $1`,
@@ -552,25 +561,59 @@ export class Dashboards {
     if (!d || !this.canEdit(d)) {
       throw new UserError(`There is no dashboard "${slug}" that you can edit in this team.`, 'not_found', 'dashboard.not_found', { p1: slug });
     }
-    const rows = await this.#s.db.query<{ version: number; doc: DashboardDoc; created_at: Date | string; author: string | null; source: VersionSource }>(
-      `SELECT v.version, v.doc, v.created_at, u.name AS author, v.source
+    // Each version stores what it changed when it is saved: the pages themselves are not read.
+    const rows = await this.#s.db.query<{ version: number; changes: BlockChanges | null; created_at: Date | string; author: string | null; source: VersionSource }>(
+      `SELECT v.version, v.changes, v.created_at, u.name AS author, v.source
          FROM dashboard_versions v LEFT JOIN users u ON u.id = v.author_id
         WHERE v.dashboard_id = $1 ORDER BY v.version DESC LIMIT $2`,
-      [d.id, limit + 1],
+      [d.id, limit],
     );
-    // Each page is split into blocks once, then compared with the one before it.
-    const parsed = rows.map((r) => parseVersion(r.doc));
+    const missing = rows.filter((r) => r.changes === null);
+    if (missing.length) {
+      const filled = await this.#fillChanges(d.id, missing.map((r) => r.version));
+      for (const r of missing) r.changes = filled.get(r.version) ?? { added: [], changed: [], removed: [], settings: false };
+    }
     return {
       draft: d.draft_version,
       published: d.published_version,
-      versions: rows.slice(0, limit).map((r, i) => ({
+      versions: rows.map((r) => ({
         number: r.version,
         author: r.author,
         source: r.source,
         saved_at: new Date(r.created_at).toISOString(),
-        changes: diffParsed(parsed[i + 1] ?? null, parsed[i]!),
+        changes: r.changes!,
       })),
     };
+  }
+
+  /**
+   * What versions saved before changes were stored (migration 19) changed:
+   * computed from their pages and the ones before them, and written back so
+   * it is done once.
+   */
+  async #fillChanges(dashboardId: string, versions: number[]): Promise<Map<number, BlockChanges>> {
+    const wanted = [...new Set(versions.flatMap((v) => [v, v - 1]))].filter((v) => v >= 1);
+    const docs = await this.#s.db.query<{ version: number; doc: DashboardDoc }>(
+      'SELECT version, doc FROM dashboard_versions WHERE dashboard_id = $1 AND version = ANY($2::int[])',
+      [dashboardId, wanted],
+    );
+    // Each page is split into blocks once, then compared with the one before it.
+    const parsed = new Map(docs.map((r) => [r.version, parseVersion(r.doc)]));
+    const out = new Map<number, BlockChanges>();
+    for (const v of versions) {
+      const after = parsed.get(v);
+      if (after) out.set(v, diffParsed(parsed.get(v - 1) ?? null, after));
+    }
+    await this.#s.db
+      .query(
+        `UPDATE dashboard_versions v SET changes = x.changes
+           FROM jsonb_to_recordset($2::jsonb) AS x(version integer, changes jsonb)
+          WHERE v.dashboard_id = $1 AND v.version = x.version AND v.changes IS NULL`,
+        [dashboardId, JSON.stringify([...out].map(([version, changes]) => ({ version, changes })))],
+      )
+      // The history is still right; it is only computed again next time.
+      .catch((err: unknown) => console.error('[history] could not store the changes of older versions', err));
+    return out;
   }
 
   async sourceInfo(slug: string, kind: VersionRef | undefined, source: string) {
