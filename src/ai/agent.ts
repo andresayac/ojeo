@@ -61,8 +61,21 @@ export const MAX_TOKENS = 64_000;
 export const MAX_STEPS = 30;
 /** Tool results longer than this are cut before they reach the model. */
 export const MAX_TOOL_RESULT_CHARS = 60_000;
-/** Times a response that broke off (connection lost, unreadable tool input) is asked again. */
+/**
+ * A dashboard document is let through whole: a page holds up to 200,000
+ * characters (more once written as JSON), and a page read in part gets
+ * rewritten without the blocks that were never seen.
+ */
+const MAX_DASHBOARD_RESULT_CHARS = 600_000;
+/** Times a response that broke off (connection lost, unreadable tool input, the API overloaded mid-answer) is asked again. */
 const RETRIES = 2;
+/** Wait before asking again: a little longer each time. */
+const retryDelay = (attempt: number) => 1_000 * 2 ** (attempt - 1) + Math.floor(Math.random() * 250);
+/**
+ * Longest a tool may run in process. A connection's queries may take up to
+ * 600 s; the MCP client's own default (60 s) would cut them short.
+ */
+export const TOOL_TIMEOUT_MS = 11 * 60_000;
 
 const BETAS = {
   /** Short progress notes between tool calls, while the reasoning stays hidden. */
@@ -152,7 +165,8 @@ export async function checkApiKey(apiKey: string, model: string): Promise<{ ok: 
 
 export interface ToolBox {
   tools: BetaTool[];
-  call(name: string, input: unknown): Promise<{ text: string; isError: boolean }>;
+  /** Runs a tool; the signal stops it (the person pressed Stop). */
+  call(name: string, input: unknown, signal?: AbortSignal): Promise<{ text: string; isError: boolean }>;
   close(): Promise<void>;
 }
 
@@ -172,9 +186,13 @@ export async function openToolBox(services: McpServices, who: Principal): Promis
       input_schema: t.inputSchema as BetaTool['input_schema'],
       eager_input_streaming: true,
     })),
-    async call(name, input) {
+    async call(name, input, signal) {
       // The MCP server checks the input against the tool's schema before running it.
-      const result = await client.callTool({ name, arguments: (input ?? {}) as Record<string, unknown> });
+      // Stop cancels the call (and the query behind it); the time limit leaves room for the slowest connection.
+      const result = await client.callTool(
+        { name, arguments: (input ?? {}) as Record<string, unknown> },
+        { timeout: TOOL_TIMEOUT_MS, ...(signal ? { signal } : {}) },
+      );
       const text = (result.content as { type: string; text?: string }[])
         .map((c) => (c.type === 'text' ? (c.text ?? '') : `[${c.type}]`))
         .join('\n');
@@ -187,9 +205,52 @@ export async function openToolBox(services: McpServices, who: Principal): Promis
   };
 }
 
-function clip(text: string): string {
-  if (text.length <= MAX_TOOL_RESULT_CHARS) return text;
-  return `${text.slice(0, MAX_TOOL_RESULT_CHARS)}\n[Cut: ${text.length - MAX_TOOL_RESULT_CHARS} more characters. Ask for fewer rows or columns.]`;
+/** What to do instead, for a result that was too long, by tool. */
+const CUT_ADVICE: Record<string, string> = {
+  run_query: 'Aggregate, filter or select fewer columns.',
+  run_dataset: 'Pass parameters that return fewer rows, or write a query that aggregates.',
+  describe_table: 'Ask for fewer sample rows.',
+  list_tables: 'Narrow it with connection and database.',
+  list_datasets: 'Ask for one dataset by name.',
+  list_dashboards: 'Search with query.',
+  list_dashboard_versions: 'Ask for fewer versions with limit.',
+  get_dashboard:
+    'The page was not read whole: do not save it with save_dashboard, which would drop the blocks you did not see. Change blocks with edit_dashboard_block or replace_in_dashboard.',
+};
+
+/** A tool result short enough for the model; a dashboard document goes whole. */
+function clip(tool: string, text: string): string {
+  const max = tool === 'get_dashboard' ? MAX_DASHBOARD_RESULT_CHARS : MAX_TOOL_RESULT_CHARS;
+  if (text.length <= max) return text;
+  return `${text.slice(0, max)}\n[Cut: ${text.length - max} more characters. ${Object.hasOwn(CUT_ADVICE, tool) ? CUT_ADVICE[tool] : 'Ask for less.'}]`;
+}
+
+/**
+ * An answer worth asking for again: the connection broke, the API ended a
+ * stream it had started with an overloaded or internal error (the SDK only
+ * retries errors that come before the stream starts), or the SDK could not
+ * read the answer (a tool input that is not valid JSON, a stream that broke
+ * off). Errors with an HTTP status were already retried by the SDK, and
+ * errors of this platform's own code are not the API's: neither is asked again.
+ */
+export function worthRetrying(err: unknown): boolean {
+  if (err instanceof Anthropic.APIConnectionError) return true;
+  if (err instanceof Anthropic.APIError) return err.status === undefined && (err.type === 'overloaded_error' || err.type === 'api_error');
+  return err instanceof Anthropic.AnthropicError;
+}
+
+/** Waits, unless the person stops the turn first. */
+function pause(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    if (ms <= 0 || signal.aborted) return resolve();
+    const done = () => {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    signal.addEventListener('abort', done, { once: true });
+  });
 }
 
 // ---------------------------------------------------------------- the loop
@@ -201,6 +262,8 @@ export interface TurnDeps {
   model: ModelCall;
   /** Opens the tools; tests may pass their own. */
   toolBox?: (services: McpServices, who: Principal) => Promise<ToolBox>;
+  /** Milliseconds to wait before asking the model again after the nth failure; tests pass none. */
+  retryDelay?: (attempt: number) => number;
 }
 
 export interface TurnInput {
@@ -215,6 +278,15 @@ export interface TurnInput {
 }
 
 const DASHBOARD_TOOLS = new Set(['save_dashboard', 'edit_dashboard_block', 'replace_in_dashboard']);
+/**
+ * Tools that run alone, in the model's order, after everything asked before
+ * them in the same step: writes (a dashboard may use a dataset saved just
+ * before it, and two edits of one dashboard must not race) and the
+ * platform's own tools, which read what earlier tools stored.
+ */
+const RUN_ALONE = new Set(['save_dataset', ...DASHBOARD_TOOLS, SUBMIT_ANALYSIS, SUBMIT_PLAN, SUBMIT_PROPOSALS]);
+/** Changes to part of a dashboard: one asked for with another in the same step goes on top of it. */
+const LOCAL_EDITS = new Set(['edit_dashboard_block', 'replace_in_dashboard']);
 
 /**
  * Cached for an hour: people read an answer and think before writing again,
@@ -245,7 +317,10 @@ function apiErrorEvent(err: unknown): Extract<ChatEvent, { type: 'error' }> {
     return { type: 'error', code: 'ai.key_rejected', message: "The API rejected the organization's key. An organization admin can replace it." };
   }
   if (err instanceof Anthropic.RateLimitError) return { type: 'error', code: 'ai.rate_limited', message: 'The API is limiting requests for this key. Try again in a minute.' };
-  if (err instanceof Anthropic.InternalServerError) return { type: 'error', code: 'ai.unavailable', message: 'The API is busy or unavailable. Try again in a minute.' };
+  // An overloaded or internal error, before the answer started (a 5xx) or in the middle of it (an error event).
+  if (err instanceof Anthropic.InternalServerError || (err instanceof Anthropic.APIError && err.status === undefined && (err.type === 'overloaded_error' || err.type === 'api_error'))) {
+    return { type: 'error', code: 'ai.unavailable', message: 'The API is busy or unavailable. Try again in a minute.' };
+  }
   if (err instanceof Anthropic.BadRequestError) {
     console.error('[ai] request refused', err.message);
     return { type: 'error', code: 'ai.bad_request', message: 'The API refused the request. If it happens again, start a new conversation.' };
@@ -404,10 +479,10 @@ export async function runTurn(deps: TurnDeps, input: TurnInput, emit: (e: ChatEv
           emit({ type: 'notice', code: 'stopped', message: 'Stopped.' });
           break;
         }
-        // A broken-off stream or an unreadable tool input: ask again, a few times.
-        const transient = !(err instanceof Anthropic.APIError) || err instanceof Anthropic.APIConnectionError;
-        if (transient && retries < RETRIES) {
+        // A broken-off stream, an unreadable tool input or an API overloaded mid-answer: ask again, a few times, after a pause.
+        if (worthRetrying(err) && retries < RETRIES) {
           retries += 1;
+          await pause((deps.retryDelay ?? retryDelay)(retries), signal);
           continue;
         }
         emit(apiErrorEvent(err));
@@ -449,37 +524,20 @@ export async function runTurn(deps: TurnDeps, input: TurnInput, emit: (e: ChatEv
       }
 
       for (const use of toolUses) toolsUsed.set(use.name, (toolsUsed.get(use.name) ?? 0) + 1);
-      // Run every tool the model asked for, then answer them all in one message.
-      const results: BetaToolResultBlockParam[] = await Promise.all(
-        toolUses.map(async (use) => {
-          let out: { text: string; isError: boolean };
-          let evidence: string | undefined;
-          if (use.name === SUBMIT_ANALYSIS) {
-            out = await submit(use.input);
-          } else if (analysis && !ANALYSIS_TOOLS.has(use.name)) {
-            out = { text: `${use.name} is not available here: the analysis assistant only reads.`, isError: true };
-          } else if (creating && (use.name === SUBMIT_PLAN || use.name === SUBMIT_PROPOSALS)) {
-            out = await deliver(use.name, use.input);
-          } else if (planning && !PLANNING_TOOLS.has(use.name)) {
-            out = { text: `${use.name} is not available in the ${phase} step: you only read here. Call ${submitTool} when you are ready.`, isError: true };
-          } else {
-            try {
-              out = await box.call(use.name, use.input);
-            } catch (err) {
-              out = { text: `The tool failed: ${err instanceof Error ? err.message : String(err)}`, isError: true };
-            }
-            // A query result becomes evidence the answer can cite.
-            const data = analysis && !out.isError && EVIDENCE_TOOLS.has(use.name) ? evidenceFrom(out.text) : null;
-            if (data) {
-              evidence = await conversations.addEvidence(conv.id, turn, use.name, use.input, data);
-              out = { text: `Evidence ${evidence}: cite it as ${evidence}.\n${out.text}`, isError: false };
-            }
-          }
-          emit({ type: 'tool_done', id: use.id, ok: !out.isError, ...(evidence ? { evidence } : {}) });
-          if (!out.isError && DASHBOARD_TOOLS.has(use.name)) await noteChange(out.text);
-          return { type: 'tool_result' as const, tool_use_id: use.id, content: clip(out.text), ...(out.isError ? { is_error: true } : {}) };
-        }),
-      );
+      // Run every tool the model asked for, then answer them all in one message. Reads asked for
+      // together run together; a write runs alone, in the model's order, after everything before it.
+      const results: BetaToolResultBlockParam[] = [];
+      /** Per dashboard, the drafts this step saved: the draft the first one was made on, and the latest. */
+      const stepSaves = new Map<string, { from: number; to: number }>();
+      for (let i = 0; i < toolUses.length; ) {
+        let j = i + 1;
+        if (!RUN_ALONE.has(toolUses[i]!.name)) while (j < toolUses.length && !RUN_ALONE.has(toolUses[j]!.name)) j++;
+        const batch = toolUses.slice(i, j);
+        const outs = await Promise.all(batch.map((use) => runTool(use, stepSaves)));
+        // Then, one at a time in the model's order: evidence numbers, notices and changes.
+        for (let k = 0; k < batch.length; k++) results.push(await finishTool(batch[k]!, outs[k]!, stepSaves));
+        i = j;
+      }
       const stepMessages: BetaMessageParam[] = [
         ...noted,
         { role: 'assistant', content: message.content },
@@ -513,6 +571,61 @@ export async function runTurn(deps: TurnDeps, input: TurnInput, emit: (e: ChatEv
   const usage = await teamUsage(services.db, { teamId: who.teamId, timeZone: services.timeZone });
   emit({ type: 'usage', used_usd: usage.used_usd, limit_usd: usage.limit_usd });
   emit({ type: 'done', turn });
+
+  /** One tool the model asked for: the platform's own, or one of the MCP tools. */
+  async function runTool(use: BetaToolUseBlock, stepSaves: Map<string, { from: number; to: number }>): Promise<{ text: string; isError: boolean }> {
+    if (use.name === SUBMIT_ANALYSIS) return submit(use.input);
+    if (analysis && !ANALYSIS_TOOLS.has(use.name)) return { text: `${use.name} is not available here: the analysis assistant only reads.`, isError: true };
+    if (creating && (use.name === SUBMIT_PLAN || use.name === SUBMIT_PROPOSALS)) return deliver(use.name, use.input);
+    if (planning && !PLANNING_TOOLS.has(use.name)) {
+      return { text: `${use.name} is not available in the ${phase} step: you only read here. Call ${submitTool} when you are ready.`, isError: true };
+    }
+    try {
+      return await box.call(use.name, onTopOfOwnSaves(use, stepSaves), signal);
+    } catch (err) {
+      return { text: `The tool failed: ${err instanceof Error ? err.message : String(err)}`, isError: true };
+    }
+  }
+
+  /**
+   * Edits of one dashboard asked for together all name the draft the model
+   * read, which the first of them replaced. Each one after the first goes on
+   * top of the assistant's own save of this step, and only while nobody
+   * else saved in between (the service checks that). A whole new document
+   * (save_dashboard) is never moved this way: it would drop the other edits.
+   */
+  function onTopOfOwnSaves(use: BetaToolUseBlock, stepSaves: Map<string, { from: number; to: number }>): unknown {
+    if (!LOCAL_EDITS.has(use.name) || !use.input || typeof use.input !== 'object') return use.input;
+    const input = use.input as { name?: unknown; base_version?: unknown };
+    const saves = typeof input.name === 'string' ? stepSaves.get(input.name) : undefined;
+    if (!saves || typeof input.base_version !== 'number' || input.base_version < saves.from || input.base_version >= saves.to) return use.input;
+    return { ...input, base_version: saves.to };
+  }
+
+  /** What follows a tool's run, in the model's order: its evidence number, the notice to the web app and the change it saved. */
+  async function finishTool(
+    use: BetaToolUseBlock,
+    result: { text: string; isError: boolean },
+    stepSaves: Map<string, { from: number; to: number }>,
+  ): Promise<BetaToolResultBlockParam> {
+    let out = result;
+    let evidence: string | undefined;
+    // A query result becomes evidence the answer can cite.
+    const data = analysis && !out.isError && EVIDENCE_TOOLS.has(use.name) ? evidenceFrom(out.text) : null;
+    if (data) {
+      evidence = await conversations.addEvidence(conv.id, turn, use.name, use.input, data);
+      out = { text: `Evidence ${evidence}: cite it as ${evidence}.\n${out.text}`, isError: false };
+    }
+    emit({ type: 'tool_done', id: use.id, ok: !out.isError, ...(evidence ? { evidence } : {}) });
+    if (!out.isError && DASHBOARD_TOOLS.has(use.name)) {
+      const saved = await noteChange(out.text);
+      if (saved) {
+        const before = stepSaves.get(saved.name);
+        stepSaves.set(saved.name, { from: before && before.to === saved.version - 1 ? before.from : saved.version - 1, to: saved.version });
+      }
+    }
+    return { type: 'tool_result' as const, tool_use_id: use.id, content: clip(use.name, out.text), ...(out.isError ? { is_error: true } : {}) };
+  }
 
   /** Checks the analysis answer against the evidence and shows it. */
   async function submit(raw: unknown): Promise<{ text: string; isError: boolean }> {
@@ -550,15 +663,16 @@ export async function runTurn(deps: TurnDeps, input: TurnInput, emit: (e: ChatEv
     return { text: 'The plan is shown to the person, who will correct it or approve it.', isError: false };
   }
 
-  /** A dashboard draft was saved: remember it for undo and tell the web app what changed. */
-  async function noteChange(resultText: string) {
+  /** A dashboard draft was saved: remember it for undo and tell the web app what changed. Returns which draft it was. */
+  async function noteChange(resultText: string): Promise<{ name: string; version: number } | null> {
     let saved: { name?: unknown; version?: unknown; status?: unknown };
     try {
       saved = JSON.parse(resultText) as typeof saved;
     } catch {
-      return;
+      return null;
     }
-    if (typeof saved.name !== 'string' || typeof saved.version !== 'number' || saved.status === 'unchanged') return;
+    if (typeof saved.name !== 'string' || typeof saved.version !== 'number' || saved.status === 'unchanged') return null;
+    const done = { name: saved.name, version: saved.version };
     try {
       const after = await boards.version(saved.name, saved.version);
       const from = saved.version - 1;
@@ -579,5 +693,6 @@ export async function runTurn(deps: TurnDeps, input: TurnInput, emit: (e: ChatEv
     } catch (err) {
       console.error('[ai] could not record a change', err);
     }
+    return done;
   }
 }
