@@ -81,7 +81,7 @@ Identifiers are the ones of earlier drafts. Their prefixes come from the first d
 |---|---|---|---|
 | INS-1 | Installation with Docker Compose. On first start the installation admin is created. | Core | Done |
 | INS-3 (new) | A first report in minutes. After the first sign-in, one guided setup creates the organization and a first team with that person as its lead, asks for the data and for the AI key, and opens the creation wizard. | Core | Done. A welcome page names the organization and the first team; Getting started on the home page connects the data, adds the key and opens the wizard |
-| INS-4 (new) | Demo data and a sample report, to try the platform without a database of one's own. | Core | Not started |
+| INS-4 (new) | Demo data and a sample report, to try the platform without a database of one's own. | Core | Done. **Load sample data** (Getting started, or Files) imports a made-up shop's orders and web traffic, ending today, with their datasets and a dashboard |
 | OSS-1 (new, was NF-12) | A name, an open source license, a contribution guide and a public repository. | Core | Not started. Open decisions in section 13 |
 | INS-2 | Only the installation admin creates organizations and appoints their admin. No open sign-up. | Support | Done |
 
@@ -96,8 +96,8 @@ Connections:
 | FUE-5 | Encrypted credentials; never visible to the AI or to the browser. | Core | Done |
 | FUE-6 | Read-only, with limits on time, rows and concurrent queries, and cancellation. | Core | Done |
 | FUE-7 | Automatic schema reading: tables, columns, types, comments and sample values. | Core | Done |
-| FUE-8 | Connectors as add-ons with a common interface. | Core | Partial. The interface exists with one connector; the query checks and the assistant's instructions assume ClickHouse SQL. A second kind of database needs them to follow the connection |
-| FUE-14 | Import a file (CSV, Excel or JSON) as a team data source. It becomes one more table for datasets. | Core | Not started. It needs a store the platform owns and a second SQL dialect (FUE-8). Attaching a report for the assistant to rebuild (CRE-2) is a different thing and is done |
+| FUE-8 | Connectors as add-ons with a common interface. | Core | Done. Two connectors (ClickHouse and the file store, DuckDB); each connection carries its SQL dialect, and the query checks, the assistant's instructions and the dashboard guide follow it |
+| FUE-14 | Import a file (CSV, Excel or JSON) as a team data source. It becomes one more table for datasets. | Core | Done. Each team has its own file store (DuckDB) that reads nothing from disk or network; the platform works out column types (including decimal commas and day-first dates), and editors replace or delete tables. Attaching a report for the assistant to rebuild (CRE-2) is a different thing |
 | FUE-1 | Each team registers its own connections. There are no shared organization-wide connections. | Support | Done |
 | FUE-4 | Isolation comes from the credential: one database user per team, with access only to its databases. The platform warns if the credential reaches more databases than those chosen. | Support | Done |
 | FUE-10 | Status and freshness of each connection. | Support | Done |
@@ -123,7 +123,7 @@ Datasets (the named, reusable queries behind every figure):
 |---|---|---|---|
 | CRE-1 | Creating a dashboard is a step-by-step wizard that ends in a draft made by the AI: how to start, where the data comes from, look and format. | Core | Done |
 | CRE-2 | Four starting points: describe it in words, attach a report you already receive (Excel, CSV, PDF or image) for the AI to rebuild, start from a template, or explore the team's data with proposals from the AI. | Core | Done |
-| CRE-3 | Data step: you choose a team connection or import a file (FUE-14). The AI explains in plain language where the data will come from, what it will count, which filters it will add and what it did not find. The person corrects it before creating. The query is only shown if requested. | Core | Partial. Everything but importing a file |
+| CRE-3 | Data step: you choose a team connection or import a file (FUE-14). The AI explains in plain language where the data will come from, what it will count, which filters it will add and what it did not find. The person corrects it before creating. The query is only shown if requested. | Core | Done. The data step can import a file |
 | CRE-4 | Look and format step: a design system (TAB-16) and a format (TAB-17); then, if needed, accent color and density. | Core | Partial. Format, accent and density; design systems are later |
 | CRE-5 | The AI delivers a quick draft and leaves the assumptions it made in view. | Core | Done |
 | IA-1 | Operations for the AI: explore the schema, run read queries with a limit, create and edit datasets, create the dashboard page and edit it by fragments, and validate without saving. | Core | Done |
@@ -293,25 +293,25 @@ Core requirements, by step of the loop:
 
 | Step | Done | Partial | Not started |
 |---|---|---|---|
-| Start | 2 | 0 | 2 |
-| Connect | 8 | 1 | 1 |
-| Create | 11 | 2 | 0 |
+| Start | 3 | 0 | 1 |
+| Connect | 10 | 0 | 0 |
+| Create | 12 | 1 | 0 |
 | Adjust | 6 | 0 | 0 |
 | The page | 11 | 3 | 0 |
 | Trust | 6 | 0 | 0 |
 | Share | 6 | 0 | 0 |
 | Sign-in and tokens | 2 | 0 | 0 |
-| **Core, total (61)** | **52** | **6** | **3** |
+| **Core, total (61)** | **56** | **4** | **1** |
 
 Around the core: 29 of the 33 support requirements are done; the four that are not are about sharing between teams and finer permissions (VIS-2, VIS-4, VIS-5, VIS-6). Of the 38 later requirements, 4 are partly covered and the rest are not started.
 
-So the loop from creating a report to delivering it is built; what is left in the core is reaching a first report quickly (start, connect) and a few parts of the page.
+So the loop from creating a report to delivering it is built, and a first report no longer needs a database: a file or the sample data is enough. What is left in the core is the open source basics and a few parts of the page.
 
 The gaps in the core, by step:
 
-- **Start**: demo data (INS-4) and the open source basics (OSS-1).
-- **Connect**: files as data (FUE-14), which needs the connector contract to carry more than one SQL dialect (FUE-8).
-- **Create**: built. Its two partial rows wait for FUE-14 and for design systems.
+- **Start**: the open source basics (OSS-1).
+- **Connect**: complete.
+- **Create**: built. Its partial row waits for design systems.
 - **Adjust**: complete.
 - **The page**: more components (CMP-6) and dependent filters (TAB-13).
 - **Trust**: complete.
@@ -324,7 +324,7 @@ In this order. Each item closes a gap in the core.
 1. **Housekeeping** (VIS-8, CON-7): done.
 2. **Share and deliver** (SHR-1, SHR-2): done.
 3. **A first report in minutes** (INS-3): done.
-4. **Data that anyone has** (FUE-8, FUE-14, INS-4): the connector contract with a second SQL dialect, file import on top of it, and demo data that uses it.
+4. **Data that anyone has** (FUE-8, FUE-14, INS-4): done.
 5. **Open source basics** (OSS-1): name, license, contribution guide and public repository. These are the owner's decisions; the work after them is small.
 6. **Components from real reports** (CMP-6): add the ones that actual reports ask for, starting with combo charts, sparklines, progress toward a goal and pivot tables.
 

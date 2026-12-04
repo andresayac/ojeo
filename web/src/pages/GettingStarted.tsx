@@ -5,6 +5,7 @@ import { Link, navigate } from '../router';
 import { ErrorText } from '../ui';
 import { AssistantSettings } from './AdminAssistant';
 import { NewConnection } from './AdminTeam';
+import { FilesPanel } from './FilesPanel';
 
 /**
  * First run of an installation: its admin names the organization and the
@@ -63,7 +64,7 @@ export function Setup({ onDone }: { onDone: () => Promise<void> }) {
  */
 export function GettingStarted() {
   const [status, setStatus] = useState<GettingStartedStatus | null>(null);
-  const [open, setOpen] = useState<'connection' | 'ai' | null>(null);
+  const [open, setOpen] = useState<'connection' | 'files' | 'ai' | null>(null);
 
   const load = () => gettingStarted.status().then(setStatus, () => setStatus(null));
   useEffect(() => {
@@ -75,7 +76,7 @@ export function GettingStarted() {
 
   const ready = status.connection && status.ai;
   const steps = [
-    { key: 'connection' as const, done: status.connection, can: status.can_connect },
+    { key: 'connection' as const, done: status.connection, can: status.can_connect || status.can_import },
     { key: 'ai' as const, done: status.ai, can: status.can_set_ai },
   ];
 
@@ -91,12 +92,30 @@ export function GettingStarted() {
             <div className="row spread">
               <span className="stack-tight">
                 <strong>{t(`start.${s.key}.title` as MessageKey)}</strong>
-                <span className="muted small">{s.done ? t(`start.${s.key}.done` as MessageKey) : s.can ? t(`start.${s.key}.hint` as MessageKey) : t(`start.${s.key}.ask` as MessageKey)}</span>
+                <span className="muted small">
+                  {s.done
+                    ? t(`start.${s.key}.done` as MessageKey)
+                    : s.key === 'connection' && !status.can_connect && status.can_import
+                      ? t('start.connection.fileHint')
+                      : s.can
+                        ? t(`start.${s.key}.hint` as MessageKey)
+                        : t(`start.${s.key}.ask` as MessageKey)}
+                </span>
+                {s.key === 'connection' && !s.done && status.can_connect && status.can_import && <span className="muted small">{t('start.connection.file')}</span>}
               </span>
-              {!s.done && s.can && open !== s.key && (
-                <button type="button" className="btn btn-small" onClick={() => setOpen(s.key)}>
-                  {t(`start.${s.key}.go` as MessageKey)}
-                </button>
+              {!s.done && s.can && open === null && (
+                <span className="row">
+                  {(s.key !== 'connection' || status.can_connect) && (
+                    <button type="button" className="btn btn-small" onClick={() => setOpen(s.key)}>
+                      {t(`start.${s.key}.go` as MessageKey)}
+                    </button>
+                  )}
+                  {s.key === 'connection' && status.can_import && (
+                    <button type="button" className="btn btn-small" onClick={() => setOpen('files')}>
+                      {t('start.connection.fileGo')}
+                    </button>
+                  )}
+                </span>
               )}
               {s.done && <span className="tag good">{t('start.doneTag')}</span>}
             </div>
@@ -109,6 +128,16 @@ export function GettingStarted() {
                 }}
                 onCancel={() => setOpen(null)}
               />
+            )}
+            {open === 'files' && s.key === 'connection' && (
+              <div className="stack files-choice">
+                <FilesPanel compact sample onImported={() => load()} onSample={(r) => navigate(`/d/${encodeURIComponent(r.dashboard)}`)} />
+                <div className="row">
+                  <button type="button" className="btn btn-small" onClick={() => setOpen(null)}>
+                    {t('start.ai.close')}
+                  </button>
+                </div>
+              </div>
             )}
             {open === 'ai' && s.key === 'ai' && (
               <div className="stack">

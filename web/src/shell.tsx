@@ -3,6 +3,7 @@ import {
   ChevronsUpDown,
   Clock,
   Database,
+  FileUp,
   House,
   LayoutDashboard,
   LogOut,
@@ -200,7 +201,7 @@ export function Shell(props: {
   const known = new Set(library.map((d) => d.name));
   const recentShown = recent.filter((r) => library.length === 0 || known.has(r.name)).slice(0, 5);
   const onHome = path === '/';
-  const section = path.startsWith('/admin') ? 'admin' : path.startsWith('/analysis') ? 'analysis' : path === '/new' || path === '/assistant' ? 'new' : path === '/connect' ? 'connect' : 'home';
+  const section = path.startsWith('/admin') ? 'admin' : path.startsWith('/analysis') ? 'analysis' : path === '/new' || path === '/assistant' ? 'new' : path === '/connect' ? 'connect' : path === '/files' ? 'files' : 'home';
 
   const nav = (
     <nav className="sidebar" aria-label={t('nav.main')} data-rail={rail ? 'true' : undefined}>
@@ -283,6 +284,7 @@ export function Shell(props: {
           <NavLink href="/" icon={House} label={t('nav.home')} current={section === 'home' && onHome && !props.area} rail={rail} />
           {assistant && <NavLink href="/new" icon={Plus} label={t('nav.new')} current={section === 'new'} rail={rail} />}
           <NavLink href="/analysis" icon={ScanSearch} label={t('nav.analysis')} current={section === 'analysis'} rail={rail} />
+          <NavLink href="/files" icon={FileUp} label={t('nav.files')} current={section === 'files'} rail={rail} />
           {canAdmin && team.role === 'lead' && (
             <NavLink href={`/admin/t/${team.id}?tab=datasets`} icon={Database} label={t('nav.data')} current={false} rail={rail} />
           )}
@@ -462,6 +464,7 @@ function CommandPalette(props: { library: DashboardSummary[]; assistant: boolean
     { key: 'analysis', label: t('nav.analysis'), icon: ScanSearch, href: '/analysis' },
     ...(props.assistant ? [{ key: 'ask', label: t('palette.ask'), icon: Sparkles, href: '/analysis' }] : []),
     ...(props.canAdmin ? [{ key: 'settings', label: t('nav.settings'), icon: Settings, href: '/admin' }] : []),
+    { key: 'files', label: t('nav.files'), icon: FileUp, href: '/files' },
     { key: 'connect', label: t('nav.connect'), icon: Plug, href: '/connect' },
   ];
   const recent = recentDashboards(props.team.id);

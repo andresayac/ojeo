@@ -71,12 +71,52 @@ export interface GettingStartedStatus {
   dashboard: boolean;
   can_connect: boolean;
   can_set_ai: boolean;
+  /** Can import files or load the sample data. */
+  can_import: boolean;
 }
 
 export const gettingStarted = {
   /** First run: the organization and its first team, with the installation admin as their admin and lead. */
   setup: (organization: string, team: string) => request<{ organization: string; team: string }>('POST', '/api/setup', { organization, team }),
   status: () => request<GettingStartedStatus>('GET', '/api/getting-started'),
+};
+
+/** A file the team imported as a table. */
+export interface ImportedTable {
+  name: string;
+  file_name: string;
+  rows: number;
+  columns: { name: string; type: string }[];
+  imported_by: string | null;
+  imported_at: string;
+}
+
+export interface FilesState {
+  available: boolean;
+  connection: string | null;
+  tables: ImportedTable[];
+  can_import: boolean;
+  limits: { bytes: number; rows: number; columns: number; tables: number };
+}
+
+export const files = {
+  list: () => request<FilesState>('GET', '/api/files'),
+  /** Imports a file as a table of the team; replace overwrites a table of that name. */
+  async upload(file: File, table: string, replace: boolean): Promise<ImportedTable & { connection: string }> {
+    const q = new URLSearchParams({ name: file.name, ...(table ? { table } : {}), ...(replace ? { replace: '1' } : {}) });
+    const res = await fetch(`/api/files?${q.toString()}`, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'content-type': 'application/octet-stream' },
+      body: file,
+    });
+    const data = (await res.json().catch(() => ({}))) as ImportedTable & { connection: string; error?: string; code?: string; params?: Record<string, unknown> };
+    if (!res.ok) throw new ApiError(res.status, translateError(data.error ?? res.statusText, data.code, data.params));
+    return data;
+  },
+  remove: (table: string) => request<{ ok: true }>('DELETE', `/api/files/${enc(table)}`),
+  /** Sample tables, their datasets and a dashboard on them. */
+  sample: () => request<{ connection: string; tables: string[]; datasets: string[]; dashboard: string; created: boolean }>('POST', '/api/files/sample', {}),
 };
 
 export const sharing = {

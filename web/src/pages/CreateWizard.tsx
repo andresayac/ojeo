@@ -16,6 +16,7 @@ import {
 import { currentLanguage, t, translateError, type MessageKey } from '../i18n';
 import { Link, navigate } from '../router';
 import { Check } from 'lucide-react';
+import { FilesPanel } from './FilesPanel';
 import { formatUsd, Icon } from '../ui';
 import { toolLabel } from './ChatPanel';
 import { LookPicker } from './LookPicker';
@@ -546,6 +547,15 @@ export function CreateWizard({
               <ConnectionSelect options={options} value={s.connection} onChange={(c) => set({ connection: c })} disabled={running} />
             )}
             {options && !options.can_save_datasets && <p className="muted small">{t('wizard.data.viewer')}</p>}
+            {options?.can_save_datasets && !running && (
+              <ImportStep
+                onImported={async (connection) => {
+                  const o = await chat.createOptions();
+                  setOptions(o);
+                  set({ connection, plan: null });
+                }}
+              />
+            )}
             {!s.plan && !running && (
               <div className="row">
                 <button type="button" className="btn btn-primary" onClick={() => void plan()} disabled={overLimit || !options?.connections.length}>
@@ -639,6 +649,39 @@ export function CreateWizard({
         </div>
       </div>
     </section>
+  );
+}
+
+/** Importing a file from the data step: the plan then reads it like any other table. */
+function ImportStep({ onImported }: { onImported: (connection: string) => Promise<void> }) {
+  const [open, setOpen] = useState(false);
+  const [done, setDone] = useState(false);
+  if (!open) {
+    return (
+      <div className="row">
+        <button type="button" className="btn btn-small" onClick={() => setOpen(true)}>
+          {t('wizard.data.importOpen')}
+        </button>
+        {done && <span className="muted small">{t('wizard.data.imported')}</span>}
+      </div>
+    );
+  }
+  return (
+    <div className="stack files-choice">
+      <FilesPanel
+        compact
+        onImported={async (table) => {
+          await onImported(table.connection);
+          setDone(true);
+          setOpen(false);
+        }}
+      />
+      <div className="row">
+        <button type="button" className="btn btn-small btn-ghost" onClick={() => setOpen(false)}>
+          {t('wizard.data.importClose')}
+        </button>
+      </div>
+    </div>
   );
 }
 

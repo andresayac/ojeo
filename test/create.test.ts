@@ -1,5 +1,4 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
-import { deflateRawSync } from 'node:zlib';
 import type { Hono } from 'hono';
 import Anthropic from '@anthropic-ai/sdk';
 import type { BetaMessage, BetaMessageStreamParams } from '@anthropic-ai/sdk/resources/beta/messages/messages';
@@ -13,7 +12,7 @@ import type { ModelCall } from '../src/ai/agent.js';
 import { CREATE_SYSTEM_PROMPT } from '../src/ai/create.js';
 import { readUpload } from '../src/files.js';
 import { todayIn } from '../src/shared/template.js';
-import { buildWorld, DATASET, PASSWORD, sampleDashboard, type World } from './helpers.js';
+import { buildWorld, DATASET, PASSWORD, sampleDashboard, type World, zip } from './helpers.js';
 
 /** The creation wizard: start, plan the data in plain words, pick a look, and a draft built from the plan. */
 
@@ -100,45 +99,6 @@ async function signIn(email: string, team = 'demo/spain') {
   expect((await b.req('POST', '/api/auth/login', { email, password: PASSWORD })).status).toBe(200);
   expect((await b.req('POST', '/api/me/team', { team })).status).toBe(200);
   return b;
-}
-
-/** A minimal zip archive, stored with deflate, for a workbook in a test. */
-function zip(files: Record<string, string>): Buffer {
-  const locals: Buffer[] = [];
-  const centrals: Buffer[] = [];
-  let offset = 0;
-  for (const [name, text] of Object.entries(files)) {
-    const data = Buffer.from(text, 'utf8');
-    const packed = deflateRawSync(data);
-    const nameBytes = Buffer.from(name, 'utf8');
-    const local = Buffer.alloc(30);
-    local.writeUInt32LE(0x04034b50, 0);
-    local.writeUInt16LE(20, 4);
-    local.writeUInt16LE(8, 8);
-    local.writeUInt32LE(packed.length, 18);
-    local.writeUInt32LE(data.length, 22);
-    local.writeUInt16LE(nameBytes.length, 26);
-    const central = Buffer.alloc(46);
-    central.writeUInt32LE(0x02014b50, 0);
-    central.writeUInt16LE(20, 4);
-    central.writeUInt16LE(20, 6);
-    central.writeUInt16LE(8, 10);
-    central.writeUInt32LE(packed.length, 20);
-    central.writeUInt32LE(data.length, 24);
-    central.writeUInt16LE(nameBytes.length, 28);
-    central.writeUInt32LE(offset, 42);
-    locals.push(local, nameBytes, packed);
-    centrals.push(central, nameBytes);
-    offset += 30 + nameBytes.length + packed.length;
-  }
-  const directory = Buffer.concat(centrals);
-  const end = Buffer.alloc(22);
-  end.writeUInt32LE(0x06054b50, 0);
-  end.writeUInt16LE(Object.keys(files).length, 8);
-  end.writeUInt16LE(Object.keys(files).length, 10);
-  end.writeUInt32LE(directory.length, 12);
-  end.writeUInt32LE(offset, 16);
-  return Buffer.concat([...locals, directory, end]);
 }
 
 const WORKBOOK = zip({

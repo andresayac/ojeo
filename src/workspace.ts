@@ -4,12 +4,18 @@ import type { Db } from './db.js';
 import type { ConnectionRow } from './admin.js';
 import type { Principal } from './auth.js';
 import type { ConnectorPool } from './connectors/pool.js';
+import type { FileStore } from './connectors/files.js';
 import type { QueryResult } from './connectors/types.js';
 import { UserError } from './errors.js';
 import { listGuides } from './guides.js';
 import { checkParamDefs, resolveParams, type ParamDef } from './params.js';
 import type { DatasetInfo } from './dashboards/validate.js';
-import { checkReadOnlySql } from './sql-guard.js';
+import { checkFileSql, checkReadOnlySql } from './sql-guard.js';
+
+/** The read-only checks of a connection's own SQL dialect. */
+function checkSqlFor(conn: { kind: string; databases: string[] }, sql: string): string {
+  return conn.kind === 'files' ? checkFileSql(sql) : checkReadOnlySql(sql, conn.databases);
+}
 
 /**
  * The operations a person (or an AI acting for them) can perform inside their
@@ -20,6 +26,8 @@ import { checkReadOnlySql } from './sql-guard.js';
 export interface Services {
   db: Db;
   pool: ConnectorPool;
+  /** Where the tables of files teams import live. */
+  files?: FileStore | undefined;
   /** The installation's regional settings, for teams that set none. */
   currency?: string | undefined;
   timeZone?: string | undefined;
@@ -203,10 +211,11 @@ export class Workspace {
       you: { name: this.who.userName, email: this.who.email, role: this.who.role },
       team: { name: this.who.teamName, id: `${this.who.organizationSlug}/${this.who.teamSlug}` },
       can_save_datasets: this.who.role !== 'viewer',
-      sql_dialect: 'ClickHouse',
       connections: conns.map((c) => ({
         name: c.name,
         kind: c.kind,
+        // Placeholders are {name:Type} in every dialect.
+        sql_dialect: c.kind === 'files' ? 'DuckDB (files the team imported)' : 'ClickHouse',
         databases: c.databases,
         query_timeout_s: Math.round(c.settings.timeoutMs / 1000),
       })),
@@ -250,7 +259,7 @@ export class Workspace {
     signal?: AbortSignal,
   ): Promise<QueryOutput> {
     const conn = await this.#connection(input.connection);
-    const sql = checkReadOnlySql(input.sql, conn.databases);
+    const sql = checkSqlFor(conn, input.sql);
     const maxRows = clampRows(input.max_rows, conn.settings.maxRows);
     const result = await this.#logged(
       { connectionId: conn.id, source: 'run_query', sql, ...(input.params ? { params: input.params } : {}) },
@@ -311,7 +320,7 @@ export class Workspace {
       );
     }
     const conn = await this.#connection(input.connection);
-    const sql = checkReadOnlySql(input.sql, conn.databases);
+    const sql = checkSqlFor(conn, input.sql);
     const parameters = input.parameters ?? [];
     checkParamDefs(sql, parameters);
     for (const p of parameters) {
@@ -398,7 +407,7 @@ export class Workspace {
     const ds = rows[0];
     if (!ds) throw new UserError(`There is no dataset named "${name}" in your team. Use list_datasets.`);
     const conn = await this.#connection(ds.connection_name);
-    const sql = checkReadOnlySql(ds.sql, conn.databases);
+    const sql = checkSqlFor(conn, ds.sql);
     const values = resolveParams(ds.parameters, params);
     const result = await this.#logged({ connectionId: conn.id, datasetId: ds.id, source, sql, params: values }, () =>
       this.#s.pool.get(conn).query(sql, {
@@ -434,11 +443,14 @@ export class Workspace {
     options: { fresh?: boolean; limit?: number } = {},
   ): Promise<QueryResult> {
     const limit = Math.min(options.limit ?? RENDER_ROW_LIMIT, RENDER_ROW_LIMIT);
-    const stamp = await this.#s.db.query<{ updated_at: Date | string }>('SELECT updated_at FROM datasets WHERE team_id = $1 AND name = $2', [
-      this.who.teamId,
-      name,
-    ]);
-    const key = `${this.who.teamId}|${name}|${stamp[0] ? new Date(stamp[0].updated_at).toISOString() : ''}|${limit}|${JSON.stringify(params)}`;
+    // A changed dataset, or a connection whose data was replaced (an imported file), is not served from the cache.
+    const stamp = await this.#s.db.query<{ updated_at: Date | string; connection_at: Date | string }>(
+      `SELECT d.updated_at, c.updated_at AS connection_at FROM datasets d JOIN connections c ON c.id = d.connection_id
+        WHERE d.team_id = $1 AND d.name = $2`,
+      [this.who.teamId, name],
+    );
+    const at = (v: Date | string) => new Date(v).toISOString();
+    const key = `${this.who.teamId}|${name}|${stamp[0] ? `${at(stamp[0].updated_at)}|${at(stamp[0].connection_at)}` : ''}|${limit}|${JSON.stringify(params)}`;
     if (!options.fresh) {
       const hit = renderCache.get(key);
       if (hit && hit.expires > Date.now()) return hit.result;

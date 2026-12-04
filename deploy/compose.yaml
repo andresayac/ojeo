@@ -44,6 +44,10 @@ services:
       CURRENCY: ${CURRENCY:-USD}
       SMTP_URL: ${SMTP_URL:-}
       MAIL_FROM: ${MAIL_FROM:-}
+    volumes:
+      # Files the teams import as tables (one DuckDB file per team).
+      - app-data:/app/data
 
 volumes:
   db-data:
+  app-data:

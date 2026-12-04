@@ -74,6 +74,7 @@ describe('the first run', () => {
       dashboard: false,
       can_connect: true,
       can_set_ai: true,
+      can_import: true,
     });
     // A viewer of an existing team sees the same list, with nothing to do.
     const luis = await signIn('luis@demo.com');

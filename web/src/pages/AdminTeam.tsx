@@ -196,7 +196,7 @@ export function AdminTeam({ team, me, onChanged }: { team: string; me: Me; onCha
         <div className="settings-body">
           {tab === 'members' && <Members team={team} data={data} me={me} reload={refresh} />}
           {tab === 'areas' && <Areas team={team} data={data} reload={reload} />}
-          {tab === 'connections' && <Connections team={team} data={data} reload={reload} />}
+          {tab === 'connections' && <Connections team={team} data={data} reload={reload} active={me.active_team === team} />}
           {tab === 'datasets' && <Datasets team={team} data={data} reload={reload} />}
           {tab === 'plugins' && <Plugins team={team} data={data} reload={reload} />}
           {tab === 'guides' && <Guides team={team} data={data} reload={reload} />}
@@ -540,7 +540,7 @@ function DatabasePicker({ found, chosen, onChange }: { found: string[]; chosen: 
   );
 }
 
-function Connections({ team, data, reload }: { team: string; data: TeamAdmin; reload: () => Promise<void> }) {
+function Connections({ team, data, reload, active }: { team: string; data: TeamAdmin; reload: () => Promise<void>; active: boolean }) {
   const [adding, setAdding] = useState(false);
   const [notice, setNotice] = useState('');
   return (
@@ -552,9 +552,13 @@ function Connections({ team, data, reload }: { team: string; data: TeamAdmin; re
         </p>
       )}
       {data.connections.length === 0 && !adding && <p className="muted">{t('team.conn.empty')}</p>}
-      {data.connections.map((c) => (
-        <ConnectionCard key={c.name} team={team} conn={c} reload={reload} setNotice={setNotice} />
-      ))}
+      {data.connections.map((c) =>
+        c.kind === 'files' ? (
+          <FilesConnectionCard key={c.name} conn={c} active={active} />
+        ) : (
+          <ConnectionCard key={c.name} team={team} conn={c} reload={reload} setNotice={setNotice} />
+        ),
+      )}
       {adding ? (
         <NewConnection
           team={team}
@@ -573,6 +577,30 @@ function Connections({ team, data, reload }: { team: string; data: TeamAdmin; re
         </div>
       )}
     </>
+  );
+}
+
+/** The connection of the team's imported files: its tables change by importing files, not by a credential. */
+function FilesConnectionCard({ conn, active }: { conn: TeamAdmin['connections'][number]; active: boolean }) {
+  return (
+    <div className="panel">
+      <div className="row spread">
+        <div className="stack-tight">
+          <h2>
+            {conn.name} <span className="tag">{t('team.conn.files')}</span>
+          </h2>
+          <span className="muted small">{t('team.conn.filesMeta')}</span>
+          <Health health={conn.health} />
+        </div>
+        {active ? (
+          <Link href="/files" className="btn btn-small">
+            {t('team.conn.filesManage')}
+          </Link>
+        ) : (
+          <span className="muted small">{t('team.conn.filesOther')}</span>
+        )}
+      </div>
+    </div>
   );
 }
 

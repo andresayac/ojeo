@@ -17,7 +17,7 @@ export const MAX_FILES_PER_MESSAGE = 3;
 
 const MAX_UNZIPPED_BYTES = 40 * 1024 * 1024;
 const MAX_ROWS_PER_SHEET = 300;
-const MAX_COLUMNS = 40;
+const MAX_COLUMNS = 100;
 const MAX_SHEETS = 8;
 
 export type FileKind = 'image' | 'pdf' | 'text';
@@ -156,8 +156,8 @@ function csvField(value: string): string {
   return /[",\n\r]/.test(value) ? `"${value.replace(/"/g, '""')}"` : value;
 }
 
-/** An Excel workbook as text: each sheet as CSV, first rows only. */
-export function workbookText(name: string, buf: Buffer): string {
+/** The sheets of an Excel workbook as rows of text cells, up to maxRows rows each. */
+export function readWorkbook(buf: Buffer, maxRows: number, maxSheets = MAX_SHEETS): { name: string; rows: string[][]; total: number }[] {
   const files = unzip(buf, (n) => n === 'xl/workbook.xml' || n === 'xl/_rels/workbook.xml.rels' || n === 'xl/sharedStrings.xml' || /^xl\/worksheets\/[^/]+\.xml$/.test(n));
   const workbook = files.get('xl/workbook.xml')?.toString('utf8');
   if (!workbook) throw new UserError('Attach an image (PNG, JPEG, GIF or WebP), a PDF, an Excel workbook (.xlsx) or a CSV file.', 'invalid', 'file.unsupported');
@@ -169,15 +169,13 @@ export function workbookText(name: string, buf: Buffer): string {
   }
   const shared = [...(files.get('xl/sharedStrings.xml')?.toString('utf8') ?? '').matchAll(/<si>([\s\S]*?)<\/si>/g)].map((m) => texts(m[1]!));
   const sheets = [...workbook.matchAll(/<sheet\b[^>]*>/g)].map((m) => ({ name: attribute(m[0], 'name') ?? 'Sheet', rel: attribute(m[0], 'r:id') ?? '' }));
-  const parts = [`Excel workbook "${name}".`];
-  for (const sheet of sheets.slice(0, MAX_SHEETS)) {
+  const out: { name: string; rows: string[][]; total: number }[] = [];
+  for (const sheet of sheets.slice(0, maxSheets)) {
     const xml = files.get(rels.get(sheet.rel) ?? '')?.toString('utf8');
     if (!xml) continue;
     const rows: string[][] = [];
     let total = 0;
     for (const row of xml.matchAll(/<row\b[^>]*?(?:\/>|>([\s\S]*?)<\/row>)/g)) {
-      total += 1;
-      if (rows.length >= MAX_ROWS_PER_SHEET) continue;
       const cells: string[] = [];
       for (const cell of (row[1] ?? '').matchAll(/<c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g)) {
         const attrs = cell[1] ?? '';
@@ -194,10 +192,21 @@ export function workbookText(name: string, buf: Buffer): string {
         while (cells.length < col) cells.push('');
         cells[col] = value;
       }
-      if (cells.some((c) => c.trim())) rows.push(cells);
+      if (!cells.some((c) => c.trim())) continue;
+      total += 1;
+      if (rows.length < maxRows) rows.push(cells);
     }
-    const shown = rows.length < total ? ` (first ${rows.length} of ${total} rows)` : '';
-    parts.push(`\nSheet "${sheet.name}"${shown}:\n${rows.map((r) => r.map(csvField).join(',')).join('\n')}`);
+    out.push({ name: sheet.name, rows, total });
+  }
+  return out;
+}
+
+/** An Excel workbook as text: each sheet as CSV, first rows only. */
+export function workbookText(name: string, buf: Buffer): string {
+  const parts = [`Excel workbook "${name}".`];
+  for (const sheet of readWorkbook(buf, MAX_ROWS_PER_SHEET)) {
+    const shown = sheet.rows.length < sheet.total ? ` (first ${sheet.rows.length} of ${sheet.total} rows)` : '';
+    parts.push(`\nSheet "${sheet.name}"${shown}:\n${sheet.rows.map((r) => r.map(csvField).join(',')).join('\n')}`);
   }
   if (parts.length === 1) throw unreadable();
   return parts.join('\n');

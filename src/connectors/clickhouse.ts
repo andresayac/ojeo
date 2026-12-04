@@ -185,6 +185,7 @@ export function createClickHouseConnector(settings: ConnectionSettings, password
     run(sql, { maxRows: 100_000, timeoutMs: settings.timeoutMs, ...(params ? { params } : {}) });
 
   return {
+    dialect: 'clickhouse',
     async listDatabases() {
       const r = await internal(
         "SELECT name FROM system.databases WHERE name NOT IN ('system', 'INFORMATION_SCHEMA', 'information_schema') ORDER BY name",

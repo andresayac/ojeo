@@ -693,6 +693,10 @@ export function adminRoutes(app: ApiApp, services: PlatformServices, options: Ad
     }
   };
 
+  /** The connection of imported files has no address or credential: its tables change by importing files. */
+  const filesConnection = () =>
+    new UserError('This connection holds the files the team imported. Import, replace or delete files instead.', 'invalid', 'connection.files');
+
   const checkChosen = (found: string[], chosen: string[]) => {
     const missing = chosen.filter((d) => !found.includes(d));
     if (missing.length) throw new UserError(`The credential does not reach: ${missing.join(', ')}.`, 'invalid', 'connection.missing_dbs', { p1: missing.join(', ') });
@@ -754,6 +758,7 @@ export function adminRoutes(app: ApiApp, services: PlatformServices, options: Ad
       const name = c.req.param('name') ?? '';
       const b = await body(c);
       const conn = await getConnection(db, teamRef(team), name);
+      if (conn.kind === 'files') throw filesConnection();
       const databases = list(b['databases']);
       if (databases && !databases.length) throw new UserError('Choose at least one database for the team.', 'invalid', 'connection.no_databases');
       const cred = await credential(team, { ...b, name });
@@ -779,6 +784,7 @@ export function adminRoutes(app: ApiApp, services: PlatformServices, options: Ad
     guarded(async (c, s) => {
       const team = await managedTeam(c, s.userId);
       const conn = await getConnection(db, teamRef(team), c.req.param('name') ?? '');
+      if (conn.kind === 'files') return c.json({ ok: true, missing: [], extra: [] });
       const found = await reachable(conn.settings, pool.box.open(conn.secret));
       return c.json({
         ok: true,
