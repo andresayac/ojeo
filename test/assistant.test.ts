@@ -364,3 +364,80 @@ describe('the chat stream', () => {
     expect((await req('DELETE', `/api/chat/${id.toUpperCase()}`)).status).toBe(200);
   });
 });
+
+describe('pinning a table or chart of an answer', () => {
+  const visual = {
+    evidence: 'E1',
+    kind: 'bar' as const,
+    title: 'Orders by channel',
+    x: 'channel',
+    y: ['orders'],
+    columns: [],
+    where: ["channel != 'Nobody'"],
+    sort_by: 'orders',
+    order: 'desc' as const,
+    limit: 5,
+  };
+  let conv: ConversationRow;
+
+  beforeAll(async () => {
+    const { loadSample } = await import('../src/sample.js');
+    await loadSample(world.services, ana);
+    conv = await newConversation('analysis');
+    await new Conversations(world.db, ana).addEvidence(
+      conv.id,
+      1,
+      'run_query',
+      { sql: 'SELECT channel, count(*) AS orders FROM sample_orders GROUP BY channel', connection: 'files' },
+      { columns: [{ name: 'channel', type: 'VARCHAR' }, { name: 'orders', type: 'BIGINT' }], rows: [['Web', 3]], truncated: false },
+    );
+  });
+
+  it('quotes names and texts the way the file store (DuckDB) reads them', async () => {
+    const { pinVisual } = await import('../src/ai/pin.js');
+    const r = await pinVisual(world.services, ana, new Conversations(world.db, ana), conv.id, { dashboard: 'sales', visual });
+    const ds = (await world.db.query<{ sql: string }>('SELECT sql FROM datasets WHERE name = $1', [r.dataset]))[0]!;
+    expect(ds.sql).toContain('SELECT "channel", "orders"');
+    expect(ds.sql).toContain(`WHERE "channel" != 'Nobody'`);
+    expect(ds.sql).toContain('ORDER BY "orders" DESC');
+    // It runs on the file store (saving it ran it once already).
+    const rows = await new Workspace(world.services, ana).runDataset({ name: r.dataset });
+    expect(rows.rows.length).toBeGreaterThan(0);
+  });
+
+  it('leaves no dataset behind when the block cannot be added', async () => {
+    const { pinVisual } = await import('../src/ai/pin.js');
+    const before = await world.db.query<{ name: string }>("SELECT name FROM datasets WHERE name LIKE 'pin_%' ORDER BY name");
+    let fired = false;
+    // Someone saves the draft between the pin's read and its write.
+    const db = {
+      ...world.db,
+      query: <T,>(sql: string, params?: unknown[]) => world.db.query<T>(sql, params),
+      async transaction<T>(fn: (tx: typeof world.db) => Promise<T>): Promise<T> {
+        if (!fired) {
+          fired = true;
+          const base = (await draft()).version.number;
+          await new Dashboards(world.services, ana).save({ name: 'sales', doc: { ...sampleDashboard(), title: 'Meanwhile' }, source: 'web', baseVersion: base });
+        }
+        return world.db.transaction(fn);
+      },
+    };
+    await expect(pinVisual({ ...world.services, db }, ana, new Conversations(world.db, ana), conv.id, { dashboard: 'sales', visual })).rejects.toMatchObject({
+      code: 'dashboard.stale',
+    });
+    expect(await world.db.query<{ name: string }>("SELECT name FROM datasets WHERE name LIKE 'pin_%' ORDER BY name")).toEqual(before);
+  });
+
+  it('checks the block before saving anything', async () => {
+    const { pinVisual } = await import('../src/ai/pin.js');
+    const before = await world.db.query("SELECT 1 FROM datasets WHERE name LIKE 'pin_%'");
+    // A draft that no longer validates (its dataset is gone) is refused before the dataset is saved.
+    const d = await draft();
+    const broken = { ...d.doc, data: { ...d.doc.data, ghost: { dataset: 'no_such_dataset' } } };
+    const id = (await world.db.query<{ id: string }>("SELECT id FROM dashboards WHERE slug = 'sales'"))[0]!.id;
+    await world.db.query('UPDATE dashboard_versions SET doc = $3 WHERE dashboard_id = $1 AND version = $2', [id, d.version.number, JSON.stringify(broken)]);
+    await expect(pinVisual(world.services, ana, new Conversations(world.db, ana), conv.id, { dashboard: 'sales', visual })).rejects.toMatchObject({ code: 'pin.invalid' });
+    expect((await world.db.query("SELECT 1 FROM datasets WHERE name LIKE 'pin_%'")).length).toBe(before.length);
+    await world.db.query('UPDATE dashboard_versions SET doc = $3 WHERE dashboard_id = $1 AND version = $2', [id, d.version.number, JSON.stringify(d.doc)]);
+  });
+});
