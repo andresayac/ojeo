@@ -190,7 +190,7 @@ describe('brakes on guessing', () => {
     const boards = new Dashboards(world.services, (await authenticate(world.db, world.tokens.anaSpain))!);
     await new Workspace(world.services, (await authenticate(world.db, world.tokens.anaSpain))!).saveDataset(DATASET);
     await boards.save({ name: 'guarded', doc: sampleDashboard(), source: 'web' });
-    await boards.publish('guarded', 'team');
+    await boards.publish('guarded', 'team', 1);
     const who = (await authenticate(world.db, world.tokens.anaSpain))!;
     const d = await boards.forSharing('guarded');
     const link = await createShareLink(world.db, who, d.id, { expiresDays: 7, password: 'a long password' });
