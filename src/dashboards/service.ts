@@ -31,6 +31,8 @@ export interface PlatformServices extends Services {
 export type Visibility = 'private' | 'team';
 export type FilterValues = Record<string, string | string[] | undefined>;
 export type VersionKind = 'draft' | 'published';
+/** Who saved a version: an assistant through MCP, a person in the web app, or the web app's assistant. */
+export type VersionSource = 'mcp' | 'web' | 'ai';
 
 interface DashboardRow {
   id: string;
@@ -212,7 +214,7 @@ export class Dashboards {
   }
 
   /** Saves a new draft version, creating the dashboard if needed. Drafts are never published by this call. */
-  async save(input: { name: string; doc: unknown; area?: string; source: 'mcp' | 'web' }) {
+  async save(input: { name: string; doc: unknown; area?: string; source: VersionSource }) {
     if (!SLUG.test(input.name) || input.name.length > 60) {
       throw new UserError(`Invalid dashboard name "${input.name}". Use lowercase letters, digits and hyphens, e.g. lead-funnel.`);
     }
@@ -258,7 +260,7 @@ export class Dashboards {
     action: 'replace' | 'insert_after' | 'insert_before' | 'remove';
     block: string;
     html?: string;
-    source: 'mcp' | 'web';
+    source: VersionSource;
   }) {
     const current = await this.get(input.name, 'draft').catch(async (err: unknown) => {
       const d = await this.#find(input.name);
@@ -289,6 +291,23 @@ export class Dashboards {
         break;
     }
     return this.save({ name: input.name, doc: { ...current.doc, html: next }, source: input.source });
+  }
+
+  /** One saved version of a dashboard the caller can edit, to compare or restore it. */
+  async version(slug: string, version: number): Promise<{ id: string; title: string; draft_version: number; doc: DashboardDoc }> {
+    const d = await this.#find(slug);
+    if (!d || !this.canEdit(d)) {
+      throw new UserError(`There is no dashboard "${slug}" that you can edit in this team.`, 'not_found', 'dashboard.not_found', { p1: slug });
+    }
+    const rows = await this.#s.db.query<{ doc: DashboardDoc }>('SELECT doc FROM dashboard_versions WHERE dashboard_id = $1 AND version = $2', [d.id, version]);
+    if (!rows[0]) throw new UserError(`"${slug}" has no version ${version}.`, 'not_found', 'dashboard.no_version', { p1: slug, p2: version });
+    return { id: d.id, title: d.title, draft_version: d.draft_version, doc: rows[0].doc };
+  }
+
+  /** Saves an earlier version as the new draft. The versions in between stay in the history. */
+  async revert(slug: string, version: number) {
+    const v = await this.version(slug, version);
+    return this.save({ name: slug, doc: v.doc, source: 'web' });
   }
 
   /** Makes the latest draft the published version, for the owner only or for the whole team. */

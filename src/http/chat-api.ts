@@ -1,0 +1,249 @@
+import { streamSSE } from 'hono/streaming';
+import { anthropicModel, runTurn, type ChatEvent, type ModelCall, type ToolBox } from '../ai/agent.js';
+import { Conversations } from '../ai/conversations.js';
+import { contextMessage, type ChatContext } from '../ai/prompt.js';
+import { aiCredentials, teamUsage } from '../ai/settings.js';
+import type { Principal } from '../auth.js';
+import { Dashboards } from '../dashboards/service.js';
+import { UserError } from '../errors.js';
+import type { McpServices } from '../mcp.js';
+import type { Session } from '../sessions.js';
+import { body, fail, str, type ApiApp, type Ctx } from './common.js';
+
+/**
+ * The assistant next to the dashboard. A turn streams to the browser as
+ * server-sent events; the conversation is stored as it goes.
+ */
+
+export interface ChatApiOptions {
+  /** Builds the model client from the organization's key. Tests pass a fake. */
+  model?: ((apiKey: string) => ModelCall) | undefined;
+  toolBox?: ((services: McpServices, who: Principal) => Promise<ToolBox>) | undefined;
+}
+
+/** Longest message a person can send. */
+export const MAX_MESSAGE_CHARS = 20_000;
+const LANGUAGE = /^[a-z]{2}$/;
+
+/** Conversations with a turn running in this process. One turn at a time per conversation. */
+const running = new Set<string>();
+
+function filtersFrom(value: unknown): Record<string, string | string[]> | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const out: Record<string, string | string[]> = {};
+  for (const [k, v] of Object.entries(value as Record<string, unknown>).slice(0, 30)) {
+    if (k.length > 80) continue;
+    if (typeof v === 'string') out[k] = v.slice(0, 200);
+    else if (Array.isArray(v)) out[k] = v.filter((x): x is string => typeof x === 'string').slice(0, 50).map((x) => x.slice(0, 200));
+  }
+  return out;
+}
+
+export function chatRoutes(app: ApiApp, services: McpServices, options: ChatApiOptions = {}) {
+  const db = services.db;
+
+  const withTeam = (c: Ctx): { session: Session; who: Principal } | Response => {
+    const s = c.get('session');
+    if (!s) return c.json({ error: 'Not signed in.' }, 401);
+    if (!s.principal) return c.json({ error: 'You are not a member of any team yet.' }, 403);
+    return { session: s, who: s.principal };
+  };
+
+  /** Checks the context the web app sends against what this person can see. */
+  const resolveContext = async (who: Principal, raw: unknown): Promise<ChatContext> => {
+    const r = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+    const context: ChatContext = {};
+    const language = typeof r['language'] === 'string' ? r['language'] : '';
+    if (LANGUAGE.test(language)) context.language = language;
+    const name = typeof r['dashboard'] === 'string' ? r['dashboard'] : '';
+    if (name) {
+      const kind = r['version'] === 'draft' ? 'draft' : r['version'] === 'published' ? 'published' : undefined;
+      try {
+        const d = await new Dashboards(services, who).get(name, kind);
+        const versions = await db.query<{ draft_version: number; published_version: number | null }>(
+          'SELECT draft_version, published_version FROM dashboards WHERE team_id = $1 AND slug = $2',
+          [who.teamId, d.name],
+        );
+        context.dashboard = {
+          name: d.name,
+          title: d.doc.title,
+          version: d.version.kind,
+          number: d.version.number,
+          draft: versions[0]?.draft_version ?? d.version.number,
+          published: versions[0]?.published_version ?? null,
+        };
+        if (typeof r['tab'] === 'string' && (d.doc.tabs ?? []).some((t) => t.id === r['tab'])) context.tab = r['tab'] as string;
+        const filters = filtersFrom(r['filters']);
+        if (filters) context.filters = filters;
+      } catch {
+        // A dashboard the person cannot see is left out of the context.
+      }
+    }
+    return context;
+  };
+
+  app.get('/api/ai/status', async (c) => {
+    const ctx = withTeam(c);
+    if (ctx instanceof Response) return ctx;
+    const usage = await teamUsage(db, { teamId: ctx.who.teamId, timeZone: services.timeZone });
+    return c.json(usage);
+  });
+
+  app.get('/api/chat', async (c) => {
+    const ctx = withTeam(c);
+    if (ctx instanceof Response) return ctx;
+    try {
+      const name = c.req.query('dashboard');
+      let dashboardId: string | null | undefined;
+      if (name) {
+        const rows = await db.query<{ id: string }>('SELECT id FROM dashboards WHERE team_id = $1 AND slug = $2', [ctx.who.teamId, name]);
+        dashboardId = rows[0]?.id ?? null;
+        if (!dashboardId) return c.json({ conversations: [] });
+      }
+      return c.json({ conversations: await new Conversations(db, ctx.who).list({ dashboardId }) });
+    } catch (err) {
+      return fail(c, err);
+    }
+  });
+
+  app.post('/api/chat', async (c) => {
+    const ctx = withTeam(c);
+    if (ctx instanceof Response) return ctx;
+    try {
+      const creds = await aiCredentials(db, services.pool.box, ctx.who.organizationId);
+      if (!creds) throw new UserError('The assistant is not set up for this organization.', 'invalid', 'ai.not_configured');
+      const name = str(await body(c), 'dashboard');
+      let dashboardId: string | null = null;
+      if (name) {
+        // Only a dashboard the person can see; the id is never taken from the browser.
+        const d = await new Dashboards(services, ctx.who).get(name);
+        const rows = await db.query<{ id: string }>('SELECT id FROM dashboards WHERE team_id = $1 AND slug = $2', [ctx.who.teamId, d.name]);
+        dashboardId = rows[0]?.id ?? null;
+      }
+      const conv = await new Conversations(db, ctx.who).create({ model: creds.model, dashboardId });
+      return c.json({ id: conv.id });
+    } catch (err) {
+      return fail(c, err);
+    }
+  });
+
+  app.get('/api/chat/:id', async (c) => {
+    const ctx = withTeam(c);
+    if (ctx instanceof Response) return ctx;
+    try {
+      const conversations = new Conversations(db, ctx.who);
+      const conv = await conversations.get(c.req.param('id'));
+      const slug = conv.dashboard_id
+        ? ((await db.query<{ slug: string }>('SELECT slug FROM dashboards WHERE id = $1', [conv.dashboard_id]))[0]?.slug ?? null)
+        : null;
+      return c.json({
+        id: conv.id,
+        title: conv.title,
+        dashboard: slug,
+        running: running.has(conv.id),
+        items: await conversations.transcript(conv.id),
+      });
+    } catch (err) {
+      return fail(c, err);
+    }
+  });
+
+  app.delete('/api/chat/:id', async (c) => {
+    const ctx = withTeam(c);
+    if (ctx instanceof Response) return ctx;
+    try {
+      const id = c.req.param('id');
+      if (running.has(id)) throw new UserError('Wait until the assistant finishes, or stop it first.', 'invalid', 'chat.busy');
+      await new Conversations(db, ctx.who).remove(id);
+      return c.json({ ok: true });
+    } catch (err) {
+      return fail(c, err);
+    }
+  });
+
+  /** Puts the dashboard back as it was before the assistant's changes in one turn, as a new draft. */
+  app.post('/api/chat/:id/undo', async (c) => {
+    const ctx = withTeam(c);
+    if (ctx instanceof Response) return ctx;
+    try {
+      const conversations = new Conversations(db, ctx.who);
+      const conv = await conversations.get(c.req.param('id'));
+      if (running.has(conv.id)) throw new UserError('Wait until the assistant finishes, or stop it first.', 'invalid', 'chat.busy');
+      const b = await body(c);
+      const turn = Number(b['turn']);
+      const name = str(b, 'dashboard') ?? '';
+      const change = (await conversations.changes(conv.id)).find((x) => x.turn === turn && x.dashboard === name);
+      if (!change) throw new UserError('There is no change to undo there.', 'not_found', 'chat.no_change');
+      if (!change.undoable) throw new UserError('This change can no longer be undone: the dashboard was saved again after it.', 'invalid', 'chat.not_undoable');
+      const saved = await new Dashboards(services, ctx.who).revert(name, change.from);
+      await conversations.markUndone(conv.id, turn, change.dashboardId);
+      // The assistant learns about it in the next turn.
+      await conversations.append(conv.id, await conversations.lastTurn(conv.id), [
+        {
+          role: 'system',
+          content: `Context from the web app:\n- The person undid the changes you made to the dashboard "${name}" in turn ${turn}: its draft is back to the content of version ${change.from}, saved as version ${saved.version}. Read the draft again before changing it.`,
+        },
+      ]);
+      return c.json({ dashboard: name, version: saved.version });
+    } catch (err) {
+      return fail(c, err);
+    }
+  });
+
+  /** Sends a message and streams the assistant's turn. */
+  app.post('/api/chat/:id/messages', async (c) => {
+    const ctx = withTeam(c);
+    if (ctx instanceof Response) return ctx;
+    const conversations = new Conversations(db, ctx.who);
+    let conv;
+    let model: ModelCall;
+    let context: string | undefined;
+    const b = await body(c);
+    const text = (str(b, 'text') ?? '').trim();
+    try {
+      conv = await conversations.get(c.req.param('id'));
+      if (!text) throw new UserError('Write a message.', 'invalid', 'chat.empty');
+      if (text.length > MAX_MESSAGE_CHARS) {
+        throw new UserError(`The message is too long (at most ${MAX_MESSAGE_CHARS} characters).`, 'invalid', 'chat.too_long', { max: MAX_MESSAGE_CHARS });
+      }
+      if (running.has(conv.id)) throw new UserError('The assistant is still answering in this conversation.', 'invalid', 'chat.busy');
+      const creds = await aiCredentials(db, services.pool.box, ctx.who.organizationId);
+      if (!creds) throw new UserError('The assistant is not set up for this organization.', 'invalid', 'ai.not_configured');
+      model = (options.model ?? anthropicModel)(creds.apiKey);
+      const message = contextMessage(await resolveContext(ctx.who, b['context']));
+      context = message !== conv.last_context ? message : undefined;
+    } catch (err) {
+      return fail(c, err);
+    }
+
+    running.add(conv.id);
+    const controller = new AbortController();
+    c.header('X-Accel-Buffering', 'no');
+    return streamSSE(
+      c,
+      async (stream) => {
+        stream.onAbort(() => controller.abort());
+        let queue = Promise.resolve();
+        const emit = (e: ChatEvent) => {
+          queue = queue.then(() => stream.writeSSE({ event: e.type, data: JSON.stringify(e) })).catch(() => undefined);
+        };
+        try {
+          await runTurn(
+            { services, who: ctx.who, conversations, model, ...(options.toolBox ? { toolBox: options.toolBox } : {}) },
+            { conversation: conv, text, context },
+            emit,
+            controller.signal,
+          );
+        } finally {
+          running.delete(conv.id);
+          await queue;
+        }
+      },
+      async (err, stream) => {
+        running.delete(conv.id);
+        console.error('[chat]', err);
+        await stream.writeSSE({ event: 'error', data: JSON.stringify({ type: 'error', code: 'ai.failed', message: 'The assistant stopped because of an unexpected error.' }) });
+      },
+    );
+  });
+}

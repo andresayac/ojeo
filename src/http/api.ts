@@ -10,10 +10,13 @@ import {
   readPasswordReset,
   resetPassword,
 } from '../access.js';
-import { Dashboards, type PlatformServices, type VersionKind, type Visibility } from '../dashboards/service.js';
+import { Dashboards, type VersionKind, type Visibility } from '../dashboards/service.js';
 import { resetMail, trySend, type Mailer } from '../mail.js';
 import { openSession, readSession, SESSION_COOKIE, signIn, signOut, switchTeam, type Session } from '../sessions.js';
+import type { checkApiKey } from '../ai/agent.js';
+import type { McpServices } from '../mcp.js';
 import { adminRoutes } from './admin-api.js';
+import { chatRoutes, type ChatApiOptions } from './chat-api.js';
 import { body, fail, setSessionCookie, str, type ApiApp, type Ctx } from './common.js';
 import { csvFileName, toCsv } from './csv.js';
 
@@ -23,9 +26,11 @@ export interface ApiOptions {
   publicUrl: string;
   locale: string;
   mailer?: Mailer | undefined;
+  /** The assistant's model client and key check; tests replace them. */
+  ai?: (ChatApiOptions & { checkKey?: typeof checkApiKey | undefined }) | undefined;
 }
 
-export function apiRoutes(root: Hono, services: PlatformServices, options: ApiOptions) {
+export function apiRoutes(root: Hono, services: McpServices, options: ApiOptions) {
   const app = root as unknown as ApiApp;
   const db = services.db;
   const secure = options.publicUrl.startsWith('https://');
@@ -338,5 +343,6 @@ export function apiRoutes(root: Hono, services: PlatformServices, options: ApiOp
     }
   });
 
-  adminRoutes(app, services, { publicUrl: options.publicUrl, locale: options.locale, mailer: options.mailer });
+  adminRoutes(app, services, { publicUrl: options.publicUrl, locale: options.locale, mailer: options.mailer, checkAiKey: options.ai?.checkKey });
+  chatRoutes(app, services, options.ai);
 }

@@ -36,6 +36,16 @@ import {
   renewInvitation,
   revokeInvitation,
 } from '../access.js';
+import { checkApiKey } from '../ai/agent.js';
+import {
+  checkKeyShape,
+  organizationUsage,
+  readAiSettings,
+  removeAiKey,
+  saveAiSettings,
+  setTeamAiLimit,
+  teamUsage,
+} from '../ai/settings.js';
 import type { PlatformServices } from '../dashboards/service.js';
 import { UserError } from '../errors.js';
 import { invitationMail, trySend, type Mailer } from '../mail.js';
@@ -52,6 +62,8 @@ export interface AdminApiOptions {
   /** Language of the installation's emails. */
   locale: string;
   mailer?: Mailer | undefined;
+  /** Checks an API key before it is stored. Tests replace it. */
+  checkAiKey?: typeof checkApiKey | undefined;
 }
 
 const NOT_FOUND = 'Not found, or you cannot manage it.';
@@ -262,6 +274,70 @@ export function adminRoutes(app: ApiApp, services: PlatformServices, options: Ad
     }),
   );
 
+  // ------------------------------------------------------------ assistant
+
+  /** The organization's assistant settings (never the key) and what each team spent this month. */
+  app.get(
+    '/api/admin/orgs/:org/ai',
+    guarded(async (c, s) => {
+      const org = await managedOrganization(c, s.userId);
+      return c.json({
+        ...(await readAiSettings(db, org.id)),
+        teams: await organizationUsage(db, { organizationId: org.id, timeZone: services.timeZone }),
+      });
+    }),
+  );
+
+  /** A new key is checked with the API before it is stored, sealed. */
+  app.put(
+    '/api/admin/orgs/:org/ai',
+    guarded(async (c, s) => {
+      const org = await managedOrganization(c, s.userId);
+      const b = await body(c);
+      const apiKey = str(b, 'api_key');
+      const model = str(b, 'model');
+      if (apiKey?.trim()) {
+        const key = checkKeyShape(apiKey);
+        const check = await (options.checkAiKey ?? checkApiKey)(key, model ?? (await readAiSettings(db, org.id)).model);
+        if (!check.ok) throw new UserError(check.message, 'invalid', `ai.key_${check.reason}`);
+      }
+      return c.json(
+        await saveAiSettings(db, pool.box, {
+          organizationId: org.id,
+          userId: s.userId,
+          apiKey,
+          model,
+          ...(b['team_monthly_limit_usd'] !== undefined ? { teamMonthlyLimitUsd: b['team_monthly_limit_usd'] } : {}),
+        }),
+      );
+    }),
+  );
+
+  app.delete(
+    '/api/admin/orgs/:org/ai',
+    guarded(async (c, s) => {
+      const org = await managedOrganization(c, s.userId);
+      await removeAiKey(db, org.id);
+      return c.json({ ok: true });
+    }),
+  );
+
+  /** A team's own monthly limit (null: the organization's). Set by whoever pays: organization admins. */
+  app.put(
+    '/api/admin/orgs/:org/teams/:team/ai',
+    guarded(async (c, s) => {
+      const org = await managedOrganization(c, s.userId);
+      let team: TeamRef;
+      try {
+        team = await findTeam(db, `${org.slug}/${c.req.param('team')}`);
+      } catch {
+        throw new UserError(NOT_FOUND, 'not_found', 'admin.not_found');
+      }
+      await setTeamAiLimit(db, team.id, (await body(c))['limit_usd'] ?? null);
+      return c.json({ ok: true });
+    }),
+  );
+
   app.delete(
     '/api/admin/orgs/:org/admins/:email',
     guarded(async (c, s) => {
@@ -284,6 +360,7 @@ export function adminRoutes(app: ApiApp, services: PlatformServices, options: Ad
         organization: { id: team.organizationSlug, name: org[0]?.name ?? team.organizationSlug },
         can_manage_organization: await canManageOrganization(db, s.userId, team.organizationId),
         ...(await teamAdminView(db, services.plugins, team.id)),
+        ai: await teamUsage(db, { teamId: team.id, timeZone: services.timeZone }),
         invitations: await listInvitations(db, { teamId: team.id }),
         mail: Boolean(options.mailer),
       });

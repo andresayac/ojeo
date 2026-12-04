@@ -4,7 +4,17 @@ An open source platform to build dashboards and analyze data with AI, with organ
 
 ## Status
 
-Delivery 1 done: the three phases, administration, password recovery and the Docker installation.
+Delivery 1 done: the three phases, administration, password recovery and the Docker installation. Delivery 2 has started with the assistant next to the dashboard.
+
+**Delivery 2, the dashboard assistant**
+
+- An **Assistant** panel next to every dashboard, and a page to start a new dashboard by describing it. People ask for a change or a figure; the assistant reads the team's data and the dashboard, and saves its changes as a draft.
+- It uses the same tools as the MCP server, in process, with the person's permissions: it sees and changes exactly what that person could.
+- The answer streams in as it is written, with short progress notes and each step it takes. The person can stop it at any time.
+- Every draft it saves is marked in the conversation with the blocks it added, changed or removed; the dashboard shows those blocks highlighted, and **Undo** puts back the previous version as a new draft. Nothing is published without a person.
+- Each organization adds its own Anthropic API key (checked with the API, stored encrypted, never shown again) and chooses the model. Each team has a monthly budget in US dollars; the assistant stops when it is spent. Organization admins see what each team spent this month.
+- Conversations are private to their author and stored exactly as sent to the model, so later turns keep the earlier reasoning and reuse the cached prompt.
+- If Claude declines a request, the API retries it on another Claude model (server-side fallback), billed at that model's prices; the admin screen says so.
 
 **Phase 1, MCP server and data**
 
@@ -174,8 +184,9 @@ CLICKHOUSE_TEST_URL=http://127.0.0.1:18123 CLICKHOUSE_TEST_USER=admin CLICKHOUSE
 | `src/mcp.ts` | MCP tools |
 | `src/workspace.ts` | What a person can do with data in their team |
 | `src/dashboards/` | Dashboard format, validation, drafts, publishing and data |
+| `src/ai/` | The assistant: settings and spending, conversations, the agent loop and its instructions |
 | `src/shared/template.ts` | Template language shared by the server and the frame |
-| `src/http/` | Web API, static files and the sandboxed frame |
+| `src/http/` | Web API (including the assistant's streamed chat), static files and the sandboxed frame |
 | `src/connectors/` | Data connectors: ClickHouse now, MySQL next |
 | `src/admin.ts`, `src/access.ts`, `src/cli.ts` | Administration: who manages what, invitations, password recovery, command line |
 | `src/mail.ts` | Outgoing mail |

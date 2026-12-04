@@ -1,0 +1,39 @@
+import { splitBlocks, type DashboardDoc } from './validate.js';
+
+/** What changed between two versions of a dashboard, block by block. */
+export interface BlockChanges {
+  added: string[];
+  changed: string[];
+  removed: string[];
+  /** Title, description, filters, tabs, data sources or detail lists changed. */
+  settings: boolean;
+}
+
+function blocks(html: string): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const b of splitBlocks(html)) out.set(b.name, html.slice(b.start, b.end).replace(/\s+/g, ' ').trim());
+  return out;
+}
+
+function settingsOf(doc: DashboardDoc): string {
+  const { html: _html, ...rest } = doc;
+  return JSON.stringify(rest);
+}
+
+export function diffDashboards(before: DashboardDoc | null, after: DashboardDoc): BlockChanges {
+  const a = before ? blocks(before.html) : new Map<string, string>();
+  const b = blocks(after.html);
+  const changes: BlockChanges = { added: [], changed: [], removed: [], settings: before ? settingsOf(before) !== settingsOf(after) : false };
+  for (const [name, html] of b) {
+    const old = a.get(name);
+    if (old === undefined) changes.added.push(name);
+    else if (old !== html) changes.changed.push(name);
+  }
+  for (const name of a.keys()) if (!b.has(name)) changes.removed.push(name);
+  return changes;
+}
+
+/** True when two versions show the same page. */
+export function isEmptyChange(c: BlockChanges): boolean {
+  return !c.added.length && !c.changed.length && !c.removed.length && !c.settings;
+}

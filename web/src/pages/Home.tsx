@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { api, type DashboardSummary, type Me } from '../api';
+import { api, chat, type DashboardSummary, type Me } from '../api';
 import { relativeTime, t, type MessageKey } from '../i18n';
 import { Link, navigate, useLocation } from '../router';
 
@@ -13,6 +13,14 @@ export function Home({ team }: { team: Me['teams'][number] }) {
   const [area, setArea] = useState('');
   const [items, setItems] = useState<DashboardSummary[] | null>(null);
   const [error, setError] = useState('');
+  const [assistant, setAssistant] = useState(false);
+
+  useEffect(() => {
+    chat.status().then(
+      (u) => setAssistant(u.enabled),
+      () => setAssistant(false),
+    );
+  }, []);
 
   useEffect(() => {
     let live = true;
@@ -45,14 +53,21 @@ export function Home({ team }: { team: Me['teams'][number] }) {
           <h1>{t('home.title')}</h1>
           <p className="muted">{t('home.subtitle', { team: team.name, role: t(`role.${team.role}` as MessageKey) })}</p>
         </div>
-        <input
-          className="search"
-          type="search"
-          placeholder={t('home.search')}
-          aria-label={t('home.search')}
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-        />
+        <div className="head-actions">
+          <input
+            className="search"
+            type="search"
+            placeholder={t('home.search')}
+            aria-label={t('home.search')}
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+          />
+          {assistant && (
+            <Link href="/assistant" className="btn btn-primary">
+              {t('chat.newDashboard')}
+            </Link>
+          )}
+        </div>
       </div>
 
       <div className="toolbar">

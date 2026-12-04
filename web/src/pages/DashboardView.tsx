@@ -1,5 +1,18 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { api, type Dashboard, type DashboardData, type DashboardFilter, type DrillRows, type FilterValues, type Me } from '../api';
+import {
+  api,
+  chat,
+  type AiUsage,
+  type ChatChange,
+  type ChatContext,
+  type Dashboard,
+  type DashboardData,
+  type DashboardFilter,
+  type DrillRows,
+  type FilterValues,
+  type Me,
+} from '../api';
+import { ChatPanel } from './ChatPanel';
 import { relativeTime, t, type MessageKey } from '../i18n';
 import { Link, navigate, useLocation } from '../router';
 
@@ -12,6 +25,8 @@ interface FramePayload {
   theme: 'light' | 'dark';
   locale: string;
   tab?: string;
+  /** Blocks to mark as just changed by the assistant. */
+  highlight?: string[];
 }
 
 /** What the page inside the frame may ask for. Everything else it sends is ignored. */
@@ -34,12 +49,25 @@ function frameRequest(msg: unknown): FrameRequest | null {
 }
 
 /** The sandboxed frame the page is drawn in. It only receives the page and its data. */
-function DashboardFrame({ plugins, payload, onRequest }: { plugins: string[]; payload: FramePayload | null; onRequest: (r: FrameRequest) => void }) {
+function DashboardFrame({
+  plugins,
+  payload,
+  onRequest,
+  onFocus,
+}: {
+  plugins: string[];
+  payload: FramePayload | null;
+  onRequest: (r: FrameRequest) => void;
+  /** The frame drew a marked block at this height of the page. */
+  onFocus?: (pageTop: number) => void;
+}) {
   const ref = useRef<HTMLIFrameElement>(null);
   const [ready, setReady] = useState(false);
   const [height, setHeight] = useState(360);
   const handler = useRef(onRequest);
   handler.current = onRequest;
+  const focus = useRef(onFocus);
+  focus.current = onFocus;
 
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {
@@ -47,6 +75,10 @@ function DashboardFrame({ plugins, payload, onRequest }: { plugins: string[]; pa
       const msg = event.data as { type?: string; height?: unknown } | null;
       if (msg?.type === 'ready') setReady(true);
       if (msg?.type === 'height' && typeof msg.height === 'number') setHeight(Math.min(Math.max(msg.height, 120), 30_000));
+      const top = (msg as { top?: unknown } | null)?.top;
+      if (msg?.type === 'focus' && typeof top === 'number' && Number.isFinite(top)) {
+        focus.current?.(ref.current.getBoundingClientRect().top + window.scrollY + top);
+      }
       const request = frameRequest(msg);
       if (request) handler.current(request);
     };
@@ -218,7 +250,7 @@ function DateRangeFilter(props: {
 function filterValuesFrom(query: URLSearchParams): FilterValues {
   const out: FilterValues = {};
   for (const [k, v] of query) {
-    if (k === 'version' || k === 'fresh' || k === 'tab') continue;
+    if (k === 'version' || k === 'fresh' || k === 'tab' || k === 'chat') continue;
     const prev = out[k];
     out[k] = prev === undefined ? v : [...many(prev), v];
   }
@@ -248,12 +280,26 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
   const [tab, setTab] = useState(() => query.get('tab') ?? '');
   const [drill, setDrill] = useState<Extract<FrameRequest, { type: 'drill' }> | null>(null);
   const [downloads, setDownloads] = useState(false);
+  // The assistant: open when a link names a conversation.
+  const [chatOpen, setChatOpen] = useState(() => query.has('chat'));
+  const [chatId] = useState(() => query.get('chat'));
+  const [aiUsage, setAiUsage] = useState<AiUsage | null>(null);
+  const [highlight, setHighlight] = useState<string[]>([]);
+  const [dashReload, setDashReload] = useState(0);
+  /** Reload the document without clearing the page (after the assistant saved a draft). */
+  const quiet = useRef(false);
+  const focusPending = useRef(false);
+
+  useEffect(() => {
+    chat.status().then(setAiUsage, () => setAiUsage(null));
+  }, []);
   const tabs = dash && dash !== 'missing' ? (dash.doc.tabs ?? []) : [];
   const activeTab = tabs.some((x) => x.id === tab) ? tab : tabs[0]?.id;
 
   useEffect(() => {
     let live = true;
-    setDash(null);
+    if (!quiet.current) setDash(null);
+    quiet.current = false;
     api
       .dashboard(name, version)
       .then((d) => {
@@ -266,7 +312,7 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
     return () => {
       live = false;
     };
-  }, [name, version]);
+  }, [name, version, dashReload]);
 
   const valuesKey = JSON.stringify(values);
   useEffect(() => {
@@ -299,10 +345,44 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
   const payload = useMemo<FramePayload | null>(
     () =>
       dash && dash !== 'missing' && data
-        ? { html: dash.doc.html, data: data.data, filters: data.filters, theme, locale: dash.locale, ...(data.tab ? { tab: data.tab } : {}) }
+        ? {
+            html: dash.doc.html,
+            data: data.data,
+            filters: data.filters,
+            theme,
+            locale: dash.locale,
+            ...(data.tab ? { tab: data.tab } : {}),
+            ...(highlight.length ? { highlight } : {}),
+          }
         : null,
-    [dash, data, theme],
+    [dash, data, theme, highlight],
   );
+
+  /** Shows the draft with the changed blocks marked, scrolling to the first one. */
+  const showChange = (change: ChatChange & { undone?: boolean }) => {
+    if (change.dashboard !== name) return;
+    setHighlight(change.undone ? [] : [...change.blocks.added, ...change.blocks.changed]);
+    focusPending.current = !change.undone;
+    quiet.current = true;
+    if (version !== 'draft') {
+      const url = toParams(values);
+      url.set('version', 'draft');
+      navigate(`/d/${encodeURIComponent(name)}?${url.toString()}`);
+    } else setDashReload((n) => n + 1);
+  };
+
+  const scrollToChange = (pageTop: number) => {
+    if (!focusPending.current) return;
+    focusPending.current = false;
+    window.scrollTo({ top: Math.max(pageTop - 90, 0), behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+  };
+
+  const chatContext = (): ChatContext => ({
+    dashboard: name,
+    version: dash && dash !== 'missing' ? dash.version.kind : (version ?? 'published'),
+    ...(activeTab ? { tab: activeTab } : {}),
+    filters: values,
+  });
 
   if (dash === null) return <p className="muted page">{t('app.loading')}</p>;
   if (dash === 'missing') {
@@ -357,162 +437,188 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
   };
 
   return (
-    <section className="page wide">
-      <nav className="crumbs">
-        <Link href="/">{t('dash.back')}</Link>
-      </nav>
-      <div className="page-head">
-        <div className="stack-tight">
-          <h1>{dash.doc.title}</h1>
-          <div className="row">
-            <span className={`tag ${dash.version.kind === 'draft' ? 'warn' : 'good'}`}>{t(`dash.version.${dash.version.kind}` as MessageKey)}</span>
-            <span className="tag">{t(`dash.visibility.${dash.visibility}` as MessageKey)}</span>
-            <span className="muted small">
-              {t('dash.savedBy', { number: dash.version.number, author: dash.version.author ?? '–', when: relativeTime(dash.version.saved_at) })}
-            </span>
-          </div>
-          {dash.doc.description && <p className="muted">{dash.doc.description}</p>}
-        </div>
-        <div className="row">
-          {showSwitch && (
-            <div className="seg" role="group">
-              <button type="button" aria-pressed={dash.version.kind === 'published'} onClick={() => go('published')}>
-                {t('dash.version.published')}
-              </button>
-              <button type="button" aria-pressed={dash.version.kind === 'draft'} onClick={() => go('draft')}>
-                {t('dash.version.draft')}
-              </button>
+    <section className={`page wide${chatOpen ? ' with-chat' : ''}`}>
+      <div className={`dash-layout${chatOpen ? ' open' : ''}`}>
+        <div className="dash-main">
+          <nav className="crumbs">
+            <Link href="/">{t('dash.back')}</Link>
+          </nav>
+          <div className="page-head">
+            <div className="stack-tight">
+              <h1>{dash.doc.title}</h1>
+              <div className="row">
+                <span className={`tag ${dash.version.kind === 'draft' ? 'warn' : 'good'}`}>{t(`dash.version.${dash.version.kind}` as MessageKey)}</span>
+                <span className="tag">{t(`dash.visibility.${dash.visibility}` as MessageKey)}</span>
+                <span className="muted small">
+                  {t('dash.savedBy', { number: dash.version.number, author: dash.version.author ?? '–', when: relativeTime(dash.version.saved_at) })}
+                </span>
+              </div>
+              {dash.doc.description && <p className="muted">{dash.doc.description}</p>}
             </div>
-          )}
-          {canPublish && (
-            <div className="popover-anchor">
-              <button type="button" className="btn btn-primary" onClick={() => setPublishing((v) => !v)} aria-expanded={publishing}>
-                {t('dash.publish')}
-              </button>
-              {publishing && (
-                <div className="popover" role="dialog" aria-label={t('dash.publish.title')}>
-                  <strong>{t('dash.publish.title')}</strong>
-                  {dash.can_publish_private && (
-                    <label className="radio">
-                      <input type="radio" name="vis" checked={visibility === 'private'} onChange={() => setVisibility('private')} />
-                      {t('dash.publish.private')}
-                    </label>
-                  )}
-                  {dash.can_publish_team && (
-                    <label className="radio">
-                      <input type="radio" name="vis" checked={visibility === 'team'} onChange={() => setVisibility('team')} />
-                      {t('dash.publish.team', { team: team.name })}
-                    </label>
-                  )}
-                  <div className="row end">
-                    <button type="button" className="btn" onClick={() => setPublishing(false)}>
-                      {t('dash.publish.cancel')}
-                    </button>
-                    <button type="button" className="btn btn-primary" onClick={() => void publish()}>
-                      {t('dash.publish.confirm')}
-                    </button>
-                  </div>
+            <div className="row">
+              {aiUsage?.enabled && (
+                <button type="button" className="btn" aria-pressed={chatOpen} onClick={() => setChatOpen((v) => !v)}>
+                  {t('chat.open')}
+                </button>
+              )}
+              {showSwitch && (
+                <div className="seg" role="group">
+                  <button type="button" aria-pressed={dash.version.kind === 'published'} onClick={() => go('published')}>
+                    {t('dash.version.published')}
+                  </button>
+                  <button type="button" aria-pressed={dash.version.kind === 'draft'} onClick={() => go('draft')}>
+                    {t('dash.version.draft')}
+                  </button>
                 </div>
               )}
-            </div>
-          )}
-        </div>
-      </div>
-
-      {dash.version.kind === 'draft' && <p className="notice">{t('dash.draftNotice')}</p>}
-      {notice && (
-        <p className="notice good" role="status">
-          {notice}
-        </p>
-      )}
-
-      {tabs.length > 0 && (
-        <div className="seg dash-tabs" role="tablist" aria-label={t('dash.tabs')}>
-          {tabs.map((x) => (
-            <button key={x.id} type="button" role="tab" aria-selected={x.id === activeTab} onClick={() => setTab(x.id)}>
-              {x.label}
-            </button>
-          ))}
-        </div>
-      )}
-
-      <div className="filter-bar">
-        {(dash.doc.filters ?? []).filter((f) => !f.tabs || !activeTab || f.tabs.includes(activeTab)).map((f) => {
-          if (f.type === 'list') {
-            return <ListFilter key={f.name} filter={f} values={values} data={data} locale={dash.locale} onChange={setValues} />;
-          }
-          const resolved = data?.filters[f.name];
-          return (
-            <DateRangeFilter
-              key={f.name}
-              filter={f}
-              values={values}
-              {...(resolved && !Array.isArray(resolved) ? { resolved } : {})}
-              locale={dash.locale}
-              onChange={setValues}
-            />
-          );
-        })}
-        <div className="filter-status">
-          <span className="muted small" role="status">
-            {loading ? t('dash.loading') : data ? t('dash.updated', { time: new Date(data.loaded_at).toLocaleTimeString(dash.locale, { hour: '2-digit', minute: '2-digit' }) }) : ''}
-          </span>
-          <button
-            type="button"
-            className="btn btn-small"
-            onClick={() => {
-              fresh.current = true;
-              setReload((n) => n + 1);
-            }}
-            disabled={loading}
-          >
-            {t('dash.refresh')}
-          </button>
-          {loadedSources.length > 0 && (
-            <div className="popover-anchor">
-              <button type="button" className="btn btn-small" aria-expanded={downloads} onClick={() => setDownloads((v) => !v)}>
-                {t('dash.download')}
-              </button>
-              {downloads && (
-                <div className="popover" role="dialog" aria-label={t('dash.download.title')}>
-                  <strong>{t('dash.download.title')}</strong>
-                  <ul className="link-list">
-                    {loadedSources.map((s) => (
-                      <li key={s}>
-                        <button
-                          type="button"
-                          className="btn btn-small btn-ghost"
-                          onClick={() => {
-                            download(s);
-                            setDownloads(false);
-                          }}
-                        >
-                          {dash.doc.data?.[s]?.label ?? s}
+              {canPublish && (
+                <div className="popover-anchor">
+                  <button type="button" className="btn btn-primary" onClick={() => setPublishing((v) => !v)} aria-expanded={publishing}>
+                    {t('dash.publish')}
+                  </button>
+                  {publishing && (
+                    <div className="popover" role="dialog" aria-label={t('dash.publish.title')}>
+                      <strong>{t('dash.publish.title')}</strong>
+                      {dash.can_publish_private && (
+                        <label className="radio">
+                          <input type="radio" name="vis" checked={visibility === 'private'} onChange={() => setVisibility('private')} />
+                          {t('dash.publish.private')}
+                        </label>
+                      )}
+                      {dash.can_publish_team && (
+                        <label className="radio">
+                          <input type="radio" name="vis" checked={visibility === 'team'} onChange={() => setVisibility('team')} />
+                          {t('dash.publish.team', { team: team.name })}
+                        </label>
+                      )}
+                      <div className="row end">
+                        <button type="button" className="btn" onClick={() => setPublishing(false)}>
+                          {t('dash.publish.cancel')}
                         </button>
-                      </li>
-                    ))}
-                  </ul>
+                        <button type="button" className="btn btn-primary" onClick={() => void publish()}>
+                          {t('dash.publish.confirm')}
+                        </button>
+                      </div>
+                    </div>
+                  )}
                 </div>
               )}
             </div>
+          </div>
+
+          {dash.version.kind === 'draft' && <p className="notice">{t('dash.draftNotice')}</p>}
+          {notice && (
+            <p className="notice good" role="status">
+              {notice}
+            </p>
+          )}
+
+          {tabs.length > 0 && (
+            <div className="seg dash-tabs" role="tablist" aria-label={t('dash.tabs')}>
+              {tabs.map((x) => (
+                <button key={x.id} type="button" role="tab" aria-selected={x.id === activeTab} onClick={() => setTab(x.id)}>
+                  {x.label}
+                </button>
+              ))}
+            </div>
+          )}
+
+          <div className="filter-bar">
+            {(dash.doc.filters ?? []).filter((f) => !f.tabs || !activeTab || f.tabs.includes(activeTab)).map((f) => {
+              if (f.type === 'list') {
+                return <ListFilter key={f.name} filter={f} values={values} data={data} locale={dash.locale} onChange={setValues} />;
+              }
+              const resolved = data?.filters[f.name];
+              return (
+                <DateRangeFilter
+                  key={f.name}
+                  filter={f}
+                  values={values}
+                  {...(resolved && !Array.isArray(resolved) ? { resolved } : {})}
+                  locale={dash.locale}
+                  onChange={setValues}
+                />
+              );
+            })}
+            <div className="filter-status">
+              <span className="muted small" role="status">
+                {loading ? t('dash.loading') : data ? t('dash.updated', { time: new Date(data.loaded_at).toLocaleTimeString(dash.locale, { hour: '2-digit', minute: '2-digit' }) }) : ''}
+              </span>
+              <button
+                type="button"
+                className="btn btn-small"
+                onClick={() => {
+                  fresh.current = true;
+                  setReload((n) => n + 1);
+                }}
+                disabled={loading}
+              >
+                {t('dash.refresh')}
+              </button>
+              {loadedSources.length > 0 && (
+                <div className="popover-anchor">
+                  <button type="button" className="btn btn-small" aria-expanded={downloads} onClick={() => setDownloads((v) => !v)}>
+                    {t('dash.download')}
+                  </button>
+                  {downloads && (
+                    <div className="popover" role="dialog" aria-label={t('dash.download.title')}>
+                      <strong>{t('dash.download.title')}</strong>
+                      <ul className="link-list">
+                        {loadedSources.map((s) => (
+                          <li key={s}>
+                            <button
+                              type="button"
+                              className="btn btn-small btn-ghost"
+                              onClick={() => {
+                                download(s);
+                                setDownloads(false);
+                              }}
+                            >
+                              {dash.doc.data?.[s]?.label ?? s}
+                            </button>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+
+          {error && <p className="form-error">{error}</p>}
+          <div className={`frame-wrap${loading ? ' is-loading' : ''}`}>
+            <DashboardFrame
+              key={dash.frame_plugins.join(',')}
+              plugins={dash.frame_plugins}
+              payload={payload}
+              onRequest={onFrameRequest}
+              onFocus={scrollToChange}
+            />
+          </div>
+          {drill && (
+            <DrillPanel
+              dashboard={name}
+              request={drill}
+              label={dash.doc.drill?.[drill.name]?.label ?? drill.name}
+              params={dataParams()}
+              locale={dash.locale}
+              onClose={() => setDrill(null)}
+            />
           )}
         </div>
+        {chatOpen && (
+          <ChatPanel
+            dashboard={name}
+            conversation={chatId}
+            usage={aiUsage}
+            context={chatContext}
+            onChange={showChange}
+            onShow={showChange}
+            onClose={() => setChatOpen(false)}
+          />
+        )}
       </div>
-
-      {error && <p className="form-error">{error}</p>}
-      <div className={`frame-wrap${loading ? ' is-loading' : ''}`}>
-        <DashboardFrame key={dash.frame_plugins.join(',')} plugins={dash.frame_plugins} payload={payload} onRequest={onFrameRequest} />
-      </div>
-      {drill && (
-        <DrillPanel
-          dashboard={name}
-          request={drill}
-          label={dash.doc.drill?.[drill.name]?.label ?? drill.name}
-          params={dataParams()}
-          locale={dash.locale}
-          onClose={() => setDrill(null)}
-        />
-      )}
     </section>
   );
 }

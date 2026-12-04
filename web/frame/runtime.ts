@@ -35,6 +35,8 @@ interface RenderMessage {
   locale: string;
   /** Active tab, when the page has tabs: only its blocks are drawn. */
   tab?: string;
+  /** Blocks the assistant just changed: they are marked so people see what moved. */
+  highlight?: string[];
 }
 
 export interface Table {
@@ -106,6 +108,7 @@ const TEMPLATE_ATTRS = new Set(['data-each', 'data-if', 'data-when', 'data-when-
 const MESSAGES: Record<string, Record<string, string>> = {
   en: {
     'data.empty': 'No data for this selection.',
+    'block.changed': 'Changed by the assistant',
     'data.truncated': 'Showing the first {n} rows; the data source returned more.',
     'table.search': 'Search',
     'table.searchLabel': 'Search the table',
@@ -130,6 +133,7 @@ const MESSAGES: Record<string, Record<string, string>> = {
   },
   es: {
     'data.empty': 'No hay datos para esta selección.',
+    'block.changed': 'Cambiado por el asistente',
     'data.truncated': 'Se muestran las primeras {n} filas; hay más.',
     'table.search': 'Buscar',
     'table.searchLabel': 'Buscar en la tabla',
@@ -432,6 +436,10 @@ function render(msg: RenderMessage) {
       el.classList.add('pt-block');
       el.setAttribute('data-block', block);
       el.setAttribute('data-width', width && width in WIDTHS ? width : 'full');
+      if (msg.highlight?.includes(block)) {
+        el.classList.add('pt-changed');
+        el.setAttribute('data-changed-label', translate('block.changed'));
+      }
       page.appendChild(el);
     }
   }
@@ -439,6 +447,9 @@ function render(msg: RenderMessage) {
   const theme = readTheme(msg.theme === 'dark' ? 'dark' : 'light');
   for (const el of pending) drawComponent(el, theme);
   reportHeight();
+  // The parent scrolls the first changed block into view.
+  const changed = page.querySelector<HTMLElement>('.pt-changed');
+  if (changed) toParent({ type: 'focus', top: changed.getBoundingClientRect().top + window.scrollY });
 }
 
 let lastHeight = 0;

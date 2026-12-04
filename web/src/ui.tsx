@@ -71,6 +71,11 @@ export function ErrorText({ children }: { children: ReactNode }) {
   );
 }
 
+/** An amount in US dollars, in the interface language. */
+export function formatUsd(usd: number): string {
+  return new Intl.NumberFormat(currentLanguage(), { style: 'currency', currency: 'USD', maximumFractionDigits: usd < 10 ? 2 : 0 }).format(usd);
+}
+
 export function formatDate(iso: string): string {
   return new Date(iso).toLocaleString(currentLanguage(), { dateStyle: 'medium', timeStyle: 'short' });
 }

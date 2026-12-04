@@ -1,7 +1,7 @@
 import { McpServer, type CallToolResult } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import type { Principal } from './auth.js';
-import { Dashboards, type PlatformServices } from './dashboards/service.js';
+import { Dashboards, type PlatformServices, type VersionSource } from './dashboards/service.js';
 import { dashboardGuide } from './dashboards/guide.js';
 import { ALLOWED_TAG_LIST } from './dashboards/validate.js';
 import { isUserError } from './errors.js';
@@ -59,8 +59,12 @@ const dashboardDoc = z
   })
   .describe('The dashboard document. Its format is in get_dashboard_guide.');
 
-/** One MCP server instance per request, bound to the caller's team. */
-export function buildMcpServer(services: McpServices, who: Principal): McpServer {
+/**
+ * One MCP server instance per request, bound to the caller's team. The web
+ * app's assistant uses the same tools in process; its drafts are marked 'ai'.
+ */
+export function buildMcpServer(services: McpServices, who: Principal, options: { source?: Extract<VersionSource, 'mcp' | 'ai'> } = {}): McpServer {
+  const source = options.source ?? 'mcp';
   const ws = new Workspace(services, who);
   const boards = new Dashboards(services, who);
   const server = new McpServer(SERVER_INFO, { instructions: INSTRUCTIONS });
@@ -258,7 +262,7 @@ The draft is visible to you (and to the team's editors if the dashboard is alrea
     },
     (args) =>
       guard(async () => {
-        const r = await boards.save({ name: args.name, doc: args.doc, source: 'mcp', ...(args.area !== undefined ? { area: args.area } : {}) });
+        const r = await boards.save({ name: args.name, doc: args.doc, source, ...(args.area !== undefined ? { area: args.area } : {}) });
         return { ...r, url: link(args.name, 'draft'), next: 'Ask the person to review the draft at the url and publish it.' };
       }),
   );
@@ -279,7 +283,7 @@ The draft is visible to you (and to the team's editors if the dashboard is alrea
     },
     (args) =>
       guard(async () => {
-        const r = await boards.editBlock({ ...args, source: 'mcp' });
+        const r = await boards.editBlock({ ...args, source });
         return { ...r, url: link(args.name, 'draft') };
       }),
   );

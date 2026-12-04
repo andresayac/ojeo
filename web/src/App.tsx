@@ -12,11 +12,12 @@ import { AcceptInvitation, ForgotPassword, ResetPassword } from './pages/Account
 import { AdminHome } from './pages/AdminHome';
 import { AdminOrganization } from './pages/AdminOrganization';
 import { AdminTeam } from './pages/AdminTeam';
+import { AssistantPage } from './pages/ChatPanel';
 
 export function App() {
   const [me, setMe] = useState<Me | null | undefined>(undefined);
   const theme = useTheme();
-  const { path } = useLocation();
+  const { path, query } = useLocation();
 
   const load = useCallback(async () => {
     try {
@@ -85,6 +86,7 @@ export function App() {
     );
   } else if (path.startsWith('/d/')) page = <DashboardView key={`${team.id}${path}`} name={decodeURIComponent(path.slice(3))} me={me} team={team} theme={theme.resolved} />;
   else if (path === '/connect') page = <Connect key={team.id} team={team} />;
+  else if (path === '/assistant') page = <AssistantPage key={`${team.id}:${query.get('chat') ?? ''}`} conversation={query.get('chat')} />;
   else page = <Home key={team.id} team={team} />;
 
   return (

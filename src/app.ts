@@ -7,7 +7,7 @@ import {
 } from '@modelcontextprotocol/hono';
 import { Hono } from 'hono';
 import { authenticate, type Principal } from './auth.js';
-import { apiRoutes } from './http/api.js';
+import { apiRoutes, type ApiOptions } from './http/api.js';
 import { staticRoutes } from './http/static.js';
 import { buildMcpServer, SERVER_INFO, type McpServices } from './mcp.js';
 import type { Mailer } from './mail.js';
@@ -18,6 +18,8 @@ export interface AppOptions {
   locale: string;
   /** Sends invitations and recovery links. Without it, the web app shows links to copy. */
   mailer?: Mailer | undefined;
+  /** Replaces the assistant's model client (tests). */
+  ai?: ApiOptions['ai'];
 }
 
 function bearer(header: string | undefined): string | undefined {
@@ -64,7 +66,7 @@ export function createApp(services: McpServices, options: AppOptions) {
     return mcp.fetch(c.req.raw, { authInfo });
   });
 
-  apiRoutes(app, services, { publicUrl: services.publicUrl, locale: options.locale, mailer: options.mailer });
+  apiRoutes(app, services, { publicUrl: services.publicUrl, locale: options.locale, mailer: options.mailer, ai: options.ai });
   staticRoutes(app, services.plugins);
 
   return { app, close: () => mcp.close() };

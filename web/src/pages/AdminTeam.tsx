@@ -3,6 +3,7 @@ import { admin, type Delivery, type Invitation, type Me, type Role, type TeamAdm
 import { t, type MessageKey } from '../i18n';
 import { Link, navigate, useLocation } from '../router';
 import { DeliveryNote, ErrorText, formatDate, useAction, useLoad } from '../ui';
+import { AssistantUsage } from './AdminAssistant';
 
 const ROLES: Role[] = ['lead', 'editor', 'viewer'];
 const TABS = ['members', 'areas', 'connections', 'plugins'] as const;
@@ -37,6 +38,7 @@ export function AdminTeam({ team, me, onChanged }: { team: string; me: Me; onCha
         <div>
           <h1>{data.name}</h1>
           <p className="muted">{t('team.subtitle', { organization: data.organization.name })}</p>
+          <AssistantUsage usage={data.ai} />
         </div>
       </div>
       <div className="seg" role="tablist" aria-label={t('team.sections')}>

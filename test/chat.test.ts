@@ -1,0 +1,374 @@
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import type { Hono } from 'hono';
+import type { BetaMessage, BetaMessageStreamParams } from '@anthropic-ai/sdk/resources/beta/messages/messages';
+import { createApp } from '../src/app.js';
+import { addOrganizationAdmin } from '../src/access.js';
+import { authenticate } from '../src/auth.js';
+import { Dashboards } from '../src/dashboards/service.js';
+import { Workspace } from '../src/workspace.js';
+import type { ModelCall } from '../src/ai/agent.js';
+import { costOf } from '../src/ai/settings.js';
+import { CHAT_SYSTEM_PROMPT } from '../src/ai/prompt.js';
+import { buildWorld, DATASET, PASSWORD, sampleDashboard, type World } from './helpers.js';
+
+/** The assistant next to the dashboard, with a scripted model instead of the API. */
+
+const ORIGIN = 'http://localhost';
+const KEY = 'sk-ant-test-0123456789abcdef';
+let world: World;
+let app: Hono;
+
+type Scripted = { content: unknown[]; stop_reason: BetaMessage['stop_reason'] };
+const replies: Scripted[] = [];
+const seen: BetaMessageStreamParams[] = [];
+
+/** Plays the queued replies in order and remembers every request. */
+const fakeModel = (): ModelCall => async (params, on) => {
+  seen.push(JSON.parse(JSON.stringify(params)) as BetaMessageStreamParams);
+  const reply = replies.shift();
+  if (!reply) throw new Error('No scripted reply left');
+  for (const b of reply.content as { type: string; text?: string; thinking?: string; id?: string; name?: string }[]) {
+    if (b.type === 'text') {
+      on.onBlock('text', {});
+      on.onText(b.text ?? '');
+    } else if (b.type === 'thinking') {
+      on.onBlock('progress', {});
+      on.onThinking(b.thinking ?? '');
+    } else if (b.type === 'tool_use') on.onBlock('tool', { id: b.id!, name: b.name! });
+  }
+  return {
+    id: `msg_${seen.length}`,
+    type: 'message',
+    role: 'assistant',
+    model: params.model,
+    content: reply.content,
+    stop_reason: reply.stop_reason,
+    stop_sequence: null,
+    stop_details: null,
+    usage: { input_tokens: 1000, output_tokens: 100, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+  } as unknown as BetaMessage;
+};
+
+class Browser {
+  cookie = '';
+  async req(method: string, path: string, body?: unknown) {
+    const res = await app.request(`${ORIGIN}${path}`, {
+      method,
+      headers: {
+        host: 'localhost',
+        ...(this.cookie ? { cookie: this.cookie } : {}),
+        ...(method !== 'GET' ? { origin: ORIGIN } : {}),
+        ...(body !== undefined ? { 'content-type': 'application/json' } : {}),
+      },
+      ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+    });
+    const set = res.headers.get('set-cookie');
+    if (set) this.cookie = set.split(';')[0]!;
+    const text = await res.text();
+    let json: any; // eslint-disable-line @typescript-eslint/no-explicit-any
+    try {
+      json = JSON.parse(text);
+    } catch {
+      json = undefined;
+    }
+    return { status: res.status, json, text, headers: res.headers };
+  }
+  /** Sends a chat message and returns the streamed events. */
+  async say(conversation: string, text: string, context: Record<string, unknown> = {}) {
+    const r = await this.req('POST', `/api/chat/${conversation}/messages`, { text, context });
+    const events = r.text
+      .split('\n\n')
+      .map((chunk) => /^data: (.*)$/m.exec(chunk)?.[1])
+      .filter((x): x is string => Boolean(x))
+      .map((d) => JSON.parse(d) as { type: string; [k: string]: any }); // eslint-disable-line @typescript-eslint/no-explicit-any
+    return { status: r.status, json: r.json, events };
+  }
+}
+
+async function signIn(email: string, team = 'demo/spain') {
+  const b = new Browser();
+  expect((await b.req('POST', '/api/auth/login', { email, password: PASSWORD })).status).toBe(200);
+  expect((await b.req('POST', '/api/me/team', { team })).status).toBe(200);
+  return b;
+}
+
+const draft = async () => {
+  const ana = (await authenticate(world.db, world.tokens.anaSpain))!;
+  return new Dashboards(world.services, ana).get('sales', 'draft');
+};
+
+const NEW_DETAIL = '<section data-block="Detail" data-width="half"><p class="muted">Detail moved to its own dashboard.</p></section>';
+
+let ana: Browser;
+let conversation = '';
+
+beforeAll(async () => {
+  world = await buildWorld();
+  app = createApp(world.services, {
+    host: '127.0.0.1',
+    locale: 'en-US',
+    ai: {
+      model: () => fakeModel(),
+      checkKey: async (key) => (key.includes('bad') ? { ok: false, reason: 'rejected', message: 'The API rejected this key.' } : { ok: true }),
+    },
+  }).app as unknown as Hono;
+  const who = (await authenticate(world.db, world.tokens.anaSpain))!;
+  await new Workspace(world.services, who).saveDataset(DATASET);
+  await new Dashboards(world.services, who).save({ name: 'sales', doc: sampleDashboard(), source: 'mcp' });
+  await addOrganizationAdmin(world.db, { organization: 'demo', email: 'ana@demo.com' });
+  ana = await signIn('ana@demo.com');
+});
+
+afterAll(async () => {
+  await world?.db.close();
+});
+
+describe('assistant settings', () => {
+  it('needs a key before anyone can chat', async () => {
+    const r = await ana.req('POST', '/api/chat', { dashboard: 'sales' });
+    expect(r.status).toBe(400);
+    expect(r.json.code).toBe('ai.not_configured');
+    expect((await ana.req('GET', '/api/ai/status')).json.enabled).toBe(false);
+  });
+
+  it('only organization admins see or change the settings', async () => {
+    const luis = await signIn('luis@demo.com');
+    expect((await luis.req('GET', '/api/admin/orgs/demo/ai')).status).toBe(404);
+    expect((await luis.req('PUT', '/api/admin/orgs/demo/ai', { api_key: KEY })).status).toBe(404);
+  });
+
+  it('checks a new key and refuses one the API rejects', async () => {
+    const r = await ana.req('PUT', '/api/admin/orgs/demo/ai', { api_key: 'sk-ant-bad-0123456789abcdef' });
+    expect(r.status).toBe(400);
+    expect(r.json.code).toBe('ai.key_rejected');
+    expect((await ana.req('PUT', '/api/admin/orgs/demo/ai', { api_key: 'too short' })).json.code).toBe('ai.bad_key');
+  });
+
+  it('stores the key sealed and never shows it again', async () => {
+    const r = await ana.req('PUT', '/api/admin/orgs/demo/ai', { api_key: KEY, team_monthly_limit_usd: 20 });
+    expect(r.status).toBe(200);
+    expect(r.json).toMatchObject({ configured: true, key_hint: '…cdef', model: 'claude-opus-5-5', team_monthly_limit_usd: 20 });
+    expect(r.text).not.toContain(KEY);
+    const stored = await world.db.query<{ api_key_sealed: string }>('SELECT api_key_sealed FROM organization_ai');
+    expect(stored[0]!.api_key_sealed).toMatch(/^v1:/);
+    expect(stored[0]!.api_key_sealed).not.toContain(KEY);
+    const view = await ana.req('GET', '/api/admin/orgs/demo/ai');
+    expect(view.text).not.toContain(KEY);
+    expect(view.json.teams.map((t: { team: string }) => t.team)).toEqual(['colombia', 'spain']);
+    // Changing the limit keeps the key.
+    expect((await ana.req('PUT', '/api/admin/orgs/demo/ai', { team_monthly_limit_usd: 25 })).json.key_hint).toBe('…cdef');
+    expect((await ana.req('PUT', '/api/admin/orgs/demo/ai', { team_monthly_limit_usd: -1 })).json.code).toBe('ai.bad_limit');
+  });
+});
+
+describe('a turn', () => {
+  it('reads the draft, changes one block, saves a draft marked as the assistant, and streams it all', async () => {
+    const created = await ana.req('POST', '/api/chat', { dashboard: 'sales' });
+    expect(created.status).toBe(200);
+    conversation = created.json.id;
+    replies.push(
+      {
+        content: [
+          { type: 'thinking', thinking: '', signature: 'sig-reasoning' },
+          { type: 'text', text: 'I will read the draft first.' },
+          { type: 'tool_use', id: 'toolu_1', name: 'get_dashboard', input: { name: 'sales', version: 'draft' } },
+        ],
+        stop_reason: 'tool_use',
+      },
+      {
+        content: [
+          { type: 'thinking', thinking: 'The detail table goes; a short note replaces it.', signature: 'sig-update' },
+          { type: 'tool_use', id: 'toolu_2', name: 'edit_dashboard_block', input: { name: 'sales', action: 'replace', block: 'Detail', html: NEW_DETAIL } },
+        ],
+        stop_reason: 'tool_use',
+      },
+      { content: [{ type: 'text', text: 'Done: the Detail block now shows a note.' }], stop_reason: 'end_turn' },
+    );
+    const before = (await draft()).version.number;
+    const r = await ana.say(conversation, 'Replace the detail table with a short note', {
+      dashboard: 'sales',
+      version: 'draft',
+      language: 'es',
+      filters: { period: 'last_7_days' },
+    });
+    expect(r.status).toBe(200);
+    const types = r.events.map((e) => e.type);
+    expect(types[0]).toBe('turn');
+    expect(types.at(-1)).toBe('done');
+    expect(r.events.filter((e) => e.type === 'tool').map((e) => e.name)).toEqual(['get_dashboard', 'edit_dashboard_block']);
+    expect(r.events.filter((e) => e.type === 'tool_done').every((e) => e.ok)).toBe(true);
+    expect(r.events.filter((e) => e.type === 'text').map((e) => e.delta).join('')).toContain('Done');
+    expect(r.events.find((e) => e.type === 'progress')?.delta).toContain('detail table goes');
+
+    const change = r.events.find((e) => e.type === 'change')!;
+    expect(change).toMatchObject({ dashboard: 'sales', from: before, to: before + 1 });
+    expect(change.blocks).toEqual({ added: [], changed: ['Detail'], removed: [], settings: false });
+
+    const after = await draft();
+    expect(after.version.number).toBe(before + 1);
+    expect(after.doc.html).toContain('Detail moved');
+    const source = await world.db.query<{ source: string }>(
+      'SELECT v.source FROM dashboard_versions v JOIN dashboards d ON d.id = v.dashboard_id WHERE d.slug = $1 AND v.version = $2',
+      ['sales', after.version.number],
+    );
+    expect(source[0]!.source).toBe('ai');
+  });
+
+  it('sends every request the same way: cached instructions, the same tools, streamed inputs, refusal fallback', async () => {
+    expect(seen).toHaveLength(3);
+    const tools = JSON.stringify(seen[0]!.tools);
+    for (const p of seen) {
+      expect(p.model).toBe('claude-opus-5-5');
+      expect(p.thinking).toMatchObject({ type: 'adaptive', display: 'updates' });
+      expect(p.system).toEqual([{ type: 'text', text: CHAT_SYSTEM_PROMPT, cache_control: { type: 'ephemeral' } }]);
+      expect(p.cache_control).toEqual({ type: 'ephemeral' });
+      expect(p.fallbacks).toBe('default');
+      expect(p.betas).toContain('server-side-fallback-2026-07-01');
+      expect(JSON.stringify(p.tools)).toBe(tools);
+      expect(p.tools!.every((t) => 'eager_input_streaming' in t && t.eager_input_streaming)).toBe(true);
+    }
+    expect(seen[0]!.tools!.map((t) => ('name' in t ? t.name : ''))).toContain('edit_dashboard_block');
+  });
+
+  it('only ever adds to the conversation: each request starts with the previous one, reasoning included', () => {
+    for (let i = 1; i < seen.length; i++) {
+      const prev = seen[i - 1]!.messages;
+      expect(JSON.stringify(seen[i]!.messages.slice(0, prev.length))).toBe(JSON.stringify(prev));
+    }
+    const first = seen[0]!.messages;
+    expect(first[0]).toEqual({ role: 'user', content: [{ type: 'text', text: 'Replace the detail table with a short note' }] });
+    expect(first[1]!.role).toBe('system');
+    expect(String(first[1]!.content)).toContain('"sales"');
+    expect(String(first[1]!.content)).toContain('Spanish (es)');
+    expect(String(first[1]!.content)).toContain('last_7_days');
+    const last = seen[2]!.messages;
+    expect(JSON.stringify(last)).toContain('sig-reasoning');
+    expect(last.at(-1)!.role).toBe('user');
+    expect(JSON.stringify(last.at(-1))).toContain('toolu_2');
+  });
+
+  it('shows the conversation again after a reload, with what changed', async () => {
+    const r = await ana.req('GET', `/api/chat/${conversation}`);
+    expect(r.status).toBe(200);
+    expect(r.json.dashboard).toBe('sales');
+    expect(r.json.title).toBe('Replace the detail table with a short note');
+    const kinds = r.json.items.map((i: { kind: string }) => i.kind);
+    expect(kinds).toEqual(['user', 'text', 'tool', 'progress', 'tool', 'text', 'change']);
+    expect(r.json.items.filter((i: { kind: string }) => i.kind === 'tool').every((i: { ok: boolean }) => i.ok)).toBe(true);
+    expect(r.json.items.at(-1)).toMatchObject({ kind: 'change', dashboard: 'sales', undoable: true, undone: false });
+    expect((await ana.req('GET', '/api/chat?dashboard=sales')).json.conversations[0].id).toBe(conversation);
+  });
+
+  it('is private to the person who wrote it', async () => {
+    const luis = await signIn('luis@demo.com');
+    expect((await luis.req('GET', `/api/chat/${conversation}`)).status).toBe(404);
+    expect((await luis.say(conversation, 'hello')).status).toBe(404);
+    expect((await luis.req('GET', '/api/chat')).json.conversations).toEqual([]);
+  });
+
+  it('undoes a turn as a new draft and tells the assistant', async () => {
+    const before = await draft();
+    const r = await ana.req('POST', `/api/chat/${conversation}/undo`, { turn: 1, dashboard: 'sales' });
+    expect(r.status).toBe(200);
+    expect(r.json.version).toBe(before.version.number + 1);
+    const now = await draft();
+    expect(now.doc.html).not.toContain('Detail moved');
+    expect(now.doc).toEqual(sampleDashboard() as unknown as typeof now.doc);
+    const t = await ana.req('GET', `/api/chat/${conversation}`);
+    expect(t.json.items.at(-1)).toMatchObject({ kind: 'change', undoable: false, undone: true });
+    expect((await ana.req('POST', `/api/chat/${conversation}/undo`, { turn: 1, dashboard: 'sales' })).json.code).toBe('chat.not_undoable');
+  });
+
+  it('keeps the earlier conversation word for word in the next turn and repeats the context only when it changes', async () => {
+    replies.push({ content: [{ type: 'text', text: 'Understood.' }], stop_reason: 'end_turn' });
+    const r = await ana.say(conversation, 'Thanks', { dashboard: 'sales', version: 'draft', language: 'es', filters: { period: 'last_7_days' } });
+    expect(r.events.at(-1)!.type).toBe('done');
+    const prev = seen[2]!.messages;
+    const now = seen[3]!.messages;
+    expect(JSON.stringify(now.slice(0, prev.length))).toBe(JSON.stringify(prev));
+    const added = now.slice(prev.length);
+    // The final answer of turn 1, the undo note, then the new message. The draft
+    // version changed, so the context is sent again.
+    expect(added.map((m) => m.role)).toEqual(['assistant', 'system', 'user', 'system']);
+    expect(String(added[1]!.content)).toContain('undid the changes');
+
+    replies.push({ content: [{ type: 'text', text: 'Yes.' }], stop_reason: 'end_turn' });
+    await ana.say(conversation, 'Still there?', { dashboard: 'sales', version: 'draft', language: 'es', filters: { period: 'last_7_days' } });
+    expect(seen[4]!.messages.slice(seen[3]!.messages.length).map((m) => m.role)).toEqual(['assistant', 'user']);
+  });
+});
+
+describe('when the model cannot finish', () => {
+  it('drops a declined answer and says so', async () => {
+    const c = (await ana.req('POST', '/api/chat', { dashboard: 'sales' })).json.id as string;
+    replies.push({ content: [{ type: 'text', text: 'Partial' }], stop_reason: 'refusal' });
+    const r = await ana.say(c, 'Something declined');
+    expect(r.events.find((e) => e.type === 'notice')?.code).toBe('refusal');
+    const t = await ana.req('GET', `/api/chat/${c}`);
+    expect(t.json.items.map((i: { kind: string }) => i.kind)).toEqual(['user']);
+  });
+
+  it('never runs a tool call that was cut off', async () => {
+    const c = (await ana.req('POST', '/api/chat', { dashboard: 'sales' })).json.id as string;
+    const before = (await draft()).version.number;
+    replies.push({
+      content: [{ type: 'tool_use', id: 'toolu_cut', name: 'edit_dashboard_block', input: { name: 'sales', action: 'remove', block: 'Detail' } }],
+      stop_reason: 'max_tokens',
+    });
+    const r = await ana.say(c, 'Remove the detail');
+    expect(r.events.find((e) => e.type === 'notice')?.code).toBe('truncated');
+    expect(r.events.some((e) => e.type === 'tool_done')).toBe(false);
+    expect((await draft()).version.number).toBe(before);
+  });
+
+  it('reports a tool error to the model instead of failing', async () => {
+    const c = (await ana.req('POST', '/api/chat', {})).json.id as string;
+    replies.push(
+      { content: [{ type: 'tool_use', id: 'toolu_x', name: 'get_dashboard', input: { name: 'does-not-exist' } }], stop_reason: 'tool_use' },
+      { content: [{ type: 'text', text: 'That dashboard does not exist.' }], stop_reason: 'end_turn' },
+    );
+    const r = await ana.say(c, 'Open does-not-exist');
+    expect(r.events.find((e) => e.type === 'tool_done')?.ok).toBe(false);
+    const sent = seen.at(-1)!.messages.at(-1)!;
+    expect(JSON.stringify(sent)).toContain('"is_error":true');
+  });
+});
+
+describe('spending', () => {
+  it('records what each response cost and shows the team its month', async () => {
+    const s = await ana.req('GET', '/api/ai/status');
+    expect(s.json.enabled).toBe(true);
+    // 1000 input tokens at $4/M and 100 output tokens at $20/M per response.
+    expect(s.json.used_usd).toBeCloseTo(seen.length * 0.006, 6);
+    expect(s.json.limit_usd).toBe(25);
+    const team = await ana.req('GET', '/api/admin/teams/demo/spain');
+    expect(team.json.ai.used_usd).toBeCloseTo(s.json.used_usd, 6);
+  });
+
+  it('stops before calling the model once the team reaches its monthly limit', async () => {
+    expect((await ana.req('PUT', '/api/admin/orgs/demo/teams/spain/ai', { limit_usd: 0.01 })).status).toBe(200);
+    const calls = seen.length;
+    const r = await ana.say(conversation, 'One more thing');
+    expect(r.events.find((e) => e.type === 'notice')?.code).toBe('limit');
+    expect(seen.length).toBe(calls);
+    expect((await ana.req('PUT', '/api/admin/orgs/demo/teams/spain/ai', { limit_usd: null })).status).toBe(200);
+    expect((await ana.req('GET', '/api/ai/status')).json).toMatchObject({ limit_usd: 25, default_limit: true });
+  });
+
+  it('prices a fallback attempt at its own model', () => {
+    const cost = costOf(
+      {
+        input_tokens: 0,
+        output_tokens: 0,
+        cache_creation_input_tokens: 0,
+        cache_read_input_tokens: 0,
+        iterations: [
+          { type: 'message', model: 'claude-opus-5-5', input_tokens: 1_000_000, output_tokens: 0, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 },
+          { type: 'fallback_message', model: 'claude-opus-5', input_tokens: 1_000_000, output_tokens: 0, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 },
+        ],
+      } as unknown as Parameters<typeof costOf>[0],
+      'claude-opus-5-5',
+    );
+    expect(cost.usd).toBeCloseTo(4 + 5, 6);
+  });
+});

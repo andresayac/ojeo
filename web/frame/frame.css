@@ -184,3 +184,17 @@ details[open] > summary { margin-bottom: 8px; }
 .pt-link { border: 0; background: transparent; padding: 0; font: inherit; font-size: 13px; color: var(--accent); cursor: pointer; }
 .pt-link:hover { text-decoration: underline; }
 .pt-table tfoot tr.pt-total td { font-weight: 600; border-top: 2px solid var(--line); border-bottom: 0; }
+
+/* Blocks the assistant just changed */
+.pt-block.pt-changed { position: relative; border-radius: 10px; box-shadow: 0 0 0 2px var(--accent), 0 0 0 6px var(--accent-soft); }
+.pt-block.pt-changed::after {
+  content: attr(data-changed-label);
+  position: absolute; top: 0; right: 16px;
+  padding: 1px 9px 2px; border-radius: 0 0 8px 8px;
+  background: var(--accent); color: var(--surface);
+  font: 600 11px/1.5 var(--font);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .pt-block.pt-changed { animation: pt-changed-in 0.9s ease-out; }
+  @keyframes pt-changed-in { from { box-shadow: 0 0 0 2px var(--accent), 0 0 0 14px var(--accent-soft); } }
+}

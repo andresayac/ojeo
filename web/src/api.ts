@@ -128,6 +128,78 @@ export interface TeamAdmin {
     datasets: number;
   }[];
   plugins: { name: string; title: string; description: string; version: string; builtin: boolean; enabled: boolean; components: string[] }[];
+  ai: AiUsage;
+}
+
+/** A team's assistant spending this month, in US dollars. */
+export interface AiUsage {
+  enabled: boolean;
+  used_usd: number;
+  limit_usd: number;
+  default_limit: boolean;
+}
+
+export interface OrganizationAi {
+  configured: boolean;
+  key_hint: string | null;
+  model: string;
+  team_monthly_limit_usd: number;
+  updated_at: string | null;
+  models: { id: string; label: string }[];
+  teams: { team: string; name: string; used_usd: number; limit_usd: number | null }[];
+}
+
+export interface BlockChanges {
+  added: string[];
+  changed: string[];
+  removed: string[];
+  settings: boolean;
+}
+
+export interface ChatChange {
+  dashboard: string;
+  title: string;
+  from: number;
+  to: number;
+  blocks: BlockChanges;
+}
+
+export type ChatItem =
+  | { kind: 'user'; turn: number; text: string }
+  | { kind: 'text'; turn: number; text: string }
+  | { kind: 'progress'; turn: number; text: string }
+  | { kind: 'tool'; turn: number; id: string; name: string; ok: boolean | null }
+  | ({ kind: 'change'; turn: number; undoable: boolean; undone: boolean } & ChatChange);
+
+export interface Conversation {
+  id: string;
+  title: string;
+  dashboard: string | null;
+  running: boolean;
+  items: ChatItem[];
+}
+
+/** What the server streams while the assistant works. */
+export type ChatEvent =
+  | { type: 'turn'; turn: number; conversation: string }
+  | { type: 'block'; kind: 'text' | 'progress' }
+  | { type: 'text'; delta: string }
+  | { type: 'progress'; delta: string }
+  | { type: 'tool'; id: string; name: string }
+  | { type: 'tool_done'; id: string; ok: boolean }
+  | ({ type: 'change' } & ChatChange)
+  | { type: 'usage'; used_usd: number; limit_usd: number }
+  | { type: 'notice'; code: string; message: string }
+  | { type: 'error'; code: string; message: string }
+  | { type: 'done'; turn: number };
+
+/** Where the person is, so the assistant knows what "this chart" means. */
+export interface ChatContext {
+  dashboard?: string;
+  version?: 'draft' | 'published';
+  tab?: string;
+  filters?: FilterValues;
+  language?: string;
 }
 
 export interface OrganizationAdmin {
@@ -207,6 +279,62 @@ export const admin = {
   deleteConnection: (team: string, name: string) => request<{ ok: true }>('DELETE', `${teamPath(team)}/connections/${enc(name)}`),
   setPlugin: (team: string, plugin: string, enabled: boolean) =>
     request<{ ok: true }>(enabled ? 'PUT' : 'DELETE', `${teamPath(team)}/plugins/${enc(plugin)}`),
+  organizationAi: (org: string) => request<OrganizationAi>('GET', `/api/admin/orgs/${enc(org)}/ai`),
+  saveOrganizationAi: (org: string, input: { api_key?: string; model?: string; team_monthly_limit_usd?: number }) =>
+    request<OrganizationAi>('PUT', `/api/admin/orgs/${enc(org)}/ai`, input),
+  removeOrganizationAi: (org: string) => request<{ ok: true }>('DELETE', `/api/admin/orgs/${enc(org)}/ai`),
+  setTeamAiLimit: (org: string, team: string, limit: number | null) =>
+    request<{ ok: true }>('PUT', `/api/admin/orgs/${enc(org)}/teams/${enc(team)}/ai`, { limit_usd: limit }),
+};
+
+/** Reads a server-sent event stream from a POST response, one event at a time. */
+async function readEvents(res: Response, onEvent: (e: ChatEvent) => void) {
+  const reader = res.body!.pipeThrough(new TextDecoderStream()).getReader();
+  let buffer = '';
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buffer += value;
+    let end: number;
+    while ((end = buffer.indexOf('\n\n')) >= 0) {
+      const chunk = buffer.slice(0, end);
+      buffer = buffer.slice(end + 2);
+      const data = chunk
+        .split('\n')
+        .filter((line) => line.startsWith('data:'))
+        .map((line) => line.slice(5).trimStart())
+        .join('\n');
+      if (data) onEvent(JSON.parse(data) as ChatEvent);
+    }
+  }
+}
+
+export const chat = {
+  status: () => request<AiUsage>('GET', '/api/ai/status'),
+  list: (dashboard?: string) =>
+    request<{ conversations: { id: string; title: string; dashboard: string | null; updated_at: string }[] }>(
+      'GET',
+      `/api/chat${dashboard ? `?dashboard=${enc(dashboard)}` : ''}`,
+    ),
+  create: (dashboard?: string) => request<{ id: string }>('POST', '/api/chat', dashboard ? { dashboard } : {}),
+  get: (id: string) => request<Conversation>('GET', `/api/chat/${enc(id)}`),
+  remove: (id: string) => request<{ ok: true }>('DELETE', `/api/chat/${enc(id)}`),
+  undo: (id: string, turn: number, dashboard: string) => request<{ dashboard: string; version: number }>('POST', `/api/chat/${enc(id)}/undo`, { turn, dashboard }),
+  /** Sends a message; the answer arrives as events until the turn is done. */
+  async send(id: string, text: string, context: ChatContext, onEvent: (e: ChatEvent) => void, signal: AbortSignal) {
+    const res = await fetch(`/api/chat/${enc(id)}/messages`, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ text, context }),
+      signal,
+    });
+    if (!res.ok || !res.body) {
+      const data = (await res.json().catch(() => ({}))) as { error?: string; code?: string; params?: Record<string, unknown> };
+      throw new ApiError(res.status, translateError(data.error ?? res.statusText, data.code, data.params));
+    }
+    await readEvents(res, onEvent);
+  },
 };
 
 export const account = {

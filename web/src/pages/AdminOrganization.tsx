@@ -4,6 +4,7 @@ import { t } from '../i18n';
 import { Link } from '../router';
 import { DeliveryNote, ErrorText, useAction, useLoad } from '../ui';
 import { PendingInvitations } from './AdminTeam';
+import { AssistantSettings } from './AdminAssistant';
 
 /** An organization: its admins and its teams. */
 export function AdminOrganization({ org, onChanged }: { org: string; onChanged: () => Promise<void> }) {
@@ -171,6 +172,8 @@ export function AdminOrganization({ org, onChanged }: { org: string; onChanged: 
           mail={data.mail}
         />
       </div>
+
+      <AssistantSettings org={org} />
     </section>
   );
 }
