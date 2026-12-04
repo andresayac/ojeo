@@ -4,7 +4,7 @@ An open source platform to build dashboards and analyze data with AI, with organ
 
 ## Status
 
-Delivery 1 done: the three phases, administration, password recovery and the Docker installation. Delivery 2 has started with the assistant next to the dashboard.
+Delivery 1 done: the three phases, administration, password recovery and the Docker installation. Delivery 2 is well under way: the assistant next to the dashboard, the analysis assistant, editing by selecting and touching, version history, team guides and certified datasets.
 
 **Delivery 2, the dashboard assistant**
 
@@ -21,6 +21,13 @@ Delivery 1 done: the three phases, administration, password recovery and the Doc
 - **Undo and redo** (buttons, Ctrl+Z, Ctrl+Y) any change made during the visit, by hand or by the assistant. Each one saves the earlier version as a new draft, so the history keeps everything. A change made on a draft that someone saved again in the meantime is refused instead of overwriting it.
 - **Analysis assistant.** From **Analysis** in the menu, or from a dashboard's panel ("Analyse the data"), a person asks a question about the team's data. The assistant investigates it in several steps, read-only: it checks each possible explanation with queries and answers with a conclusion, findings marked confirmed, likely or inconclusive, what it ruled out, what it could not check and the next step. Every query result is numbered evidence (E1, E2…) that the answer cites and the person can open (query and rows). Up to three small tables or charts, filtered, sorted and limited, are drawn with the dashboard components and can be expanded. Each question has a budget of steps, time and cost; near the end the assistant is asked to answer with what it has. A table or chart of an answer can be **pinned** to a dashboard the person can edit: its query becomes a dataset (with the answer's columns, conditions, order and limit) and a block at the end of the chosen tab of the draft.
 - From the card, the person asks about the selection or asks for a change to it. The assistant receives the exact piece of the page that was selected (read by the platform from the stored page, never from the browser) and can change only that piece with the `replace_in_dashboard` tool, instead of rewriting the block or the dashboard.
+- **Team guides** (Agent Skills format, `SKILL.md`). Team leads write instructions for the assistant in **Administration › Guides**: how to investigate a kind of question, which datasets hold the business rules, how the team names and formats things. Guides can be imported from and downloaded as `SKILL.md` files. Every member's assistant sees each guide's name and description and reads the whole guide (`read_guide`) when a request fits it; Claude over MCP sees them in `get_workspace`.
+- **Certified datasets.** In **Administration › Datasets**, leads see every dataset with the dashboards that use it, who changed it, its parameters and its query, and certify the ones whose rules they checked. The assistant and Claude get certified datasets first (`certified: true`) and are told to prefer them over new SQL. Changing the query of a certified dataset removes the certification until a lead checks it again. The selection card says when a figure comes from a certified dataset.
+- **Connection health.** Each connection in **Administration › Connections** shows whether its last query worked, when the last good one ran, how many queries ran and failed in the last day, their usual time and the last error.
+- **Versions over MCP.** Saving a page identical to the latest draft adds no version. `list_dashboard_versions` lists who saved each version, how and what it changed, and `get_dashboard` reads an earlier version by number (editors only).
+- **Limits.** Requests over 1 MB (8 MB on `/mcp`) are refused before being read. A person runs at most two assistant answers at once and a team six, so the monthly limit cannot be outrun in parallel; what a stopped or broken-off answer already used is counted.
+
+**Left for delivery 2:** the step-by-step creation wizard (CRE-1 to CRE-5; today a dashboard starts by describing it), value rules asked in words (CRE-12), design systems and the visual analysis format (TAB-16, TAB-17), file import (FUE-14), custom components and the plugin kit (CMP-7, CMP-8), the dashboard screenshot for the assistant (IA-9), a configurable result cache and datasets based on others (CON-3, CON-4), and the audit log (ORG-4, ANA-11).
 
 **Phase 1, MCP server and data**
 
@@ -191,6 +198,8 @@ CLICKHOUSE_TEST_URL=http://127.0.0.1:18123 CLICKHOUSE_TEST_USER=admin CLICKHOUSE
 | `src/workspace.ts` | What a person can do with data in their team |
 | `src/dashboards/` | Dashboard format, validation, drafts, publishing and data |
 | `src/ai/` | The assistant: settings and spending, conversations, the agent loop and its instructions |
+| `src/guides.ts`, `src/shared/skill.ts` | Team guides for the assistant and the `SKILL.md` format |
+| `src/catalog.ts` | The team's datasets as leads review them: where each is used, certification |
 | `src/shared/template.ts` | Template language shared by the server and the frame |
 | `src/http/` | Web API (including the assistant's streamed chat), static files and the sandboxed frame |
 | `src/connectors/` | Data connectors: ClickHouse now, MySQL next |
