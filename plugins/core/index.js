@@ -373,6 +373,8 @@
   // ---- pt-line-chart -------------------------------------------------------
 
   var MAX_LINES = 8;
+  /** The measure each chart shows, so drawing it again (to print it light) keeps the person's choice. */
+  var chosenMeasure = new WeakMap();
 
   platform.defineComponent('pt-line-chart', {
     render: function (ctx) {
@@ -391,7 +393,8 @@
       if (!table.rows.length) return empty(ctx);
       var current = null;
       if (choices.length) {
-        current = choices.filter(function (c) { return c.column === ys[0]; })[0] || choices[0];
+        var wanted = chosenMeasure.get(ctx.el) || ys[0];
+        current = choices.filter(function (c) { return c.column === wanted; })[0] || choices[0];
         var bar = document.createElement('div');
         bar.className = 'pt-switch';
         bar.setAttribute('role', 'group');
@@ -403,6 +406,7 @@
           b.addEventListener('click', function () {
             if (choice === current) return;
             current = choice;
+            chosenMeasure.set(ctx.el, choice.column);
             Array.prototype.forEach.call(bar.children, function (child) { child.setAttribute('aria-pressed', String(child === b)); });
             draw();
           });

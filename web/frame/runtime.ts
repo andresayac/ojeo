@@ -302,7 +302,18 @@ let tables = new Map<string, Table>();
 let filters: Record<string, DateRange> = {};
 let locale = 'en-US';
 let currency = DEFAULT_CURRENCY;
-let cleanups: (() => void)[] = [];
+/** What each drawn component asked to be undone before it is drawn again (its chart, its observers). */
+let cleanups = new Map<HTMLElement, (() => void)[]>();
+
+function runCleanups(list: (() => void)[] | undefined) {
+  for (const fn of list ?? []) {
+    try {
+      fn();
+    } catch {
+      // A component's cleanup failing must not stop the others.
+    }
+  }
+}
 
 // ---- column kinds ---------------------------------------------------------------
 
@@ -627,6 +638,8 @@ function drawComponent(el: HTMLElement, theme: Theme) {
     errorBox(el, translate('component.missing', { tag }));
     return;
   }
+  const undo: (() => void)[] = [];
+  cleanups.set(el, undo);
   const dataName = (attribute = 'data') => el.getAttribute(attribute) ?? undefined;
   const ctx: ComponentContext = {
     el,
@@ -676,7 +689,7 @@ function drawComponent(el: HTMLElement, theme: Theme) {
     onResize: (callback) => {
       const ro = new ResizeObserver(() => callback());
       ro.observe(el);
-      cleanups.push(() => ro.disconnect());
+      undo.push(() => ro.disconnect());
     },
     showError: (message) => errorBox(el, message),
     drill: (name, inputs, title) => openDrill(name, inputs, title),
@@ -694,7 +707,7 @@ function drawComponent(el: HTMLElement, theme: Theme) {
   }
   try {
     const cleanup = impl.render(ctx);
-    if (typeof cleanup === 'function') cleanups.push(cleanup);
+    if (typeof cleanup === 'function') undo.push(cleanup);
   } catch (err) {
     errorBox(el, translate('component.failed', { message: err instanceof Error ? err.message : String(err) }));
   }
@@ -1247,16 +1260,51 @@ function applyLook(look: Look, mode: 'light' | 'dark') {
   }
 }
 
+/** The theme and look the page is drawn in. */
+let shownMode: 'light' | 'dark' = 'light';
+let shownLook: Look = {};
+/** A print turned the dark page light; it goes back afterwards. */
+let printing = false;
+/** The components of the drawing on screen. */
+let drawn: HTMLElement[] = [];
+
+/** Draws one component again, in another theme: its own cleanups first. */
+function redraw(el: HTMLElement, theme: Theme) {
+  runCleanups(cleanups.get(el));
+  cleanups.delete(el);
+  el.textContent = '';
+  drawComponent(el, theme);
+}
+
+/**
+ * Printing from the dark theme: the style sheet turns the page light on paper,
+ * but drawings (charts) carry the colors they were drawn with, so they are drawn
+ * again in the light theme and back in the dark one after printing.
+ */
+function drawIn(mode: 'light' | 'dark') {
+  applyLook(shownLook, mode);
+  const theme = readTheme(mode);
+  for (const el of drawn) if (el.isConnected && el.querySelector('svg, canvas')) redraw(el, theme);
+}
+
+window.addEventListener('beforeprint', () => {
+  if (shownMode !== 'dark' || printing || !drawn.length) return;
+  printing = true;
+  drawIn('light');
+});
+
+window.addEventListener('afterprint', () => {
+  if (!printing) return;
+  printing = false;
+  drawIn(shownMode);
+});
+
 function render(msg: RenderMessage) {
-  for (const fn of cleanups) {
-    try {
-      fn();
-    } catch {
-      // ignore
-    }
-  }
-  cleanups = [];
+  for (const list of cleanups.values()) runCleanups(list);
+  cleanups = new Map();
   pending.length = 0;
+  drawn = [];
+  printing = false;
   locale = msg.locale || 'en-US';
   currency = isCurrency(msg.currency) ? msg.currency : DEFAULT_CURRENCY;
   filters = msg.filters ?? {};
@@ -1277,7 +1325,9 @@ function render(msg: RenderMessage) {
   barBlock = null;
   dropLine = null;
   const mode = msg.theme === 'dark' ? 'dark' : 'light';
-  applyLook(cleanLook(msg.look), mode);
+  shownMode = mode;
+  shownLook = cleanLook(msg.look);
+  applyLook(shownLook, mode);
 
   const template = new DOMParser().parseFromString(`<body>${msg.html}</body>`, 'text/html').body;
   const page = document.createElement('main');
@@ -1306,8 +1356,9 @@ function render(msg: RenderMessage) {
     reportHeight();
     return;
   }
-  const theme = readTheme(msg.theme === 'dark' ? 'dark' : 'light');
-  for (const el of pending) drawComponent(el, theme);
+  const theme = readTheme(mode);
+  drawn = pending.slice();
+  for (const el of drawn) drawComponent(el, theme);
   if (editing) markTypeable();
   markPicked(false);
   reportHeight();

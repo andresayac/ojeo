@@ -290,5 +290,26 @@ details[open] > summary { margin-bottom: 8px; }
 :root[data-density='compact'] .stack, :root[data-density='compact'] .row { gap: 6px; }
 :root[data-density='compact'] .table th, :root[data-density='compact'] .table td, :root[data-density='compact'] .pt-table th, :root[data-density='compact'] .pt-table td { padding: 5px 8px; }
 
-/* Printed (or saved as PDF): the page on white paper. */
-@media print { :root { --bg: #ffffff; } }
+/* Printed (or saved as PDF): the page on white paper, in the light theme's colors even
+   when it is shown dark. The frame also draws its charts again in light colors to print. */
+@media print {
+  :root, :root[data-theme='dark'] {
+    --bg: #ffffff;
+    --surface: #ffffff;
+    --sunken: #edeff2;
+    --ink: #15171b;
+    --muted: #585e68;
+    --line: #e2e5e9;
+    --accent: #047857;
+    --accent-soft: #e6f4ed;
+    --good: #047857;
+    --good-soft: #e6f4ed;
+    --bad: #b93d0a;
+    --bad-soft: #fdefe7;
+    --warn: #8a5a00;
+    --warn-soft: #fbf0d9;
+    --s1: #257de0; --s2: #f47230; --s3: #00b894; --s4: #f2a600; --s5: #ee7fac; --s6: #008a17; --s7: #6a4ce2; --s8: #ec4647;
+    --neutral: #b9b7af;
+    color-scheme: light;
+  }
+}
