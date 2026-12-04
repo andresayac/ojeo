@@ -47,7 +47,7 @@ Creating a report with the assistant, adjusting it, trusting its numbers and get
 
 **Share**
 
-- **Share by link.** **Share** on a published dashboard creates a link that opens it, read-only and with its filters, for someone without an account: it can last 7, 30 or 90 days or until revoked, and ask for a password (ten wrong ones lock it for a while). Its queries run as the person who created it, so it stops working when that person leaves the team, when the dashboard is archived or unpublished, and while the organization turns links off in **Administration**. The page does not show which datasets are behind it, and outsiders never see server details in errors. Each link shows how often and when it was last opened; creating and revoking them is recorded in the activity log.
+- **Share by link.** **Share** on a published dashboard creates a link that opens it, read-only and with its filters, for someone without an account: it can last 7, 30 or 90 days or until revoked, and ask for a password (ten tries in 15 minutes, counted as they arrive, lock it for a while). Its queries run as the person who created it, so it stops working when that person leaves the team, when the dashboard is archived or unpublished, and while the organization turns links off in **Administration**. The page does not show which datasets are behind it, and outsiders never see server details in errors. Each link shows how often and when it was last opened; creating and revoking them is recorded in the activity log.
 - **Export.** **Download** gives the page as a PDF (the browser's print dialog, without the controls) or as a PNG image, as it looks with its filters, and each data source as CSV. Shared pages offer the same.
 - **Keep the list tidy.** From **More** on a dashboard: duplicate it (a private copy of your own), move it to another area, or archive it. An archived dashboard leaves every list and cannot change; **Archived** on the home page lists them, to restore one or delete it for good (its owner, or a team lead). Team leads delete or rename, in **Administration › Datasets**, a dataset no dashboard uses. All of it is recorded in the activity log.
 - Web app: sign-in, active team switch, "Mine / Team / Shared with me" with search and areas, the dashboard viewer with filters, drafts and published versions, publishing for the team, and personal tokens to connect Claude.
@@ -81,16 +81,17 @@ Creating a report with the assistant, adjusting it, trusting its numbers and get
 
 - Installation admins create organizations and invite their admins; organization admins create and rename teams; team leads manage members, areas, connections and plugins.
 - People join by invitation. The link goes by email, or the admin copies it when the installation has no email.
-- Password recovery by email, or with a one-time link from an installation admin.
-- A team always keeps at least one lead, and an organization at least one admin.
-- Personal tokens tie a person to a team. They stop working when revoked or when the person leaves the team.
+- Password recovery by email, or with a one-time link from an installation admin. A new password closes the person's sessions and revokes their personal tokens. Eight wrong passwords in 15 minutes stop sign-in for that email until the time passes or the password is reset.
+- A team always keeps at least one lead, an organization at least one admin and the installation at least one installation admin, also when two people change roles at the same moment.
+- Personal tokens tie a person to a team. They stop working when revoked, when the person's password changes, or when the person leaves the team (leaving also revokes the share links they created in it and open invitations of their email to it; adding them again does not bring those back).
 - **Activity (audit log).** Organization admins see their organization's activity, team leads their team's (**Activity** tab): administration changes (people, roles, areas, connections, plugins, guides, certifications, assistant settings and budgets, invitations) with what was sent minus secrets, dashboards published, tokens for Claude created and revoked, and every question to the assistant with the tools it used and what it cost.
 - The web app speaks English and Spanish: each person picks the language (by default, the installation's `LOCALE`, then the browser's). Errors from the server are shown in that language, and emails go in the installation's language.
 
 **Install**
 
 - `docker compose up` in `deploy/` runs the platform with its PostgreSQL. On the first start it creates the installation admin named in `ADMIN_EMAIL` and logs a link to choose their password.
-- The container runs as an unprivileged user and only answers to the host name of `PUBLIC_URL`.
+- The container runs as an unprivileged user and only answers to the host name of `PUBLIC_URL` (plus localhost and any `ALLOWED_HOSTS`).
+- `/health` answers 200 when the server and its database answer, 503 otherwise. Once an hour the platform deletes ended sessions, old password links, invitations closed for 90 days and query logs older than 90 days.
 
 ## Install with Docker
 
@@ -98,7 +99,7 @@ Docker with Compose. From the `deploy` folder:
 
 ```bash
 cp .env.example .env
-# Fill in SECRET_KEY (openssl rand -base64 32), POSTGRES_PASSWORD, ADMIN_EMAIL and PUBLIC_URL.
+# Fill in SECRET_KEY (openssl rand -base64 32), POSTGRES_PASSWORD (openssl rand -hex 24), ADMIN_EMAIL and PUBLIC_URL.
 docker compose up -d
 docker compose logs app
 ```
@@ -115,10 +116,10 @@ Imported files are kept in the `app-data` volume (`/app/data/files`, one DuckDB 
 
 ## Try it (development)
 
-Node 22 or later.
+Node 22 or later and pnpm (`corepack enable` installs the version `package.json` names).
 
 ```bash
-npm install
+pnpm install
 npm run build:web
 npm run cli -- org create --name "My company" --id acme
 npm run cli -- team create --org acme --name "Sales"
@@ -188,16 +189,16 @@ Copy `.env.example` to `.env`.
 |---|---|
 | `HOST`, `PORT` | Where the server listens. Default `127.0.0.1:4000` |
 | `PUBLIC_URL` | Address people use, for links. Default `http://HOST:PORT` |
-| `ALLOWED_HOSTS` | Host names accepted when `HOST` is not local. Default: the host of `PUBLIC_URL`, plus localhost |
-| `DATABASE_URL` | PostgreSQL for the platform. Without it, the embedded one is used |
+| `ALLOWED_HOSTS` | Extra host names to answer to (comma separated), added to the host of `PUBLIC_URL` and localhost. Used when `HOST` is not local |
+| `DATABASE_URL` | PostgreSQL for the platform. Without it, the embedded one is used. The password can go in `PGPASSWORD` instead of the address (Docker Compose does that) |
 | `DATA_DIR` | Folder of the embedded database and the development key |
 | `SECRET_KEY` | Encryption key (32 bytes, base64). Required with `NODE_ENV=production` |
 | `PLUGINS_DIR` | Folder with the installed plugins. Default `./plugins` |
 | `TIMEZONE` | Time zone that defines "today" for date filters, for teams that set none. Default `UTC` |
-| `LOCALE` | Language of the installation (default interface language and emails) and number and date format in dashboards for teams that set none. Default `en-US` |
+| `LOCALE` | Language tag of the installation (`en-US`, `es-ES`; checked at start) (default interface language and emails) and number and date format in dashboards for teams that set none. Default `en-US` |
 | `CURRENCY` | Currency of money figures (ISO 4217, such as `EUR`, `COP` or `MXN`) for teams that set none. Default `USD`. Team leads set their team's in **Administration**, and a dashboard can set its own |
-| `SMTP_URL`, `MAIL_FROM` | Outgoing mail for invitations and password recovery, e.g. `smtps://user:password@smtp.example.com:465`. Without them, admins copy the links |
-| `ADMIN_EMAIL`, `ADMIN_NAME` | Installation admin created on start when missing; the log shows a link to choose their password |
+| `SMTP_URL`, `MAIL_FROM` | Outgoing mail for invitations and password recovery, e.g. `smtps://user:password@smtp.example.com:465` (percent-encode `#`, `@` and `/` in the password). Without them, admins copy the links |
+| `ADMIN_EMAIL`, `ADMIN_NAME` | Installation admin created on start while the installation has none; the log shows a link to choose their password |
 
 ## Plugins
 
@@ -214,7 +215,7 @@ docker run -d --name ch-test -p 127.0.0.1:18123:8123 -e CLICKHOUSE_USER=admin -e
 CLICKHOUSE_TEST_URL=http://127.0.0.1:18123 CLICKHOUSE_TEST_USER=admin CLICKHOUSE_TEST_PASSWORD=admin npm test
 ```
 
-`npm run typecheck` checks the server and the web app.
+`npm run typecheck` checks the server and the web app. `.github/workflows/ci.yml` runs all of it, the ClickHouse tests and a Docker build on every push.
 
 ## Where things are
 
