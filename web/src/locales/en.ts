@@ -452,7 +452,6 @@ export const en = {
   'dash.version.history': 'Earlier version',
 
   'dash.publish.busy': 'Publishing…',
-  'dash.loadingData': 'Loading the data…',
   'dash.loadingTab': 'Loading «{tab}»…',
   'dash.waited': '{n} s',
   'connect.confirmRevoke': 'Revoke the token {prefix}? Claude stops working with it right away.',

@@ -247,13 +247,10 @@ export function SharedView({ token, theme }: { token: string; theme: 'light' | '
 
           {error && <p className="form-error">{error}</p>}
           <div className={frameWrapClass(loading, Boolean(data))} aria-busy={loading}>
-            {/* The first time, the placeholders say it already; the note is for new data over the old. */}
+            {/* New data over the old: a line moves along the top (the bar above says it in words). */}
             {loading && data && (
-              <div className="frame-loading-dock">
-                <div className="frame-loading" role="status">
-                  <span className="spinner" aria-hidden="true" />
-                  <span>{t('dash.loadingData')}</span>
-                </div>
+              <div className="frame-progress" aria-hidden="true">
+                <span />
               </div>
             )}
             <DashboardFrame

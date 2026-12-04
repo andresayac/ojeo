@@ -1423,7 +1423,11 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
             <div className="dash-data">
               <span className="muted small" role="status">
                 {loading
-                  ? `${t('dash.loading')}${!data && waited >= 2 ? ` · ${t('dash.waited', { n: waited })}` : ''}`
+                  ? `${
+                      data && tabs.length > 1 && data.tab !== activeTab
+                        ? t('dash.loadingTab', { tab: tabs.find((x) => x.id === activeTab)?.label ?? '' })
+                        : t('dash.loading')
+                    }${waited >= 2 ? ` · ${t('dash.waited', { n: waited })}` : ''}`
                   : data
                     ? t('dash.updated', { time: new Date(data.loaded_at).toLocaleTimeString(dash.locale, { hour: '2-digit', minute: '2-digit' }) })
                     : ''}
@@ -1439,7 +1443,7 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
                 }}
                 disabled={loading}
               >
-                <Icon icon={RefreshCw} />
+                <Icon icon={RefreshCw} {...(loading ? { className: 'spin' } : {})} />
               </button>
               <ExportMenu
                 sources={loadedSources.map((s) => ({ id: s, label: dash.doc.data?.[s]?.label ?? s }))}
@@ -1456,18 +1460,10 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
 
           {error && <p className="form-error">{error}</p>}
           <div className={frameWrapClass(loading, Boolean(data))} aria-busy={loading}>
-            {/* The first time, the placeholders say it already; the note is for new data over the old. */}
+            {/* New data over the old: a line moves along the top (the bar above says it in words). */}
             {loading && data && (
-              <div className="frame-loading-dock">
-                <div className="frame-loading" role="status">
-                  <span className="spinner" aria-hidden="true" />
-                  <span>
-                    {tabs.length > 1 && data?.tab !== activeTab
-                      ? t('dash.loadingTab', { tab: tabs.find((x) => x.id === activeTab)?.label ?? '' })
-                      : t('dash.loadingData')}
-                    {waited >= 2 ? ` · ${t('dash.waited', { n: waited })}` : ''}
-                  </span>
-                </div>
+              <div className="frame-progress" aria-hidden="true">
+                <span />
               </div>
             )}
             <DashboardFrame

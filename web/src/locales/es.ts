@@ -454,7 +454,6 @@ export const es: Record<MessageKey, string> = {
   'dash.version.history': 'Versión anterior',
 
   'dash.publish.busy': 'Publicando…',
-  'dash.loadingData': 'Cargando los datos…',
   'dash.loadingTab': 'Cargando «{tab}»…',
   'dash.waited': '{n} s',
   'connect.confirmRevoke': '¿Revocar el token {prefix}? Claude deja de funcionar con él en ese momento.',

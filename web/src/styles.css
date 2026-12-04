@@ -528,16 +528,13 @@ a.auth-fine { color: var(--accent); }
 .hist-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .hist-changes { color: var(--ink); overflow-wrap: anywhere; }
 
-/* Waiting for a dashboard's data: a note that stays in view under the page's bar while it scrolls. */
-.frame-loading-dock { position: sticky; top: calc(var(--topbar-height) + 12px); z-index: 5; height: 0; display: flex; justify-content: center; pointer-events: none; }
-.frame-loading {
-  margin-top: 12px; animation: frame-loading-in 0.2s ease 0.4s both;
-  display: inline-flex; align-items: center; gap: 10px; padding: 8px 14px;
-  background: var(--surface); color: var(--ink); border: 1px solid var(--line); border-radius: var(--radius-md);
-  box-shadow: var(--shadow-md); font-size: 13px; white-space: nowrap;
-}
-@keyframes frame-loading-in { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: none; } }
-@media (prefers-reduced-motion: reduce) { .frame-loading { animation: none; } .frame-wrap.is-refreshing .dash-frame { filter: none; } }
+/* New data on the way: a slim line moving along the top of the dashboard, kept in view under the
+   page's bar while it scrolls. It shows after a moment, so quick answers do not flicker. */
+.frame-progress { position: sticky; top: var(--topbar-height); z-index: 5; height: 2px; margin-bottom: -2px; overflow: hidden; border-radius: 2px; background: var(--accent-soft); pointer-events: none; animation: frame-progress-in 0.2s ease 0.4s both; }
+.frame-progress span { display: block; width: 32%; height: 100%; border-radius: inherit; background: var(--accent); animation: frame-progress 1.3s cubic-bezier(0.4, 0, 0.2, 1) infinite; }
+@keyframes frame-progress { from { transform: translateX(-100%); } to { transform: translateX(320%); } }
+@keyframes frame-progress-in { from { opacity: 0; } to { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .frame-progress span { width: 100%; opacity: 0.5; animation: none; } .frame-wrap.is-refreshing .dash-frame { filter: none; } }
 .spinner { width: 14px; height: 14px; border-radius: 50%; border: 2px solid var(--accent-soft); border-top-color: var(--accent); animation: spin 0.8s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .spinner { animation-duration: 2.4s; } }
@@ -1044,7 +1041,7 @@ a.auth-fine { color: var(--accent); }
 @media print {
   @page { margin: 12mm; }
   body { background: #fff; }
-  .sidebar, .topbar, .dash-top, .inspector, .studio-outline, .strip, .dash-data, .shared-top, .shared-foot, .frame-loading, .dash-tabs button[aria-selected='false'], .form-error { display: none !important; }
+  .sidebar, .topbar, .dash-top, .inspector, .studio-outline, .strip, .dash-data, .shared-top, .shared-foot, .frame-progress, .dash-tabs button[aria-selected='false'], .form-error { display: none !important; }
   .shell, .shell-body, .dash, .dash.has-inspector, .dash.is-editing { display: block; height: auto; min-height: 0; overflow: visible; background: #fff; }
   .content { overflow: visible; border: 0; border-radius: 0; }
   .dash-body, .page, .page.wide { max-width: none; padding: 0; }
