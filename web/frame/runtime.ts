@@ -1470,7 +1470,10 @@ window.addEventListener('beforeprint', () => {
 window.addEventListener('afterprint', () => {
   if (!printing) return;
   printing = false;
-  drawIn(shownMode);
+  // The colors are read from the style sheet: wait until it is no longer the one for paper.
+  const paper = window.matchMedia('print');
+  if (paper.matches) paper.addEventListener('change', () => drawIn(shownMode), { once: true });
+  else drawIn(shownMode);
 });
 
 function render(msg: RenderMessage) {
