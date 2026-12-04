@@ -42,7 +42,7 @@
         },
         "format": {
           "type": "format",
-          "description": "How to show the number."
+          "description": "How to show the number. For money: money or money0 in the page's currency, money:EUR for a fixed one, or money:currency to take each row's currency from that column. A figure over rows in several currencies shows \"Mixed currencies\" instead of a sum."
         },
         "note": {
           "type": "string",
@@ -152,7 +152,7 @@
         },
         "format": {
           "type": "format",
-          "description": "How to show the values."
+          "description": "How to show the values. For money: money or money0 in the page's currency, money:EUR for a fixed one, or money:currency to take each row's currency from that column. Amounts in several currencies are not drawn on one scale."
         },
         "title": {
           "type": "string",
@@ -206,7 +206,7 @@
         },
         "format": {
           "type": "format",
-          "description": "How to show the values."
+          "description": "How to show the values. For money: money or money0 in the page's currency, money:EUR for a fixed one, or money:currency to take each row's currency from that column. Amounts in several currencies are not drawn on one scale."
         },
         "title": {
           "type": "string",
@@ -247,7 +247,7 @@
         },
         "formats": {
           "type": "string",
-          "description": "Formats per column, e.g. leads:num,rate:pct,cost:eur."
+          "description": "Formats per column, e.g. leads:num,rate:pct,cost:money:currency (each row in the currency of its currency column). Totals never add up rows in different currencies."
         },
         "search": {
           "type": "boolean",
@@ -363,7 +363,7 @@
         },
         "format": {
           "type": "format",
-          "description": "How to show the values. Default: num."
+          "description": "How to show the values. Default: num. For money: money or money0 in the page's currency, money:EUR for a fixed one, or money:currency to take each row's currency from that column. Branches that mix currencies show \"Mixed currencies\"."
         },
         "open-levels": {
           "type": "number",

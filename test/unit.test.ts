@@ -220,6 +220,9 @@ describe('template language', () => {
     expect(formatValue(1234.5, 'money', 'en-US', 'MXN')).toBe('MX$1,234.50');
     expect(formatValue(1234.5, 'money0', 'en-US', 'GBP')).toBe('£1,235');
     expect(formatValue(1234.5, 'money', 'en-US')).toBe('$1,234.50');
+    // Each currency keeps its usual decimals.
+    expect(formatValue(1520000.5, 'money', 'en-US', 'COP')).toBe('COP 1,520,001');
+    expect(formatValue(1520000.5, 'money', 'en-US', 'JPY')).toBe('¥1,520,001');
     expect(formatValue(1234.5, 'eur', 'en-US', 'MXN')).toBe('€1,234.50');
     expect(isCurrency('COP')).toBe(true);
     expect(isCurrency('cop')).toBe(false);
@@ -227,5 +230,23 @@ describe('template language', () => {
     expect(aggregate([1, '2', null, 3], 'sum')).toBe(6);
     expect(aggregate([1, 2, 3], 'avg')).toBe(2);
     expect(aggregate(['a', null, 'b'], 'count')).toBe(2);
+  });
+});
+
+describe('money in many currencies', () => {
+  it('reads a currency fixed or from a column, and nothing else', async () => {
+    const { parseFormatSpec, currencyCodes } = await import('../src/shared/template.js');
+    expect(parseFormatSpec('money')).toEqual({ format: 'money' });
+    expect(parseFormatSpec('money0:COP')).toEqual({ format: 'money0', currency: { code: 'COP' } });
+    expect(parseFormatSpec('money:currency')).toEqual({ format: 'money', currency: { path: ['currency'] } });
+    expect(parseFormatSpec('money:r.currency')).toEqual({ format: 'money', currency: { path: ['r', 'currency'] } });
+    expect(parseFormatSpec('num:EUR')).toBeNull();
+    expect(parseFormatSpec('money:EU')).toBeNull();
+    expect(parseFormatSpec('money:a.b.c')).toBeNull();
+    expect(parseFormatSpec('money:EUR:x')).toBeNull();
+    expect(parseBinding('r.spend', '|money:r.currency')).toEqual({ path: ['r', 'spend'], format: 'money', currency: { path: ['r', 'currency'] } });
+    expect(parseBinding('t.spend', '|sum|money0:MXN')).toEqual({ path: ['t', 'spend'], aggregate: 'sum', format: 'money0', currency: { code: 'MXN' } });
+    expect(parseBinding('t.spend', '|pct:EUR')).toMatch(/Only money and money0 take a currency/);
+    expect(currencyCodes([{ c: 'cop' }, { c: 'EUR' }, { c: 'COP' }, { c: null }, { c: 'euros' }], 'c')).toEqual(['COP', 'EUR']);
   });
 });

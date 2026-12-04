@@ -58,6 +58,13 @@ Formats: ${formats}.
 Bindings work in text, in title and style attributes (style="width: {{r.share}}%") and in text attributes of components.
 Columns must have plain names (letters, digits, underscore): alias them in the dataset SQL.
 
+## Money and currencies
+
+money and money0 show amounts in the page's currency ("currency" in the document, else the team's). A team may work in many countries, so one page can hold many currencies:
+- When the data has several currencies, the dataset returns each row's ISO code in a column (currency) next to the amounts, and the page reads it: {{r.spend|money:r.currency}} in a loop, formats="spend:money:currency" in pt-table, format="money:currency" in other components. A fixed currency: money:COP.
+- Never add up amounts in different currencies. Aggregates, totals and tree branches over rows in several currencies show "Mixed currencies" instead of a number, and charts of them are not drawn. Show one figure per currency (a row per currency, a tab or a filter per country), or convert in the dataset SQL with the team's exchange rates (say which rates and which date in "assumptions").
+- Ratios between amounts of the same row (cost per sale) are fine; compute them per currency, never across currencies.
+
 ## Loops and rules
 
 data-each="r in source"                                   repeats the element for every row

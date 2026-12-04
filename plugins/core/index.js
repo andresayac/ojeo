@@ -53,6 +53,23 @@
     ctx.el.appendChild(h);
   }
 
+  /** A money format may read each row's currency; older frames only know plain formats. */
+  function fixFormat(ctx, format, rows) {
+    return ctx.resolveFormat ? ctx.resolveFormat(format, rows) : format;
+  }
+
+  function currenciesOf(ctx, format, rows) {
+    return ctx.currencies ? ctx.currencies(format, rows) : [];
+  }
+
+  /** Amounts in several currencies are never drawn on one scale. */
+  function mixedCurrencies(ctx) {
+    var box = document.createElement('div');
+    box.className = 'pt-error';
+    box.textContent = ctx.t('money.mixedChart');
+    ctx.el.appendChild(box);
+  }
+
   function empty(ctx, message) {
     var p = document.createElement('div');
     p.className = 'pt-empty';
@@ -99,7 +116,7 @@
    * colour says whether it is better (better="up" or "down"); changes under
    * 5 %, or with better="none", stay grey.
    */
-  function delta(ctx, current, previous, better, format) {
+  function delta(ctx, current, previous, better, format, rows) {
     var cur = toNumber(current);
     var prev = toNumber(previous);
     if (cur === null || prev === null || prev === 0) return null;
@@ -109,7 +126,7 @@
     var span = document.createElement('span');
     span.className = 'pt-delta ' + tone;
     span.textContent = (change > 0 ? '▲ ' : change < 0 ? '▼ ' : '') + ctx.format(Math.abs(change), 'ratio');
-    span.title = ctx.t('kpi.previous') + ': ' + ctx.format(prev, format);
+    span.title = ctx.t('kpi.previous') + ': ' + ctx.format(prev, format, rows);
     return span;
   }
 
@@ -124,8 +141,10 @@
 
   /** Axis labels: compact for plain numbers, the chosen format for money and percentages. */
   function axisFormat(ctx, format) {
-    var keep = format === 'pct' || format === 'ratio' || format === 'money' || format === 'money0' || format === 'eur' || format === 'usd';
-    return function (v) { return ctx.format(v, keep ? format : 'compact'); };
+    var keep = /^(pct|ratio|money0?|eur|usd)(:|$)/.test(format || '');
+    // Axis labels of money in whole units.
+    var axis = keep ? (format || '').replace(/^money(?=:|$)/, 'money0').replace(/^eur$/, 'eur0') : 'compact';
+    return function (v) { return ctx.format(v, axis); };
   }
 
   function baseOption(ctx) {
@@ -193,6 +212,8 @@
       var table = ctx.data();
       var column = ctx.attr('value');
       var value = table ? aggregate(table.rows.map(function (r) { return r[column]; }), ctx.attr('aggregate') || 'first') : null;
+      // The rows the figure covers: their currency, when the format reads it from a column.
+      var covered = table ? ((ctx.attr('aggregate') || 'first') === 'first' ? table.rows.slice(0, 1) : table.rows) : [];
       var card = document.createElement('div');
       card.className = 'kpi';
       var label = document.createElement('span');
@@ -201,7 +222,7 @@
       var number = document.createElement('span');
       var tone = ctx.attr('tone');
       number.className = 'kpi-value' + (tone === 'good' || tone === 'bad' || tone === 'warn' ? ' ' + tone : '');
-      number.textContent = ctx.format(value, ctx.attr('format'));
+      number.textContent = ctx.format(value, ctx.attr('format'), covered);
       card.appendChild(label);
       card.appendChild(number);
       var drill = ctx.attr('drill');
@@ -216,7 +237,7 @@
         var previous = aggregate(table.rows.map(function (r) { return r[compareCol]; }), agg);
         var cmpCol = ctx.attr('compare-value');
         var current = cmpCol ? aggregate(table.rows.map(function (r) { return r[cmpCol]; }), agg) : value;
-        var d = delta(ctx, current, previous, ctx.attr('better') || 'none', ctx.attr('compare-format') || ctx.attr('format'));
+        var d = delta(ctx, current, previous, ctx.attr('better') || 'none', ctx.attr('compare-format') || ctx.attr('format'), covered);
         if (d) {
           var line = document.createElement('span');
           line.className = 'kpi-compare';
@@ -261,6 +282,8 @@
       var limit = ctx.number('limit', 0);
       if (limit > 0) rows = rows.slice(0, limit);
       if (!rows.length) return empty(ctx);
+      format = fixFormat(ctx, format, rows);
+      if (format === null) return mixedCurrencies(ctx);
       var chart = startChart(ctx);
       if (!chart) return;
       var c = ctx.theme.color;
@@ -343,7 +366,7 @@
       // choices="spend:Spend:eur, clicks:Clicks:int": a switch picks which column is drawn.
       var choices = ctx.list('choices').map(function (item) {
         var parts = item.split(':');
-        return { column: parts[0].trim(), label: (parts[1] || parts[0]).trim(), format: (parts[2] || '').trim() || format };
+        return { column: parts[0].trim(), label: (parts[1] || parts[0]).trim(), format: parts.slice(2).join(':').trim() || format };
       });
       addTitle(ctx);
       if (!table.rows.length) return empty(ctx);
@@ -378,8 +401,22 @@
         }
         drawLines();
       }
+      var mixedNote = null;
       function drawLines() {
       var c = ctx.theme.color;
+      // A measure in several currencies is not drawn on one scale.
+      var fixed = fixFormat(ctx, format, table.rows);
+      if (mixedNote) mixedNote.remove();
+      mixedNote = null;
+      if (fixed === null) {
+        chart.clear();
+        mixedNote = document.createElement('div');
+        mixedNote.className = 'pt-error';
+        mixedNote.textContent = ctx.t('money.mixedChart');
+        ctx.el.appendChild(mixedNote);
+        return;
+      }
+      format = fixed;
       var categories = [];
       var index = {};
       table.rows.forEach(function (r) {
@@ -532,9 +569,21 @@
         sumCols.forEach(function (c) {
           t[c] = rows.reduce(function (acc, r) { return acc + (toNumber(r[c]) || 0); }, 0);
         });
+        // A column of money in several currencies has no total; one in a single currency keeps it.
+        var mixed = {};
+        sumCols.forEach(function (c) {
+          var spec = formats[c] && formats[c].split(':');
+          var codes = currenciesOf(ctx, formats[c], rows);
+          if (codes.length > 1) {
+            mixed[c] = true;
+            t[c] = ctx.t('money.mixed');
+          } else if (spec && spec.length === 2 && !/^[A-Z]{3}$/.test(spec[1]) && codes[0]) {
+            t[spec[1]] = codes[0];
+          }
+        });
         ratioDefs.forEach(function (d) {
           var den = toNumber(t[d.den]);
-          t[d.name] = den ? (toNumber(t[d.num]) || 0) / den * d.factor : null;
+          t[d.name] = mixed[d.num] || mixed[d.den] ? null : den ? (toNumber(t[d.num]) || 0) / den * d.factor : null;
         });
         t[columns[0]] = (ctx.attr('totals-label') || ctx.t('table.total')).replace('{n}', ctx.format(rows.length, 'int'));
         return t;
@@ -665,7 +714,7 @@
               tr.appendChild(td);
               return;
             }
-            var text = ci === 0 && computed ? String(r[col]) : ctx.format(r[col], formats[col]);
+            var text = ci === 0 && computed ? String(r[col]) : ctx.format(r[col], formats[col], r);
             if (chips[col] && r[col] !== null && r[col] !== undefined && r[col] !== '') {
               var chip = document.createElement('span');
               chip.className = 'chip';
@@ -685,7 +734,7 @@
             }
             var cmp = compares[col];
             if (cmp) {
-              var d = delta(ctx, r[col], r[cmp.previous], cmp.better, formats[col]);
+              var d = delta(ctx, r[col], r[cmp.previous], cmp.better, formats[col], r);
               if (d) {
                 td.appendChild(document.createElement('br'));
                 td.appendChild(d);
@@ -746,22 +795,24 @@
       }
 
       // Build the tree in the order rows arrive.
-      var root = { label: rootLabel || '', value: 0, children: [], index: {}, depth: 0, key: 'root' };
+      var root = { label: rootLabel || '', value: 0, children: [], index: {}, depth: 0, key: 'root', rows: [] };
       table.rows.forEach(function (r) {
         var v = toNumber(r[valueCol]) || 0;
         var node = root;
         node.value += v;
+        node.rows.push(r);
         levels.forEach(function (col) {
           var label = r[col];
           if (label === null || label === undefined || label === '') return;
           label = String(label);
           var child = node.index[label];
           if (!child) {
-            child = { label: label, value: 0, children: [], index: {}, depth: node.depth + 1, key: node.key + '/' + label, parent: node };
+            child = { label: label, value: 0, children: [], index: {}, depth: node.depth + 1, key: node.key + '/' + label, parent: node, rows: [] };
             node.index[label] = child;
             node.children.push(child);
           }
           child.value += v;
+          child.rows.push(r);
           node = child;
         });
       });
@@ -832,6 +883,11 @@
 
       var total = root.value;
       var max = Math.max(total, 1);
+      var mixedCache = {};
+      function isMixed(node) {
+        if (!(node.key in mixedCache)) mixedCache[node.key] = currenciesOf(ctx, format, node.rows).length > 1;
+        return mixedCache[node.key];
+      }
       function draw() {
         tbody.textContent = '';
         function addRow(node, depth) {
@@ -863,10 +919,12 @@
           label.appendChild(text);
           td.appendChild(label);
           tr.appendChild(td);
-          var parentValue = node.parent ? node.parent.value : null;
-          [ctx.format(node.value, format),
-           total ? ctx.format(node.value / total, 'ratio') : '–',
-           node.parent && node.parent !== root || (node.parent === root && rootLabel) ? (parentValue ? ctx.format(node.value / parentValue, 'ratio') : '–') : ''
+          // Shares of a total that mixes currencies mean nothing: they show as –.
+          var parentValue = node.parent && !isMixed(node.parent) ? node.parent.value : null;
+          var shareOfAll = total && !isMixed(root) && !isMixed(node);
+          [ctx.format(node.value, format, node.rows),
+           shareOfAll ? ctx.format(node.value / total, 'ratio') : '–',
+           node.parent && node.parent !== root || (node.parent === root && rootLabel) ? (parentValue && !isMixed(node) ? ctx.format(node.value / parentValue, 'ratio') : '–') : ''
           ].forEach(function (value, i) {
             var c = document.createElement('td');
             c.className = 'num';
@@ -890,7 +948,8 @@
           fill.style.background = colorOf(node);
           if (depth > branchDepth) fill.style.opacity = '0.65';
           track.appendChild(fill);
-          barCell.appendChild(track);
+          // Bars of amounts in different currencies cannot share a scale.
+          if (!isMixed(root)) barCell.appendChild(track);
           tr.appendChild(barCell);
           tbody.appendChild(tr);
           if (!collapsed[node.key]) node.children.forEach(function (child) { addRow(child, depth + 1); });

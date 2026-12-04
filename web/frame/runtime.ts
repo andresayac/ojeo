@@ -24,8 +24,12 @@ import {
   type Format,
   ACCENTS,
   cleanLook,
+  currencyCodes,
   DEFAULT_CURRENCY,
   isCurrency,
+  MONEY_FORMATS,
+  parseFormatSpec,
+  type FormatSpec,
   type Look,
 } from '../../src/shared/template.js';
 
@@ -85,7 +89,17 @@ export interface ComponentContext {
   data(attribute?: string): Table | undefined;
   /** Evaluates a condition such as "leads == 0" against one row of data. */
   test(condition: string, row: Record<string, unknown>): boolean;
-  format(value: unknown, format?: string): string;
+  /**
+   * Formats a value. money and money0 may name their currency: "money:EUR", or
+   * "money:currency" to read it from that column of `rows` (the row of the value,
+   * or every row an aggregate covers). Rows in several currencies give "Mixed
+   * currencies" instead of a figure that adds them up.
+   */
+  format(value: unknown, format?: string, rows?: Record<string, unknown> | Record<string, unknown>[]): string;
+  /** The currencies a money format uses over some rows: one code, several, or none for other formats. */
+  currencies(format: string | undefined, rows: Record<string, unknown>[]): string[];
+  /** A format with its currency fixed for these rows ("money:COP"), or null when they mix currencies. */
+  resolveFormat(format: string | undefined, rows: Record<string, unknown>[]): string | undefined | null;
   theme: Theme;
   locale: string;
   /** Shared libraries the frame provides. */
@@ -152,6 +166,8 @@ const MESSAGES: Record<string, Record<string, string>> = {
     'table.showAll': 'Show all {n} rows',
     'table.download': 'Download CSV',
     'table.total': 'Total ({n} rows)',
+    'money.mixed': 'Mixed currencies',
+    'money.mixedChart': 'These amounts are in several currencies, so they are not drawn together. Show each currency apart, or convert them to one in the dataset.',
     'tree.expandAll': 'Expand all',
     'tree.collapseAll': 'Collapse all',
     'tree.expand': 'Expand {label}',
@@ -189,6 +205,8 @@ const MESSAGES: Record<string, Record<string, string>> = {
     'table.showAll': 'Ver las {n} filas',
     'table.download': 'Descargar CSV',
     'table.total': 'Total ({n} filas)',
+    'money.mixed': 'Varias monedas',
+    'money.mixedChart': 'Estos importes están en varias monedas, así que no se dibujan juntos. Muestra cada moneda por separado o conviértelas a una en el dataset.',
     'tree.expandAll': 'Desplegar todo',
     'tree.collapseAll': 'Plegar todo',
     'tree.expand': 'Desplegar {label}',
@@ -288,8 +306,46 @@ function fill(text: string, scope: Scope, mode: 'text' | 'style' | 'value' = 'te
     if (typeof b === 'string') return '';
     const value = lookup(b.path, scope, b.aggregate);
     if (mode !== 'text' && !b.format) return value === null || value === undefined ? (mode === 'style' ? '0' : '') : String(value);
-    return formatValue(value, b.format, locale, currency);
+    let code = currency;
+    if (b.currency && 'code' in b.currency) code = b.currency.code;
+    else if (b.currency) {
+      const codes = bindingCurrencies(b.currency.path, scope, b.aggregate ? b.path[0] : undefined);
+      // Amounts in different currencies are never added up into one figure.
+      if (codes.length > 1) return mode === 'text' ? translate('money.mixed') : '';
+      if (codes[0]) code = codes[0];
+    }
+    return formatValue(value, b.format, locale, code);
   });
+}
+
+/**
+ * The currencies a binding's currency column gives: the loop row's, or, when the
+ * binding adds up the same data source, those of every row it adds up.
+ */
+function bindingCurrencies(path: string[], scope: Scope, aggregated: string | undefined): string[] {
+  const [head, column] = path as [string, string];
+  const row = scope.get(head);
+  if (row) return currencyCodes([row], column);
+  const table = tables.get(head);
+  if (!table || table.error) return [];
+  return currencyCodes(aggregated === head ? table.rows : table.rows.slice(0, 1), column);
+}
+
+/** The currencies of a component's money format over some rows. */
+function formatCurrencies(spec: FormatSpec | null, rows: Record<string, unknown>[]): string[] {
+  if (!spec || !MONEY_FORMATS.includes(spec.format)) return [];
+  if (!spec.currency) return [currency];
+  if ('code' in spec.currency) return [spec.currency.code];
+  const codes = currencyCodes(rows, spec.currency.path.at(-1)!);
+  return codes.length ? codes : [currency];
+}
+
+function componentFormat(value: unknown, format: string | undefined, rows?: Record<string, unknown> | Record<string, unknown>[]): string {
+  const spec = format ? parseFormatSpec(format) : null;
+  if (!spec) return formatValue(value, undefined, locale, currency);
+  const codes = formatCurrencies(spec, Array.isArray(rows) ? rows : rows ? [rows] : []);
+  if (codes.length > 1) return translate('money.mixed');
+  return formatValue(value, spec.format, locale, codes[0] ?? currency);
 }
 
 function test(condition: string | null, scope: Scope): boolean {
@@ -431,7 +487,14 @@ function drawComponent(el: HTMLElement, theme: Theme) {
       const name = dataName(attribute);
       return name ? tables.get(name) : undefined;
     },
-    format: (value, format) => formatValue(value, format && isFormat(format) ? (format as Format) : undefined, locale, currency),
+    format: componentFormat,
+    currencies: (format, rows) => formatCurrencies(format ? parseFormatSpec(format) : null, rows),
+    resolveFormat: (format, rows) => {
+      const spec = format ? parseFormatSpec(format) : null;
+      if (!spec || !MONEY_FORMATS.includes(spec.format)) return format;
+      const codes = formatCurrencies(spec, rows);
+      return codes.length > 1 ? null : `${spec.format}:${codes[0] ?? currency}`;
+    },
     test: (condition, row) => {
       const c = parseCondition(condition);
       if (!c) return false;

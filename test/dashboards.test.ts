@@ -58,6 +58,20 @@ describe('validateDashboard', () => {
     expect(r.blocks).toEqual(['Summary', 'By campaign', 'Detail']);
   });
 
+  it('checks where money takes its currency from', () => {
+    const block = (inner: string) => `<section data-block="A">${inner}</section>`;
+    expect(errorsOf(block('<p data-each="r in sales">{{r.sales|money:r.campaign}}</p>'))).toEqual([]);
+    expect(errorsOf(block('{{sales.sales|sum|money0:COP}} {{sales.sales|sum|money:sales.campaign}}'))).toEqual([]);
+    expect(errorsOf(block('<p data-each="r in sales">{{r.sales|money:r.currency}}</p>'))[0]).toMatch(/Column "currency" is not in data source "sales"/);
+    expect(errorsOf(block('{{sales.sales|money:campaign}}'))[0]).toMatch(/must be a column: money:r.currency/);
+    expect(errorsOf(block('{{sales.sales|money:XYZW}}'))[0]).toMatch(/not a format/);
+    expect(errorsOf(block('<pt-kpi label="Spend" data="sales" value="sales" format="money:campaign"></pt-kpi>'))).toEqual([]);
+    expect(errorsOf(block('<pt-kpi label="Spend" data="sales" value="sales" format="money:CLP"></pt-kpi>'))).toEqual([]);
+    expect(errorsOf(block('<pt-kpi label="Spend" data="sales" value="sales" format="money:currency"></pt-kpi>'))[0]).toMatch(/column "currency" is not in data source "sales"/);
+    expect(errorsOf(block('<pt-kpi label="Spend" data="sales" value="sales" format="money:r.campaign"></pt-kpi>'))[0]).toMatch(/name the column/);
+    expect(errorsOf(block('<pt-kpi label="Spend" data="sales" value="sales" format="int:EUR"></pt-kpi>'))[0]).toMatch(/is not a format/);
+  });
+
   it('counts a data source that only feeds a list filter as used', () => {
     const doc = sampleDashboard();
     const withList = {

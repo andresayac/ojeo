@@ -95,7 +95,7 @@
         track.appendChild(bar);
         var label = document.createElement('div');
         label.className = 'pt-funnel-value';
-        label.textContent = ctx.format(value, format);
+        label.textContent = ctx.format(value, format, r);
         row.appendChild(name);
         row.appendChild(track);
         row.appendChild(label);

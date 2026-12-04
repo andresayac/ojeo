@@ -17,8 +17,8 @@ import {
   IDENT,
   WIDTHS,
   checkStyle,
-  isFormat,
   parseBinding,
+  parseFormatSpec,
   parseCondition,
 } from '../shared/template.js';
 
@@ -206,6 +206,12 @@ class Checker {
         continue;
       }
       this.checkPath(parsed.path, scope, where, { aggregate: Boolean(parsed.aggregate) });
+      const cur = parsed.currency;
+      if (cur && 'path' in cur) {
+        if (cur.path.length !== 2 || cur.path[0] === 'filters') {
+          this.error(where, `The currency of {{${m[1]}|…}} must be a column: money:r.currency in a loop, money:source.currency outside one.`);
+        } else this.checkPath(cur.path, scope, where);
+      }
     }
     const leftover = text.replace(BINDING, '');
     if (leftover.includes('{{') || leftover.includes('}}')) {
@@ -398,9 +404,22 @@ class Checker {
         case 'enum':
           if (!attr.values?.includes(value)) this.error(where, `${label} must be one of: ${attr.values?.join(', ')}.`);
           break;
-        case 'format':
-          if (!isFormat(value)) this.error(where, `${label} is not a format. Formats: ${FORMATS.join(', ')}.`);
+        case 'format': {
+          const spec = parseFormatSpec(value);
+          if (!spec) {
+            this.error(where, `${label} is not a format. Formats: ${FORMATS.join(', ')}; money and money0 take a currency: money:EUR or money:column.`);
+            break;
+          }
+          if (spec.currency && 'path' in spec.currency) {
+            const columns = this.sources.get(attrs['data'] ?? '');
+            const column = spec.currency.path.join('.');
+            if (spec.currency.path.length !== 1) this.error(where, `${label}: in a component, name the column of the currency: money:${spec.currency.path.at(-1)}.`);
+            else if (columns && !columns.includes(column)) {
+              this.error(where, `${label}: column "${column}" is not in data source "${attrs['data']}". Columns: ${columns.join(', ')}.`);
+            }
+          }
           break;
+        }
         case 'data':
           if (!this.sources.has(value)) {
             this.error(where, `${label}: "${value}" is not a declared data source. Declared: ${[...this.sources.keys()].join(', ') || 'none'}.`);

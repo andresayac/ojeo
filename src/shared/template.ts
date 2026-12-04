@@ -22,7 +22,7 @@ export const FORMAT_HELP: Record<Format, string> = {
   dec2: 'two decimals',
   pct: 'value that already is a percentage (8.4 → 8.4 %)',
   ratio: 'fraction shown as a percentage (0.084 → 8.4 %)',
-  money: "money in the page's currency (the team's, unless the page sets \"currency\"), with cents",
+  money: "money in the page's currency (the team's, unless the page sets \"currency\"), with that currency's usual decimals; money:EUR fixes the currency, money:r.currency reads it from a column",
   money0: "money in the page's currency, whole units",
   eur: 'euros with cents',
   eur0: 'whole euros, no cents',
@@ -40,12 +40,53 @@ export type Aggregate = (typeof AGGREGATES)[number];
 export const IDENT = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 /** {{ path | pipe | pipe }} */
-export const BINDING = /\{\{\s*([^{}|]+?)\s*((?:\|\s*[A-Za-z0-9_]+\s*)*)\}\}/g;
+export const BINDING = /\{\{\s*([^{}|]+?)\s*((?:\|\s*[A-Za-z0-9_]+(?::[A-Za-z0-9_.]+)?\s*)*)\}\}/g;
 
 export interface Binding {
   path: string[];
   aggregate?: Aggregate;
   format?: Format;
+  /** For money and money0: where the currency comes from, when not the page's. */
+  currency?: CurrencyRef;
+}
+
+/** Where a money figure takes its currency from: a fixed ISO code, or a column (of the row, or of a data source). */
+export type CurrencyRef = { code: string } | { path: string[] };
+
+export interface FormatSpec {
+  format: Format;
+  currency?: CurrencyRef;
+}
+
+/** Formats that show money and can carry a currency. */
+export const MONEY_FORMATS: readonly Format[] = ['money', 'money0'];
+
+/**
+ * A format with an optional currency: "money" (the page's currency), "money:COP"
+ * (a fixed one) or "money:r.currency" / "money:currency" (read from a column).
+ */
+export function parseFormatSpec(spec: string): FormatSpec | null {
+  const parts = spec.split(':').map((p) => p.trim());
+  const name = parts[0] ?? '';
+  if (parts.length > 2 || !isFormat(name)) return null;
+  if (parts.length === 1) return { format: name };
+  if (!MONEY_FORMATS.includes(name)) return null;
+  const arg = parts[1]!;
+  // Capital letters are a currency code (columns have lower-case names): only a valid one is accepted.
+  if (/^[A-Z]+$/.test(arg)) return isCurrency(arg) ? { format: name, currency: { code: arg } } : null;
+  const path = arg.split('.');
+  return path.length <= 2 && path.every((p) => IDENT.test(p)) ? { format: name, currency: { path } } : null;
+}
+
+/** Currency codes in some rows' column: each distinct valid code once, in order. */
+export function currencyCodes(rows: Record<string, unknown>[], column: string): string[] {
+  const out: string[] = [];
+  for (const row of rows) {
+    const v = row[column];
+    const code = typeof v === 'string' ? v.trim().toUpperCase() : '';
+    if (isCurrency(code) && !out.includes(code)) out.push(code);
+  }
+  return out;
 }
 
 export function isFormat(value: string): value is Format {
@@ -71,11 +112,16 @@ export function parseBinding(expression: string, pipes: string): Binding | strin
     if (isAggregate(part)) {
       if (binding.aggregate || binding.format) return `In {{${expression}|…}}, put one aggregate (${AGGREGATES.join(', ')}) before the format.`;
       binding.aggregate = part;
-    } else if (isFormat(part)) {
+    } else if (isFormat(part) || part.includes(':')) {
       if (binding.format) return `In {{${expression}|…}}, use only one format.`;
-      binding.format = part;
+      const spec = parseFormatSpec(part);
+      if (!spec) {
+        return `"${part}" in {{${expression}|${part}}} is not a format. Only money and money0 take a currency: money:EUR (fixed) or money:r.currency (a column with ISO codes).`;
+      }
+      binding.format = spec.format;
+      if (spec.currency) binding.currency = spec.currency;
     } else {
-      return `Unknown "${part}" in {{${expression}|${part}}}. Formats: ${FORMATS.join(', ')}. Aggregates: ${AGGREGATES.join(', ')}.`;
+      return `Unknown "${part}" in {{${expression}|${part}}}. Formats: ${FORMATS.join(', ')} (money and money0 take a currency: money:EUR or money:r.currency). Aggregates: ${AGGREGATES.join(', ')}.`;
     }
   }
   return binding;
@@ -380,7 +426,8 @@ export function formatValue(value: unknown, format: Format | undefined, locale: 
     case 'ratio':
       return numberFormat(locale, 'pct', { style: 'percent', minimumFractionDigits: 1, maximumFractionDigits: 1 }).format(n);
     case 'money':
-      return numberFormat(locale, `money:${currency}`, { style: 'currency', currency, maximumFractionDigits: 2 }).format(n);
+      // Each currency with its own decimals: two for euros, none for Colombian pesos or yen.
+      return numberFormat(locale, `money:${currency}`, { style: 'currency', currency }).format(n);
     case 'money0':
       return numberFormat(locale, `money0:${currency}`, { style: 'currency', currency, minimumFractionDigits: 0, maximumFractionDigits: 0 }).format(n);
     case 'eur':
