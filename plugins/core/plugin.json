@@ -148,7 +148,7 @@
           "type": "number",
           "min": 1,
           "max": 200,
-          "description": "Show only the first N categories (after sorting)."
+          "description": "Show only the first N categories (after sorting). Without it the chart draws the first 50 and says how many there are."
         },
         "format": {
           "type": "format",
@@ -264,7 +264,7 @@
           "min": 1,
           "max": 1000,
           "default": 50,
-          "description": "Rows shown before a Show all button."
+          "description": "Rows shown at first. Show more adds 200 at a time, up to 1,000; past that the table points to the CSV download."
         },
         "title": {
           "type": "string",

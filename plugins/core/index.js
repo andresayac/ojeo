@@ -225,9 +225,10 @@
     render: function (ctx) {
       var table = ctx.data();
       var column = ctx.attr('value');
-      var value = table ? ctx.aggregate(table.rows.map(function (r) { return r[column]; }), ctx.attr('aggregate') || 'first') : null;
+      var agg = ctx.attr('aggregate') || 'first';
+      var value = table ? ctx.aggregate(table.rows.map(function (r) { return r[column]; }), agg) : null;
       // The rows the figure covers: their currency, when the format reads it from a column.
-      var covered = table ? ((ctx.attr('aggregate') || 'first') === 'first' ? table.rows.slice(0, 1) : table.rows) : [];
+      var covered = !table ? [] : agg === 'first' ? table.rows.slice(0, 1) : agg === 'last' ? table.rows.slice(-1) : table.rows;
       var card = document.createElement('div');
       card.className = 'kpi';
       var label = document.createElement('span');
@@ -246,12 +247,14 @@
         drillable(ctx, number, function () { ctx.drill(drill, set, ctx.attr('label') || ''); });
       }
       var compareCol = ctx.attr('compare');
-      if (compareCol && table) {
-        var agg = ctx.attr('aggregate') || 'first';
+      var compareFormat = ctx.attr('compare-format') || ctx.attr('format');
+      // A change between amounts that add up several currencies means nothing: none is shown.
+      var mixed = currenciesOf(ctx, ctx.attr('format'), covered).length > 1 || currenciesOf(ctx, compareFormat, covered).length > 1;
+      if (compareCol && table && !mixed) {
         var previous = ctx.aggregate(table.rows.map(function (r) { return r[compareCol]; }), agg);
         var cmpCol = ctx.attr('compare-value');
         var current = cmpCol ? ctx.aggregate(table.rows.map(function (r) { return r[cmpCol]; }), agg) : value;
-        var d = delta(ctx, current, previous, ctx.attr('better') || 'none', ctx.attr('compare-format') || ctx.attr('format'), covered);
+        var d = delta(ctx, current, previous, ctx.attr('better') || 'none', compareFormat, covered);
         if (d) {
           var line = document.createElement('span');
           line.className = 'kpi-compare';
@@ -270,7 +273,7 @@
         card.appendChild(note);
       }
       // A sum (or average, count…) over a cut-off data source is not the whole figure.
-      if ((ctx.attr('aggregate') || 'first') !== 'first') {
+      if (agg !== 'first') {
         var cut = truncatedNote(ctx, table, true, 'span');
         if (cut) card.appendChild(cut);
       }
@@ -279,6 +282,9 @@
   });
 
   // ---- pt-bar-chart --------------------------------------------------------
+
+  /** Categories a bar chart draws when the page sets no limit. */
+  var BAR_LIMIT = 50;
 
   platform.defineComponent('pt-bar-chart', {
     render: function (ctx) {
@@ -298,8 +304,12 @@
           return sort === 'asc' ? d : -d;
         });
       }
+      // Without a limit, a chart of thousands of categories would draw none legibly (and slowly).
       var limit = ctx.number('limit', 0);
+      var allCategories = rows.length;
+      var limited = limit <= 0 && rows.length > BAR_LIMIT;
       if (limit > 0) rows = rows.slice(0, limit);
+      else if (limited) rows = rows.slice(0, BAR_LIMIT);
       if (!rows.length) return empty(ctx);
       format = fixFormat(ctx, format, rows);
       if (format === null) return mixedCurrencies(ctx);
@@ -365,6 +375,12 @@
       pointsOnHover(ctx, chart, horizontal ? 'y' : 'x', function (i) {
         return rows[i] ? { label: categories[i], column: ys.join(','), row: rows[i] } : null;
       });
+      if (limited) {
+        var more = document.createElement('div');
+        more.className = 'pt-chart-note';
+        more.textContent = ctx.t('chart.limited', { n: ctx.format(rows.length, 'int'), total: ctx.format(allCategories, 'int') });
+        ctx.el.appendChild(more);
+      }
       truncatedNote(ctx, table);
       return function () { chart.dispose(); };
     },
@@ -504,11 +520,13 @@
         splitLine: { lineStyle: { color: c.line } },
       };
       option.series = lines.map(function (line) {
+        // A line needs two points: a lone point is drawn as a dot, or nothing would show.
+        var points = line.data.filter(function (v) { return v !== null && v !== undefined; }).length;
         return {
           name: line.name,
           type: 'line',
           data: line.data,
-          showSymbol: false,
+          showSymbol: points < 2,
           symbolSize: 8,
           lineStyle: { width: 2 },
           emphasis: { focus: 'series' },
@@ -855,9 +873,8 @@
       /** The values of each level from the top down to a node: the inputs of its detail list. */
       function pathOf(node) {
         var inputs = Object.create(null);
-        var chain = [];
-        for (var n = node; n && n.depth > 0; n = n.parent) chain.unshift(n);
-        chain.forEach(function (n, i) { inputs[levels[i]] = n.label; });
+        // Each node knows its level's column: a row that skips a level (empty value) does not shift the others.
+        for (var n = node; n && n.depth > 0; n = n.parent) inputs[n.level] = n.label;
         return inputs;
       }
 
@@ -873,10 +890,12 @@
           var label = r[col];
           if (label === null || label === undefined || label === '') return;
           label = String(label);
-          var child = node.index.get(label);
+          // A value of one level is not the same node as the same value of another (after a skipped level).
+          var id = col + '\u0001' + label;
+          var child = node.index.get(id);
           if (!child) {
-            child = { label: label, value: 0, children: [], index: new Map(), depth: node.depth + 1, key: node.key + '/' + label, parent: node, rows: [] };
-            node.index.set(label, child);
+            child = { label: label, level: col, value: 0, children: [], index: new Map(), depth: node.depth + 1, key: node.key + '\u0002' + id, parent: node, rows: [] };
+            node.index.set(id, child);
             node.children.push(child);
           }
           child.value += v;

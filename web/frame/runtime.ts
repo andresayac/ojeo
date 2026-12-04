@@ -200,6 +200,7 @@ const MESSAGES: Record<string, Record<string, string>> = {
     'tree.pctParent': '% of parent',
     'chart.unavailable': 'Charts are not available in this frame.',
     'chart.other': 'Other',
+    'chart.limited': 'Showing the first {n} of {total} categories.',
     'kpi.previous': 'vs previous period',
     'drill.hint': 'Show the rows behind this figure',
     'component.missing': 'The component <{tag}> is not available.',
@@ -244,6 +245,7 @@ const MESSAGES: Record<string, Record<string, string>> = {
     'tree.pctParent': '% del nivel',
     'chart.unavailable': 'Los gráficos no están disponibles en este marco.',
     'chart.other': 'Otros',
+    'chart.limited': 'Se muestran las primeras {n} de {total} categorías.',
     'kpi.previous': 'frente al periodo anterior',
     'drill.hint': 'Ver las filas que hay detrás de esta cifra',
     'component.missing': 'El componente <{tag}> no está disponible.',
@@ -687,9 +689,34 @@ function drawComponent(el: HTMLElement, theme: Theme) {
     locale,
     libs: { echarts: window.echarts },
     onResize: (callback) => {
-      const ro = new ResizeObserver(() => callback());
+      // A ResizeObserver reports once as soon as it observes: that is the size the
+      // component was just drawn at, not a change. Only real changes call back,
+      // at most once per frame.
+      let width = Math.round(el.getBoundingClientRect().width);
+      let height = -1;
+      let frame = 0;
+      const ro = new ResizeObserver((entries) => {
+        const entry = entries[entries.length - 1];
+        if (!entry) return;
+        const box = entry.borderBoxSize?.[0];
+        const w = Math.round(box ? box.inlineSize : entry.contentRect.width);
+        const h = Math.round(box ? box.blockSize : entry.contentRect.height);
+        // The first report only counts if the width moved since drawing (the height
+        // grows as the component adds its notes).
+        const changed = height < 0 ? w !== width : w !== width || h !== height;
+        width = w;
+        height = h;
+        if (!changed || frame) return;
+        frame = requestAnimationFrame(() => {
+          frame = 0;
+          if (el.isConnected) callback();
+        });
+      });
       ro.observe(el);
-      undo.push(() => ro.disconnect());
+      undo.push(() => {
+        ro.disconnect();
+        cancelAnimationFrame(frame);
+      });
     },
     showError: (message) => errorBox(el, message),
     drill: (name, inputs, title) => openDrill(name, inputs, title),
