@@ -1,9 +1,9 @@
 import { useCallback, useState, type FormEvent } from 'react';
 import { BookOpen, Database, History, Plug, Puzzle, Shapes, Users, type LucideIcon } from 'lucide-react';
 import { admin, type Delivery, type Invitation, type Me, type Role, type TeamAdmin } from '../api';
-import { currentLanguage, relativeTime, t, type MessageKey } from '../i18n';
+import { currentLanguage, plural, relativeTime, t, type MessageKey } from '../i18n';
 import { Link, useLocation } from '../router';
-import { DeliveryNote, ErrorText, formatDate, Icon, useAction, useLoad } from '../ui';
+import { DeliveryNote, ErrorText, formatDate, Icon, Notice, useAction, useLoad, WarnTag } from '../ui';
 import { AssistantUsage } from './AdminAssistant';
 import { Guides } from './AdminGuides';
 import { Datasets } from './AdminDatasets';
@@ -226,7 +226,7 @@ export function PendingInvitations(props: {
               {inv.role && <span className="muted small"> · {t(`role.${inv.role}` as MessageKey)}</span>}
             </span>
             {inv.expired ? (
-              <span className="tag warn">{t('invite.expiredTag')}</span>
+              <WarnTag>{t('invite.expiredTag')}</WarnTag>
             ) : (
               <span className="muted small">{t('invite.pendingMeta', { inviter: inv.invitedBy ?? '—', date: formatDate(inv.expiresAt) })}</span>
             )}
@@ -326,7 +326,7 @@ function Members({ team, data, me, reload }: { team: string; data: TeamAdmin; me
                         {m.email === me.user.email && <span className="muted"> ({t('team.you')})</span>}
                       </strong>
                       <span className="muted small">{m.email}</span>
-                      {!m.active && <span className="tag warn">{t('admin.people.noPassword')}</span>}
+                      {!m.active && <WarnTag>{t('admin.people.noPassword')}</WarnTag>}
                     </div>
                   </td>
                   <td>
@@ -336,6 +336,11 @@ function Members({ team, data, me, reload }: { team: string; data: TeamAdmin; me
                       disabled={action.busy}
                       onChange={(e) => {
                         const next = e.target.value as Role;
+                        const roleName = t(`role.${next}` as MessageKey).toLowerCase();
+                        // Changing one's own role, or taking a lead's away, can lock people out: it is asked first.
+                        // The select shows the saved role until then, so cancelling leaves it as it was.
+                        if (m.email === me.user.email && !confirm(t('team.role.confirmSelf', { role: roleName }))) return;
+                        if (m.email !== me.user.email && m.role === 'lead' && next !== 'lead' && !confirm(t('team.role.confirmLead', { name: m.name, team: data.name, role: roleName }))) return;
                         void action.run(async () => {
                           await admin.setRole(team, m.email, next);
                           await reload();
@@ -403,6 +408,9 @@ function Areas({ team, data, reload }: { team: string; data: TeamAdmin; reload: 
       <ul className="area-list">
         {data.areas.map((area) => {
           const candidates = data.members.filter((m) => !area.members.includes(m.email));
+          // The person picked, while they are still someone to add; else the first who is.
+          const wanted = adding[area.id];
+          const pickedEmail = wanted && candidates.some((m) => m.email === wanted) ? wanted : candidates[0]?.email;
           return (
             <li key={area.id} className="stack">
               {renaming?.id === area.id ? (
@@ -479,17 +487,22 @@ function Areas({ team, data, reload }: { team: string; data: TeamAdmin; reload: 
                     className="row"
                     onSubmit={(e) => {
                       e.preventDefault();
-                      const email = adding[area.id] ?? candidates[0]!.email;
+                      const email = pickedEmail;
+                      if (!email) return;
                       void action.run(async () => {
                         await admin.addToArea(team, area.id, email);
+                        setAdding((now) => {
+                          const { [area.id]: _done, ...rest } = now;
+                          return rest;
+                        });
                         await reload();
                       });
                     }}
                   >
                     <select
                       aria-label={t('team.areas.addTo', { area: area.name })}
-                      value={adding[area.id] ?? candidates[0]!.email}
-                      onChange={(e) => setAdding({ ...adding, [area.id]: e.target.value })}
+                      value={pickedEmail}
+                      onChange={(e) => setAdding((now) => ({ ...now, [area.id]: e.target.value }))}
                     >
                       {candidates.map((m) => (
                         <option key={m.email} value={m.email}>
@@ -522,34 +535,44 @@ function Areas({ team, data, reload }: { team: string; data: TeamAdmin; reload: 
 
 // -------------------------------------------------------------- connections
 
+/**
+ * The databases to choose from: the ones the credential reaches, and any the team uses that it no longer
+ * reaches, marked so, to be unchecked (they cannot be checked again).
+ */
 function DatabasePicker({ found, chosen, onChange }: { found: string[]; chosen: string[]; onChange: (next: string[]) => void }) {
+  const gone = chosen.filter((d) => !found.includes(d));
   return (
     <fieldset className="check-grid">
       <legend>{t('team.conn.choose')}</legend>
-      {found.map((db) => (
-        <label key={db} className="check">
-          <input
-            type="checkbox"
-            checked={chosen.includes(db)}
-            onChange={(e) => onChange(e.target.checked ? [...chosen, db] : chosen.filter((d) => d !== db))}
-          />
-          <span>{db}</span>
-        </label>
-      ))}
+      {[...found, ...gone].map((db) => {
+        const reachable = found.includes(db);
+        return (
+          <label key={db} className="check">
+            <input
+              type="checkbox"
+              checked={chosen.includes(db)}
+              disabled={!reachable && !chosen.includes(db)}
+              onChange={(e) => onChange(e.target.checked ? [...chosen, db] : chosen.filter((d) => d !== db))}
+            />
+            <span>{db}</span>
+            {!reachable && <WarnTag>{t('team.conn.unreachable')}</WarnTag>}
+          </label>
+        );
+      })}
     </fieldset>
   );
 }
 
 function Connections({ team, data, reload, active }: { team: string; data: TeamAdmin; reload: () => Promise<void>; active: boolean }) {
   const [adding, setAdding] = useState(false);
-  const [notice, setNotice] = useState('');
+  const [notice, setNotice] = useState<{ text: string; warn: boolean } | null>(null);
   return (
     <>
       <p className="muted">{t('team.conn.intro')}</p>
       {notice && (
-        <p className="notice" role="status">
-          {notice}
-        </p>
+        <Notice tone={notice.warn ? 'warn' : 'good'} onClose={() => setNotice(null)}>
+          <p>{notice.text}</p>
+        </Notice>
       )}
       {data.connections.length === 0 && !adding && <p className="muted">{t('team.conn.empty')}</p>}
       {data.connections.map((c) =>
@@ -564,7 +587,7 @@ function Connections({ team, data, reload, active }: { team: string; data: TeamA
           team={team}
           onDone={async (extra) => {
             setAdding(false);
-            setNotice(extra.length ? t('team.conn.extraWarn', { dbs: extra.join(', ') }) : t('team.conn.saved'));
+            setNotice(extra.length ? { text: t('team.conn.extraWarn', { dbs: extra.join(', ') }), warn: true } : { text: t('team.conn.saved'), warn: false });
             await reload();
           }}
           onCancel={() => setAdding(false)}
@@ -612,11 +635,14 @@ function Health({ health: h }: { health: TeamAdmin['connections'][number]['healt
   return (
     <div className="conn-health small">
       <span className="row">
-        <span className={`tag ${h.status === 'ok' ? 'good' : 'warn'}`}>{t(h.status === 'ok' ? 'team.conn.health.ok' : 'team.conn.health.failing')}</span>
+        {h.status === 'ok' ? <span className="tag good">{t('team.conn.health.ok')}</span> : <WarnTag>{t('team.conn.health.failing')}</WarnTag>}
         <span className="muted">
           {h.last_ok_at ? t('team.conn.health.lastOk', { when: relativeTime(h.last_ok_at) }) : t('team.conn.health.neverOk')}
           {' · '}
-          {t('team.conn.health.day', { n: h.queries_24h.toLocaleString(lang), errors: h.errors_24h.toLocaleString(lang) })}
+          {t('team.conn.health.day', {
+            queries: plural(h.queries_24h, 'count.queries.one', 'count.queries.other', { n: h.queries_24h.toLocaleString(lang) }),
+            errors: plural(h.errors_24h, 'count.failed.one', 'count.failed.other', { n: h.errors_24h.toLocaleString(lang) }),
+          })}
           {h.median_ms_24h !== null ? ` · ${t('team.conn.health.median', { ms: h.median_ms_24h.toLocaleString(lang) })}` : ''}
         </span>
       </span>
@@ -639,7 +665,7 @@ function ConnectionCard({
   team: string;
   conn: TeamAdmin['connections'][number];
   reload: () => Promise<void>;
-  setNotice: (text: string) => void;
+  setNotice: (notice: { text: string; warn: boolean }) => void;
 }) {
   const [mode, setMode] = useState<'view' | 'databases' | 'credential'>('view');
   const [found, setFound] = useState<string[]>([]);
@@ -658,7 +684,7 @@ function ConnectionCard({
 
   const done = async (extra: string[]) => {
     setMode('view');
-    setNotice(extra.length ? t('team.conn.extraWarn', { dbs: extra.join(', ') }) : t('team.conn.saved'));
+    setNotice(extra.length ? { text: t('team.conn.extraWarn', { dbs: extra.join(', ') }), warn: true } : { text: t('team.conn.saved'), warn: false });
     await reload();
   };
 
@@ -726,9 +752,9 @@ function ConnectionCard({
         {t('team.conn.datasets', { n: conn.datasets })}
       </p>
       {test && (
-        <p className={test.ok ? 'notice good' : 'notice'} role="status">
-          {test.text}
-        </p>
+        <Notice tone={test.ok ? 'good' : 'warn'}>
+          <p>{test.text}</p>
+        </Notice>
       )}
       <ErrorText>{action.error}</ErrorText>
 
@@ -864,7 +890,9 @@ export function NewConnection({ team, onDone, onCancel }: { team: string; onDone
           <p className="muted small">{t('team.conn.reaches', { n: found.length })}</p>
           <DatabasePicker found={found} chosen={chosen} onChange={setChosen} />
           {chosen.length > 0 && found.length > chosen.length && (
-            <p className="notice">{t('team.conn.extraWarn', { dbs: found.filter((d) => !chosen.includes(d)).join(', ') })}</p>
+            <Notice tone="warn" live={false}>
+              <p>{t('team.conn.extraWarn', { dbs: found.filter((d) => !chosen.includes(d)).join(', ') })}</p>
+            </Notice>
           )}
           <div className="row">
             <label className="field">
@@ -922,6 +950,7 @@ function Plugins({ team, data, reload }: { team: string; data: TeamAdmin; reload
               <label className="switch">
                 <input
                   type="checkbox"
+                  aria-label={p.title}
                   checked={p.enabled}
                   disabled={action.busy}
                   onChange={(e) => {

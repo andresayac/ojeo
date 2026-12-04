@@ -220,6 +220,22 @@ export const useTab = () => useContext(TabContext);
 /** Whether the page is the one on screen (always, outside tabs). */
 export const useTabActive = () => useContext(TabContext)?.active ?? true;
 
+/**
+ * A number that grows each time the page's tab comes back in front: a page that
+ * stayed alive behind others reads its data again then (the library, the steps
+ * to a first dashboard), instead of showing what it saw when it was left.
+ */
+export function useTabReturns(): number {
+  const active = useTabActive();
+  const [returns, setReturns] = useState(0);
+  const was = useRef(active);
+  useEffect(() => {
+    if (active && !was.current) setReturns((n) => n + 1);
+    was.current = active;
+  }, [active]);
+  return returns;
+}
+
 /** Names the page's tab (and the window, while it is in front). */
 export function useTabTitle(title: string | null | undefined) {
   const tab = useTab();

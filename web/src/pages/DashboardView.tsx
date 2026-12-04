@@ -61,7 +61,7 @@ import { downloadDataUrl, ExportMenu, exportName } from './exportPage';
 import { LookPicker } from './LookPicker';
 import { kindOf, SelectionCard, selectionLabel } from './SelectionCard';
 import { HistoryPanel } from './HistoryPanel';
-import { relativeTime, t, type MessageKey } from '../i18n';
+import { plural, relativeTime, t, type MessageKey } from '../i18n';
 import { Link, useLocation, useNavigate } from '../router';
 import { useTab, useTabActive, useTabTitle } from '../tabs';
 import { rememberDashboard, useShell } from '../shell';
@@ -2061,7 +2061,9 @@ export function DrillPanel(props: {
             <span className="muted small">
               {request.title ? `${props.label} · ` : ''}
               {rows
-                ? t(rows.truncated ? 'drill.truncated' : 'drill.rows', { n: new Intl.NumberFormat(props.locale).format(rows.rows.length) })
+                ? rows.truncated
+                  ? t('drill.truncated', { n: new Intl.NumberFormat(props.locale).format(rows.rows.length) })
+                  : plural(rows.rows.length, 'drill.rows.one', 'drill.rows.other', { n: new Intl.NumberFormat(props.locale).format(rows.rows.length) })
                 : t('app.loading')}
             </span>
           </div>

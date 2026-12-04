@@ -199,7 +199,8 @@ input[type='checkbox'], input[type='radio'] { min-height: 0; accent-color: var(-
 .form-error.small > svg.lucide { width: 14px; height: 14px; margin-top: 1px; }
 .form-error-text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .form-error > .btn { flex: none; margin: -4px -6px -4px 0; }
-.warn-text { color: var(--warn); font-weight: 500; }
+.warn-text { display: flex; align-items: flex-start; gap: 8px; color: var(--warn); font-weight: 500; }
+.warn-text > svg.lucide { margin-top: 2px; }
 
 /* Segmented control: a choice between a few modes */
 .seg { display: inline-flex; border-radius: var(--radius-md); background: var(--sunken); padding: 2px; gap: 2px; }

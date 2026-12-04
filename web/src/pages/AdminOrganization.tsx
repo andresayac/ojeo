@@ -1,6 +1,6 @@
 import { useCallback, useState, type FormEvent } from 'react';
 import { admin, type Delivery } from '../api';
-import { t } from '../i18n';
+import { plural, t } from '../i18n';
 import { Link } from '../router';
 import { DeliveryNote, ErrorText, useAction, useLoad } from '../ui';
 import { PendingInvitations } from './AdminTeam';
@@ -23,7 +23,7 @@ function ShareLinksSetting({ org, enabled, active, reload }: { org: string; enab
       <p className="muted">{t('org.share.intro')}</p>
       <div className="row">
         <span className={`tag${enabled ? ' good' : ''}`}>{enabled ? t('org.share.on') : t('org.share.off')}</span>
-        <span className="muted small">{t('org.share.active', { n: active })}</span>
+        <span className="muted small">{plural(active, 'org.share.active.one', 'org.share.active.other')}</span>
         <button type="button" className="btn btn-small" disabled={action.busy} onClick={toggle}>
           {enabled ? t('org.share.turnOff') : t('org.share.turnOn')}
         </button>
