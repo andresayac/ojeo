@@ -12,6 +12,10 @@ import { UserError } from '../errors.js';
 import type { McpServices } from '../mcp.js';
 import type { Session } from '../sessions.js';
 import { body, fail, str, type ApiApp, type Ctx } from './common.js';
+import { STARTER_NAMES, STARTS, WIZARD_PHASES, wizardLines, type Starter, type WizardContext } from '../ai/create.js';
+import { MAX_FILES_PER_MESSAGE, readUpload } from '../files.js';
+import { cleanLook } from '../shared/template.js';
+import { Workspace } from '../workspace.js';
 
 /**
  * The assistant next to the dashboard. A turn streams to the browser as
@@ -51,6 +55,9 @@ function rowFrom(value: unknown): Record<string, unknown> | undefined {
   }
   return out;
 }
+
+/** Files one conversation may hold. */
+const MAX_FILES_PER_CONVERSATION = 12;
 
 const shortText = (value: unknown, max: number) => (typeof value === 'string' && value.trim() ? value.trim().slice(0, max) : undefined);
 
@@ -138,6 +145,64 @@ export function chatRoutes(app: ApiApp, services: McpServices, options: ChatApiO
     return context;
   };
 
+  /** The creation wizard's choices for a turn, checked against what this team has and this person can see. */
+  const resolveWizard = async (who: Principal, raw: unknown): Promise<WizardContext | undefined> => {
+    const r = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : null;
+    const w = r && r['wizard'] && typeof r['wizard'] === 'object' ? (r['wizard'] as Record<string, unknown>) : null;
+    if (!w || !(WIZARD_PHASES as readonly unknown[]).includes(w['phase'])) return undefined;
+    const wizard: WizardContext = { phase: w['phase'] as WizardContext['phase'], canSaveDatasets: who.role !== 'viewer' };
+    if ((STARTS as readonly unknown[]).includes(w['start'])) wizard.start = w['start'] as WizardContext['start'];
+    const info = await new Workspace(services, who).info();
+    if (typeof w['connection'] === 'string' && info.connections.some((x) => x.name === w['connection'])) wizard.connection = w['connection'];
+    else if (info.connections.length === 1) wizard.connection = info.connections[0]!.name;
+    const t = w['template'] && typeof w['template'] === 'object' ? (w['template'] as Record<string, unknown>) : null;
+    if (t && typeof t['starter'] === 'string' && (STARTER_NAMES as string[]).includes(t['starter'])) wizard.template = { starter: t['starter'] as Starter };
+    else if (t && typeof t['dashboard'] === 'string') {
+      // Only a dashboard this person can see.
+      const d = await new Dashboards(services, who).get(t['dashboard']).catch(() => null);
+      if (d) wizard.template = { dashboard: d.name, title: d.doc.title };
+    }
+    const look = cleanLook(w['look']);
+    if (Object.keys(look).length) wizard.look = look;
+    return wizard;
+  };
+
+  /** What the creation wizard offers this person: the team's connections and the layouts to start from. */
+  app.get('/api/create/options', async (c) => {
+    const ctx = withTeam(c);
+    if (ctx instanceof Response) return ctx;
+    try {
+      const info = await new Workspace(services, ctx.who).info();
+      return c.json({
+        connections: info.connections.map((x) => ({ name: x.name, kind: x.kind, databases: x.databases })),
+        datasets: info.datasets.length,
+        certified: info.datasets.filter((d) => d.certified).length,
+        can_save_datasets: info.can_save_datasets,
+        starters: STARTER_NAMES,
+      });
+    } catch (err) {
+      return fail(c, err);
+    }
+  });
+
+  /** A file for the assistant to read with the next message, such as a report to rebuild. The body is the file itself. */
+  app.post('/api/chat/:id/files', async (c) => {
+    const ctx = withTeam(c);
+    if (ctx instanceof Response) return ctx;
+    try {
+      const conversations = new Conversations(db, ctx.who);
+      const conv = await conversations.get(c.req.param('id'));
+      if ((await conversations.files(conv.id)).size >= MAX_FILES_PER_CONVERSATION) {
+        throw new UserError('This conversation has too many files. Start a new one.', 'invalid', 'file.too_many');
+      }
+      const bytes = new Uint8Array(await c.req.arrayBuffer());
+      const file = readUpload(c.req.query('name') ?? 'file', bytes);
+      return c.json(await conversations.addFile(conv.id, file));
+    } catch (err) {
+      return fail(c, err);
+    }
+  });
+
   app.get('/api/ai/status', async (c) => {
     const ctx = withTeam(c);
     if (ctx instanceof Response) return ctx;
@@ -170,7 +235,7 @@ export function chatRoutes(app: ApiApp, services: McpServices, options: ChatApiO
       if (!creds) throw new UserError('The assistant is not set up for this organization.', 'invalid', 'ai.not_configured');
       const b = await body(c);
       const name = str(b, 'dashboard');
-      const mode = b['mode'] === 'analysis' ? 'analysis' : 'build';
+      const mode = b['mode'] === 'analysis' ? 'analysis' : b['mode'] === 'create' ? 'create' : 'build';
       let dashboardId: string | null = null;
       if (name) {
         // Only a dashboard the person can see; the id is never taken from the browser.
@@ -290,6 +355,8 @@ export function chatRoutes(app: ApiApp, services: McpServices, options: ChatApiO
     let conv;
     let model: ModelCall;
     let context: string | undefined;
+    let wizard: WizardContext | undefined;
+    let files: string[] = [];
     let claimed: string | null = null;
     const release = () => {
       if (!claimed) return;
@@ -318,8 +385,18 @@ export function chatRoutes(app: ApiApp, services: McpServices, options: ChatApiO
       const creds = await aiCredentials(db, services.pool.box, ctx.who.organizationId);
       if (!creds) throw new UserError('The assistant is not set up for this organization.', 'invalid', 'ai.not_configured');
       model = (options.model ?? anthropicModel)(creds.apiKey);
-      const message = contextMessage(await resolveContext(ctx.who, b['context']));
+      // The wizard's choices only count in a conversation that started in it.
+      wizard = conv.mode === 'create' ? await resolveWizard(ctx.who, b['context']) : undefined;
+      const message = [contextMessage(await resolveContext(ctx.who, b['context'])), ...(wizard ? wizardLines(wizard) : [])].join('\n');
       context = message !== conv.last_context ? message : undefined;
+      if (Array.isArray(b['files']) && b['files'].length) {
+        const known = await conversations.files(conv.id);
+        const ids = [...new Set(b['files'].filter((x): x is string => typeof x === 'string'))];
+        if (ids.length > MAX_FILES_PER_MESSAGE || ids.some((id) => !known.has(id))) {
+          throw new UserError(`Attach up to ${MAX_FILES_PER_MESSAGE} files uploaded to this conversation.`, 'invalid', 'file.unknown', { max: MAX_FILES_PER_MESSAGE });
+        }
+        files = ids;
+      }
     } catch (err) {
       release();
       return fail(c, err);
@@ -338,7 +415,7 @@ export function chatRoutes(app: ApiApp, services: McpServices, options: ChatApiO
         try {
           await runTurn(
             { services, who: ctx.who, conversations, model, ...(options.toolBox ? { toolBox: options.toolBox } : {}) },
-            { conversation: conv, text, context },
+            { conversation: conv, text, context, phase: wizard?.phase, files },
             emit,
             controller.signal,
           );

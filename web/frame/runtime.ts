@@ -22,6 +22,9 @@ import {
   parseBinding,
   parseCondition,
   type Format,
+  ACCENTS,
+  cleanLook,
+  type Look,
 } from '../../src/shared/template.js';
 
 type Column = { name: string; type: string };
@@ -39,6 +42,8 @@ interface RenderMessage {
   tab?: string;
   /** Blocks the assistant just changed: they are marked so people see what moved. */
   highlight?: string[];
+  /** Format, accent and density of the page. */
+  look?: unknown;
 }
 
 /** A data point inside a component: a table cell, a bar. */
@@ -60,6 +65,8 @@ export interface Theme {
   color: Record<'ink' | 'muted' | 'line' | 'surface' | 'sunken' | 'accent' | 'accentSoft' | 'good' | 'bad' | 'warn' | 'bg', string>;
   /** Categorical palette, in order. Validated for color vision deficiency in both modes. */
   series: string[];
+  /** Color of a chart with a single series: the page's accent when it chose one. */
+  single: string;
   font: string;
 }
 
@@ -376,6 +383,8 @@ function readTheme(mode: 'light' | 'dark'): Theme {
       warn: v('--warn'),
     },
     series: PALETTE[mode],
+    // A page with its own accent draws a single series in it; otherwise the first categorical color.
+    single: document.documentElement.style.getPropertyValue('--accent') ? v('--accent') : PALETTE[mode][0]!,
     font: v('--font'),
   };
 }
@@ -911,6 +920,22 @@ window.addEventListener('resize', () => {
   if (el && selectBox && !selectBox.hidden) place(selectBox, pointSelected && chainPoint ? chainPoint.part : el);
 });
 
+/** The page's format and density as attributes for the style sheet; the accent as the theme's own colors. */
+function applyLook(look: Look, mode: 'light' | 'dark') {
+  const root = document.documentElement;
+  root.dataset['theme'] = mode;
+  root.dataset['format'] = look.format ?? 'panel';
+  root.dataset['density'] = look.density ?? 'comfortable';
+  if (look.accent && look.accent !== 'blue') {
+    const [accent, soft] = ACCENTS[look.accent][mode];
+    root.style.setProperty('--accent', accent);
+    root.style.setProperty('--accent-soft', soft);
+  } else {
+    root.style.removeProperty('--accent');
+    root.style.removeProperty('--accent-soft');
+  }
+}
+
 function render(msg: RenderMessage) {
   for (const fn of cleanups) {
     try {
@@ -938,7 +963,8 @@ function render(msg: RenderMessage) {
   bar = null;
   barBlock = null;
   dropLine = null;
-  document.documentElement.dataset['theme'] = msg.theme === 'dark' ? 'dark' : 'light';
+  const mode = msg.theme === 'dark' ? 'dark' : 'light';
+  applyLook(cleanLook(msg.look), mode);
 
   const template = new DOMParser().parseFromString(`<body>${msg.html}</body>`, 'text/html').body;
   const page = document.createElement('main');

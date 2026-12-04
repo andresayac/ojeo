@@ -331,3 +331,44 @@ export function formatValue(value: unknown, format: Format | undefined, locale: 
       return numberFormat(locale, 'compact', { notation: 'compact', maximumFractionDigits: 1 }).format(n);
   }
 }
+
+// ---- Look -------------------------------------------------------------------
+
+/** How a dashboard reads: a panel of figures and charts, or a visual analysis (a narrated document with charts and conclusions). */
+export const PAGE_FORMATS = ['panel', 'report'] as const;
+export type PageFormat = (typeof PAGE_FORMATS)[number];
+
+export const DENSITIES = ['comfortable', 'compact'] as const;
+export type Density = (typeof DENSITIES)[number];
+
+/**
+ * Accent colors: [accent, soft background] for the light and the dark theme.
+ * Each accent reads as text at 4.5:1 or more on the page and its panels.
+ */
+export const ACCENTS = {
+  blue: { light: ['#2b50d4', '#e8ecfb'], dark: ['#8fa6ff', '#252c4c'] },
+  teal: { light: ['#0f766e', '#e0f2f0'], dark: ['#5fd4c4', '#173a37'] },
+  violet: { light: ['#6d3fd6', '#efe9fb'], dark: ['#b4a0ff', '#2e2650'] },
+  orange: { light: ['#b9470b', '#fbece3'], dark: ['#f59a5b', '#3d2716'] },
+  magenta: { light: ['#b5175a', '#fbe7f0'], dark: ['#f27bb0', '#3d1a2b'] },
+  graphite: { light: ['#3f4a5a', '#e9ecf0'], dark: ['#b3bccb', '#272c34'] },
+} as const satisfies Record<string, { light: readonly [string, string]; dark: readonly [string, string] }>;
+export type Accent = keyof typeof ACCENTS;
+export const ACCENT_NAMES = Object.keys(ACCENTS) as [Accent, ...Accent[]];
+
+export interface Look {
+  format?: PageFormat | undefined;
+  accent?: Accent | undefined;
+  density?: Density | undefined;
+}
+
+/** A look as a page or a request sends it: only known values are kept. */
+export function cleanLook(value: unknown): Look {
+  if (!value || typeof value !== 'object') return {};
+  const v = value as Record<string, unknown>;
+  const look: Look = {};
+  if ((PAGE_FORMATS as readonly unknown[]).includes(v['format'])) look.format = v['format'] as PageFormat;
+  if (typeof v['accent'] === 'string' && Object.hasOwn(ACCENTS, v['accent'])) look.accent = v['accent'] as Accent;
+  if ((DENSITIES as readonly unknown[]).includes(v['density'])) look.density = v['density'] as Density;
+  return look;
+}

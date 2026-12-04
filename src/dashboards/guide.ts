@@ -1,4 +1,4 @@
-import { AGGREGATES, DATE_PRESETS, FORMAT_HELP, WIDTHS } from '../shared/template.js';
+import { ACCENT_NAMES, AGGREGATES, DATE_PRESETS, FORMAT_HELP, WIDTHS } from '../shared/template.js';
 import { ALLOWED_TAG_LIST } from './validate.js';
 
 /** The manual the AI reads before writing a dashboard (get_dashboard_guide). */
@@ -76,6 +76,18 @@ Classes:
 - Tables: table (styled table; put num on numeric cells, total on a totals row)
 - Proportional bar: <div class="split"><span style="width: {{r.share_a}}%; background: var(--s1)"></span><span style="width: {{r.share_b}}%; background: var(--s2)"></span></div>, with a legend: <div class="legend"><span><i class="swatch" style="background: var(--s1)"></i>A</span>…</div>
 - Notes: <details><summary>How to read this</summary>…</details>
+
+## Look
+
+"look" (optional) sets how the page looks; changing it never changes the content:
+"look": { "format": "panel", "accent": "teal", "density": "compact" }
+- format: panel (default) draws the blocks on the 12-column grid. report is a visual analysis: a narrated document read top to bottom in one column (block widths are ignored). Write it as a story: a first block with the main conclusion in one or two sentences; then sections, each with a heading, a sentence or two that read the figures (put the figures in bindings) and the chart or table that shows them; a last block with conclusions and what to watch. Sentences must stay true when the filters change: words like "rose" or "fell" go in elements shown with data-if.
+- accent: ${ACCENT_NAMES.join(', ')} (default blue). It sets var(--accent) and var(--accent-soft): use them for highlights, never fixed colors.
+- density: comfortable (default) or compact (less space between and inside blocks).
+
+## Assumptions
+
+"assumptions" (optional): up to 12 short sentences on what you assumed that someone should check before publishing, e.g. "Sales count only orders with status 'valid'." or "Spend comes from Google Ads only." Editors see them next to the draft and remove each one once checked. When the person confirms or corrects one, remove or update it.
 
 ## Components
 

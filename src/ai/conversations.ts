@@ -5,6 +5,8 @@ import type { Db } from '../db.js';
 import { UserError } from '../errors.js';
 import { diffDashboards, type BlockChanges } from '../dashboards/diff.js';
 import { SUBMIT_ANALYSIS, type AnalysisAnswer, type EvidenceData } from './analysis.js';
+import { planView, PlanSchema, ProposalsSchema, SUBMIT_PLAN, SUBMIT_PROPOSALS, type PlanView, type Proposals } from './create.js';
+import type { FileKind, ReadFile } from '../files.js';
 import type { DashboardDoc } from '../dashboards/validate.js';
 
 /**
@@ -30,7 +32,8 @@ export interface ConversationRow {
 }
 
 export type StoredRole = 'user' | 'assistant' | 'system';
-export type ConversationMode = 'build' | 'analysis';
+/** build: the assistant next to a dashboard. analysis: read-only questions. create: started in the creation wizard. */
+export type ConversationMode = 'build' | 'analysis' | 'create';
 
 export interface Evidence extends EvidenceData {
   id: string;
@@ -45,7 +48,16 @@ export type ChatItem =
   | { kind: 'progress'; turn: number; text: string }
   | { kind: 'tool'; turn: number; id: string; name: string; ok: boolean | null; evidence?: string }
   | { kind: 'analysis'; turn: number; answer: AnalysisAnswer }
+  | { kind: 'file'; turn: number; name: string; media_type: string; file_kind: FileKind }
+  | { kind: 'plan'; turn: number; plan: PlanView }
+  | { kind: 'proposals'; turn: number; proposals: Proposals }
   | ({ kind: 'change'; turn: number } & TurnChange);
+
+/** How a message refers to a file it carries; the file itself is stored once, apart. */
+export interface FileRef {
+  type: 'platform_file';
+  id: string;
+}
 
 export interface TurnChange {
   dashboard: string;
@@ -117,13 +129,54 @@ export class Conversations {
     await this.#db.query('DELETE FROM conversations WHERE id = $1', [c.id]);
   }
 
-  /** The messages to send to the model, exactly as stored. */
+  /** The messages to send to the model, exactly as stored, with the files they refer to. */
   async messages(id: string): Promise<BetaMessageParam[]> {
     const rows = await this.#db.query<{ role: StoredRole; content: string }>(
       'SELECT role, content FROM conversation_messages WHERE conversation_id = $1 ORDER BY seq',
       [id],
     );
-    return rows.map((r) => ({ role: r.role, content: JSON.parse(r.content) }) as BetaMessageParam);
+    const stored = rows.map((r) => ({ role: r.role, content: JSON.parse(r.content) }) as BetaMessageParam);
+    return rows.some((r) => r.content.includes('"platform_file"')) ? this.withFiles(id, stored) : stored;
+  }
+
+  /** Keeps a file a person attached to this conversation. */
+  async addFile(id: string, file: ReadFile): Promise<{ id: string; name: string; kind: FileKind; size: number }> {
+    const fileId = randomUUID();
+    await this.#db.query(
+      'INSERT INTO conversation_files (conversation_id, id, name, media_type, kind, size, data) VALUES ($1, $2, $3, $4, $5, $6, $7)',
+      [id, fileId, file.name, file.media_type, file.kind, file.size, file.data],
+    );
+    return { id: fileId, name: file.name, kind: file.kind, size: file.size };
+  }
+
+  /** Files of this conversation by id, without their content. */
+  async files(id: string): Promise<Map<string, { name: string; media_type: string; kind: FileKind }>> {
+    const rows = await this.#db.query<{ id: string; name: string; media_type: string; kind: FileKind }>(
+      'SELECT id, name, media_type, kind FROM conversation_files WHERE conversation_id = $1',
+      [id],
+    );
+    return new Map(rows.map((r) => [r.id, { name: r.name, media_type: r.media_type, kind: r.kind }]));
+  }
+
+  /** The messages with each file reference replaced by the file, as the model reads it. */
+  async withFiles(id: string, messages: BetaMessageParam[]): Promise<BetaMessageParam[]> {
+    const rows = await this.#db.query<{ id: string; name: string; media_type: string; kind: FileKind; data: string }>(
+      'SELECT id, name, media_type, kind, data FROM conversation_files WHERE conversation_id = $1',
+      [id],
+    );
+    const files = new Map(rows.map((r) => [r.id, r]));
+    return messages.map((m) => {
+      if (typeof m.content === 'string') return m;
+      const content = (m.content as (BetaContentBlockParam | FileRef)[]).map((b) => {
+        if (b.type !== 'platform_file') return b;
+        const f = files.get(b.id);
+        if (!f) return { type: 'text' as const, text: '[An attached file that is no longer available.]' };
+        if (f.kind === 'image') return { type: 'image' as const, source: { type: 'base64' as const, media_type: f.media_type as 'image/png', data: f.data } };
+        if (f.kind === 'pdf') return { type: 'document' as const, title: f.name, source: { type: 'base64' as const, media_type: 'application/pdf' as const, data: f.data } };
+        return { type: 'document' as const, title: f.name, source: { type: 'text' as const, media_type: 'text/plain' as const, data: f.data } };
+      });
+      return { ...m, content } as BetaMessageParam;
+    });
   }
 
   async lastTurn(id: string): Promise<number> {
@@ -151,8 +204,10 @@ export class Conversations {
     });
   }
 
-  async update(id: string, fields: { title?: string; lastContext?: string; dashboardId?: string }): Promise<void> {
+  async update(id: string, fields: { title?: string; lastContext?: string; dashboardId?: string; retitle?: string }): Promise<void> {
     if (fields.title !== undefined) await this.#db.query(`UPDATE conversations SET title = $2 WHERE id = $1 AND title = ''`, [id, fields.title]);
+    // The wizard names its conversation after the dashboard it plans.
+    if (fields.retitle) await this.#db.query('UPDATE conversations SET title = $2 WHERE id = $1', [id, titleFrom(fields.retitle)]);
     if (fields.lastContext !== undefined) await this.#db.query('UPDATE conversations SET last_context = $2 WHERE id = $1', [id, fields.lastContext]);
     if (fields.dashboardId !== undefined) {
       await this.#db.query('UPDATE conversations SET dashboard_id = $2 WHERE id = $1 AND dashboard_id IS NULL', [id, fields.dashboardId]);
@@ -285,6 +340,9 @@ export class Conversations {
     );
     const items: ChatItem[] = [];
     const tools = new Map<string, Extract<ChatItem, { kind: 'tool' }>>();
+    /** Plans and proposals shown only when the platform accepted them. */
+    const delivered = new Map<string, ChatItem>();
+    const files = rows.some((r) => r.content.includes('"platform_file"')) ? await this.files(id) : new Map<string, never>();
     const changes = await this.changes(id);
     let shownTurn = 0;
     const flushChanges = (upTo: number) => {
@@ -300,10 +358,20 @@ export class Conversations {
       if (r.turn - 1 > shownTurn) flushChanges(r.turn - 1);
       if (r.role === 'system') continue;
       const content = JSON.parse(r.content) as string | BetaContentBlockParam[];
-      const blocks: BetaContentBlockParam[] = typeof content === 'string' ? [{ type: 'text', text: content }] : content;
+      const blocks = (typeof content === 'string' ? [{ type: 'text', text: content }] : content) as (BetaContentBlockParam | FileRef)[];
       for (const b of blocks) {
+        if (b.type === 'platform_file') {
+          const f = files.get(b.id);
+          if (f) items.push({ kind: 'file', turn: r.turn, name: f.name, media_type: f.media_type, file_kind: f.kind });
+          continue;
+        }
         if (r.role === 'user') {
           if (b.type === 'text' && b.text.trim()) items.push({ kind: 'user', turn: r.turn, text: b.text });
+          if (b.type === 'tool_result' && delivered.has(b.tool_use_id)) {
+            const item = delivered.get(b.tool_use_id)!;
+            if (b.is_error) items.splice(items.indexOf(item), 1);
+            delivered.delete(b.tool_use_id);
+          }
           if (b.type === 'tool_result') {
             const tool = tools.get(b.tool_use_id);
             if (tool) {
@@ -318,6 +386,18 @@ export class Conversations {
         if (b.type === 'text' && b.text.trim()) items.push({ kind: 'text', turn: r.turn, text: b.text });
         else if (b.type === 'thinking' && b.thinking.trim()) items.push({ kind: 'progress', turn: r.turn, text: b.thinking });
         else if (b.type === 'tool_use' && b.name === SUBMIT_ANALYSIS) items.push({ kind: 'analysis', turn: r.turn, answer: b.input as AnalysisAnswer });
+        else if (b.type === 'tool_use' && (b.name === SUBMIT_PLAN || b.name === SUBMIT_PROPOSALS)) {
+          // A malformed one was sent back to the model; only the one it accepted is shown.
+          const plan = b.name === SUBMIT_PLAN ? PlanSchema.safeParse(b.input) : null;
+          const proposals = b.name === SUBMIT_PROPOSALS ? ProposalsSchema.safeParse(b.input) : null;
+          let item: ChatItem | null = null;
+          if (plan?.success) item = { kind: 'plan', turn: r.turn, plan: await planView(this.#db, this.#who.teamId, plan.data) };
+          else if (proposals?.success) item = { kind: 'proposals', turn: r.turn, proposals: proposals.data.proposals };
+          if (item) {
+            delivered.set(b.id, item);
+            items.push(item);
+          }
+        }
         else if (b.type === 'tool_use') {
           const tool: Extract<ChatItem, { kind: 'tool' }> = { kind: 'tool', turn: r.turn, id: b.id, name: b.name, ok: null };
           tools.set(b.id, tool);

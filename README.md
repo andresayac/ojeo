@@ -4,11 +4,11 @@ An open source platform to build dashboards and analyze data with AI, with organ
 
 ## Status
 
-Delivery 1 done: the three phases, administration, password recovery and the Docker installation. Delivery 2 is well under way: the assistant next to the dashboard, the analysis assistant, editing by selecting and touching, version history, team guides and certified datasets.
+Delivery 1 done: the three phases, administration, password recovery and the Docker installation. Delivery 2 is well under way: the creation wizard, the assistant next to the dashboard, the analysis assistant, editing by selecting and touching, version history, team guides and certified datasets.
 
 **Delivery 2, the dashboard assistant**
 
-- An **Assistant** panel next to every dashboard, and a page to start a new dashboard by describing it. People ask for a change or a figure; the assistant reads the team's data and the dashboard, and saves its changes as a draft.
+- An **Assistant** panel next to every dashboard, and a page to talk freely with it. People ask for a change or a figure; the assistant reads the team's data and the dashboard, and saves its changes as a draft.
 - It uses the same tools as the MCP server, in process, with the person's permissions: it sees and changes exactly what that person could.
 - The answer streams in as it is written, with short progress notes and each step it takes. The person can stop it at any time.
 - Every draft it saves is marked in the conversation with the blocks it added, changed or removed; the dashboard shows those blocks highlighted, and **Undo** puts back the previous version as a new draft. Nothing is published without a person.
@@ -26,9 +26,12 @@ Delivery 1 done: the three phases, administration, password recovery and the Doc
 - **Connection health.** Each connection in **Administration › Connections** shows whether its last query worked, when the last good one ran, how many queries ran and failed in the last day, their usual time and the last error.
 - **Versions over MCP.** Saving a page identical to the latest draft adds no version. `list_dashboard_versions` lists who saved each version, how and what it changed, and `get_dashboard` reads an earlier version by number (editors only).
 - **Activity (audit log).** Organization admins see their organization's activity, team leads their team's (**Activity** tab): administration changes (people, roles, areas, connections, plugins, guides, certifications, assistant settings and budgets, invitations) with what was sent minus secrets, dashboards published, tokens for Claude created and revoked, and every question to the assistant with the tools it used and what it cost.
-- **Limits.** Requests over 1 MB (8 MB on `/mcp`) are refused before being read. A person runs at most two assistant answers at once and a team six, so the monthly limit cannot be outrun in parallel; what a stopped or broken-off answer already used is counted.
+- **Creation wizard.** **New dashboard** opens four steps. *How to start*: describe it, attach a report the person already receives (Excel, CSV, PDF or image) for the assistant to rebuild with the team's data, start from a dashboard of the team or a common layout, or explore the data and pick one of the dashboards the assistant suggests. *Data*: the person chooses the connection (with one, the step starts by itself) and the assistant, read-only, answers with a plan in plain words: where each figure comes from (certified dataset, saved dataset or a new query, whose SQL is shown only on request), what it counts and leaves out, the filters, the blocks, what it did not find in the data, what it assumed and any question; the person corrects it in words and gets a new plan. *Look*: format, accent color and density, with a preview. *Draft*: the assistant builds the approved plan and the draft opens with its conversation next to it, to go on changing it by talking or touching. Viewers plan with saved datasets only. Attached files are stored once with the conversation and the messages keep a reference.
+- **Look of a dashboard.** A dashboard is a *panel* (figures and charts in a grid) or a *visual analysis* (a narrated document read in one column, its sentences built from bindings and rules so they stay true when filters change), with one of six accent colors (each readable at 4.5:1 in both themes; charts with one series take it) and a comfortable or compact density. Editors change it from **Edit › Look**; it never changes the content.
+- **Assumptions in view.** What the assistant assumed (which rows count, which source it used) is kept with the draft and shown to editors above it until each one is marked as checked.
+- **Limits.** Requests over 1 MB (8 MB on `/mcp`, 10 MB for a file for the assistant, 5 MB for an image) are refused before being read. A person runs at most two assistant answers at once and a team six, so the monthly limit cannot be outrun in parallel; what a stopped or broken-off answer already used is counted.
 
-**Left for delivery 2:** the step-by-step creation wizard (CRE-1 to CRE-5; today a dashboard starts by describing it), value rules asked in words (CRE-12), design systems and the visual analysis format (TAB-16, TAB-17), file import (FUE-14), custom components and the plugin kit (CMP-7, CMP-8), the dashboard screenshot for the assistant (IA-9), and a configurable result cache and datasets based on others (CON-3, CON-4).
+**Left for delivery 2:** value rules asked in words (CRE-12), design systems (TAB-16; the wizard's look step offers format, accent and density until then), file import as a data source (FUE-14; the wizard's data step offers the team's connections until then), custom components and the plugin kit (CMP-7, CMP-8), the dashboard screenshot for the assistant (IA-9), and a configurable result cache and datasets based on others (CON-3, CON-4).
 
 **Phase 1, MCP server and data**
 
@@ -198,7 +201,8 @@ CLICKHOUSE_TEST_URL=http://127.0.0.1:18123 CLICKHOUSE_TEST_USER=admin CLICKHOUSE
 | `src/mcp.ts` | MCP tools |
 | `src/workspace.ts` | What a person can do with data in their team |
 | `src/dashboards/` | Dashboard format, validation, drafts, publishing and data |
-| `src/ai/` | The assistant: settings and spending, conversations, the agent loop and its instructions |
+| `src/ai/` | The assistant: settings and spending, conversations, the agent loop and its instructions, the creation wizard's plan (`create.ts`) |
+| `src/files.ts` | Files attached for the assistant: images and PDFs as they are, Excel and CSV as text |
 | `src/guides.ts`, `src/shared/skill.ts` | Team guides for the assistant and the `SKILL.md` format |
 | `src/audit.ts` | The audit log |
 | `src/catalog.ts` | The team's datasets as leads review them: where each is used, certification |

@@ -4,7 +4,7 @@ import { UserError } from '../errors.js';
 import type { PluginRegistry } from '../plugins.js';
 import { DATE_PRESETS, DATE_RANGE_FIELDS, isIsoDate, resolveDateRange, todayIn, type DatePreset, type DateRange } from '../shared/template.js';
 import { Workspace, type Services } from '../workspace.js';
-import { applyTouchEdit, type TouchEdit } from './touch.js';
+import { applyTouchEdit, lookWithoutDefaults, type TouchEdit } from './touch.js';
 import { diffDashboards } from './diff.js';
 
 /** Two JSON values are the same, whatever the order of their keys (the database may reorder them). */
@@ -498,6 +498,16 @@ export class Dashboards {
   async touch(name: string, edit: TouchEdit, baseVersion: number, copyLabel: string) {
     const current = await this.#latestDraft(name);
     this.#checkBase(name, current.version.number, baseVersion);
+    if (edit.op === 'look') {
+      const { look: _old, ...rest } = current.doc;
+      const look = lookWithoutDefaults(edit.look);
+      return this.save({ name, doc: look ? { ...rest, look } : rest, source: 'web' });
+    }
+    if (edit.op === 'assumptions') {
+      const { assumptions: _old, ...rest } = current.doc;
+      const keep = (current.doc.assumptions ?? []).filter((a) => edit.keep.includes(a));
+      return this.save({ name, doc: keep.length ? { ...rest, assumptions: keep } : rest, source: 'web' });
+    }
     const html = applyTouchEdit(current.doc.html, edit, copyLabel);
     return this.save({ name, doc: { ...current.doc, html }, source: 'web' });
   }

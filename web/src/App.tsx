@@ -13,6 +13,7 @@ import { AdminHome } from './pages/AdminHome';
 import { AdminOrganization } from './pages/AdminOrganization';
 import { AdminTeam } from './pages/AdminTeam';
 import { AnalysisPage, AssistantPage } from './pages/ChatPanel';
+import { CreateWizard } from './pages/CreateWizard';
 
 export function App() {
   const [me, setMe] = useState<Me | null | undefined>(undefined);
@@ -87,6 +88,7 @@ export function App() {
     );
   } else if (path.startsWith('/d/')) page = <DashboardView key={`${team.id}${path}`} name={decodeURIComponent(path.slice(3))} me={me} team={team} theme={theme.resolved} />;
   else if (path === '/connect') page = <Connect key={team.id} team={team} />;
+  else if (path === '/new') page = <CreateWizard key={team.id} conversation={query.get('chat')} theme={theme.resolved} />;
   else if (path === '/assistant') page = <AssistantPage key={`${team.id}:${query.get('chat') ?? ''}`} conversation={query.get('chat')} />;
   else if (path === '/analysis') page = <AnalysisPage key={`${team.id}:${query.get('chat') ?? ''}`} conversation={query.get('chat')} locale={me.locale} />;
   else page = <Home key={team.id} team={team} />;

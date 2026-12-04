@@ -7,6 +7,7 @@ import {
 } from '@modelcontextprotocol/hono';
 import { Hono, type Context } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
+import { MAX_UPLOAD_BYTES } from './files.js';
 import { authenticate, type Principal } from './auth.js';
 import { apiRoutes, type ApiOptions } from './http/api.js';
 import { staticRoutes } from './http/static.js';
@@ -36,6 +37,8 @@ function principalOf(auth: AuthInfo | undefined): Principal {
 
 export const MCP_BODY_LIMIT = 8 * 1024 * 1024;
 export const API_BODY_LIMIT = 1024 * 1024;
+/** Where the web app uploads a file for the assistant. */
+const UPLOAD_PATH = /^\/api\/chat\/[^/]+\/files$/;
 
 /** HTTP entry point: the MCP endpoint (personal tokens), the web API (sessions), the web app and the dashboard frame. */
 export function createApp(services: McpServices, options: AppOptions) {
@@ -55,7 +58,10 @@ export function createApp(services: McpServices, options: AppOptions) {
   const tooLarge = (max: string) => (c: Context) =>
     c.json({ error: `The request is too large (at most ${max}).`, code: 'request.too_large', params: { p1: max } }, 413);
   app.use('/mcp', bodyLimit({ maxSize: MCP_BODY_LIMIT, onError: tooLarge('8 MB') }));
-  app.use('/api/*', bodyLimit({ maxSize: API_BODY_LIMIT, onError: tooLarge('1 MB') }));
+  // A file for the assistant (a report to rebuild) is the one larger body the web API takes.
+  const uploadLimit = bodyLimit({ maxSize: MAX_UPLOAD_BYTES, onError: tooLarge('10 MB') });
+  const apiLimit = bodyLimit({ maxSize: API_BODY_LIMIT, onError: tooLarge('1 MB') });
+  app.use('/api/*', (c, next) => (c.req.method === 'POST' && UPLOAD_PATH.test(c.req.path) ? uploadLimit : apiLimit)(c, next));
   const mcp = createMcpHandler((ctx) => buildMcpServer(services, principalOf(ctx.authInfo)), {
     onerror: (err) => console.error('[mcp]', err.message),
   });

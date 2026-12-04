@@ -1,0 +1,675 @@
+import { useEffect, useRef, useState, type FormEvent } from 'react';
+import {
+  api,
+  ApiError,
+  chat,
+  type AiUsage,
+  type ChatChange,
+  type ChatEvent,
+  type CreateOptions,
+  type DashboardSummary,
+  type Look,
+  type Plan,
+  type Proposal,
+  type WizardChoices,
+} from '../api';
+import { currentLanguage, t, translateError, type MessageKey } from '../i18n';
+import { Link, navigate } from '../router';
+import { formatUsd } from '../ui';
+import { toolLabel } from './ChatPanel';
+import { LookPicker } from './LookPicker';
+import { PlanCard, ProposalList } from './PlanCard';
+
+/**
+ * Creating a dashboard, step by step: how to start, where the data comes
+ * from, the look, and a draft the assistant builds. The assistant explains
+ * its plan in plain words before building, and the person corrects it.
+ */
+
+type Step = 'start' | 'data' | 'look' | 'draft';
+const STEPS: Step[] = ['start', 'data', 'look', 'draft'];
+type Start = NonNullable<WizardChoices['start']>;
+const START_KINDS: Start[] = ['describe', 'report', 'template', 'explore'];
+type Template = { dashboard: string; title: string } | { starter: string };
+
+const ACCEPT = '.xlsx,.csv,.pdf,image/png,image/jpeg,image/gif,image/webp';
+const MAX_FILE = 10 * 1024 * 1024;
+const MAX_IMAGE = 5 * 1024 * 1024;
+const STORE = 'create-wizard';
+
+/** What the wizard keeps across a reload of the page. The attached file itself is not kept. */
+interface Saved {
+  conv: string | null;
+  step: Step;
+  start: Start;
+  text: string;
+  template: Template | null;
+  proposals: Proposal[] | null;
+  chosen: number | null;
+  connection: string;
+  plan: Plan | null;
+  /** What the plan was made for: going back and changing it asks for a new plan. */
+  planFor: string;
+  look: Look;
+  fileName: string;
+  fileSent: boolean;
+}
+
+const fresh = (): Saved => ({
+  conv: null,
+  step: 'start',
+  start: 'describe',
+  text: '',
+  template: null,
+  proposals: null,
+  chosen: null,
+  connection: '',
+  plan: null,
+  planFor: '',
+  look: {},
+  fileName: '',
+  fileSent: false,
+});
+
+function load(conv: string | null): Saved | null {
+  if (!conv) return null;
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(STORE) ?? 'null') as Saved | null;
+    return saved && saved.conv === conv ? saved : null;
+  } catch {
+    return null;
+  }
+}
+
+/** What the assistant is doing in the turn that runs now. */
+interface Live {
+  steps: { id: string; name: string; ok: boolean | null }[];
+  progress: string;
+  text: string;
+  notices: string[];
+  error: string;
+}
+const idle = (): Live => ({ steps: [], progress: '', text: '', notices: [], error: '' });
+const HIDDEN_TOOLS = new Set(['submit_plan', 'submit_proposals']);
+const NOTICES = new Set(['refusal', 'limit', 'max_steps', 'truncated', 'stopped', 'fallback', 'budget']);
+
+export function CreateWizard({ conversation, theme }: { conversation: string | null; theme: 'light' | 'dark' }) {
+  const [s, setS] = useState<Saved>(() => load(conversation) ?? fresh());
+  const set = (patch: Partial<Saved>) => setS((cur) => ({ ...cur, ...patch }));
+  const [file, setFile] = useState<File | null>(null);
+  const [fileError, setFileError] = useState('');
+  const [options, setOptions] = useState<CreateOptions | null>(null);
+  const [usage, setUsage] = useState<AiUsage | null>(null);
+  const [dashboards, setDashboards] = useState<DashboardSummary[]>([]);
+  const [correction, setCorrection] = useState('');
+  const [running, setRunning] = useState(false);
+  const [live, setLive] = useState<Live>(idle);
+  const [error, setError] = useState('');
+  const abort = useRef<AbortController | null>(null);
+  const autoPlanned = useRef(false);
+  /** The conversation, as soon as it exists: a step may create it and go on in the same call. */
+  const convRef = useRef<string | null>(s.conv);
+
+  useEffect(() => {
+    chat.status().then(setUsage, () => setUsage(null));
+    chat.createOptions().then(
+      (o) => {
+        setOptions(o);
+        setS((cur) => (cur.connection || !o.connections[0] ? cur : { ...cur, connection: o.connections[0].name }));
+      },
+      (err: Error) => setError(err.message),
+    );
+    Promise.all([api.dashboards('mine', ''), api.dashboards('team', '')]).then(
+      ([mine, team]) => {
+        const all = new Map<string, DashboardSummary>();
+        for (const d of [...mine.dashboards, ...team.dashboards]) all.set(d.name, d);
+        setDashboards([...all.values()].sort((a, b) => a.title.localeCompare(b.title)));
+      },
+      () => setDashboards([]),
+    );
+    return () => abort.current?.abort();
+  }, []);
+
+  // Coming back from a link with a conversation this tab does not remember: show its last plan.
+  useEffect(() => {
+    if (!conversation || s.conv === conversation) return;
+    chat.get(conversation).then(
+      (c) => {
+        const plan = [...c.items].reverse().find((i) => i.kind === 'plan');
+        const proposals = [...c.items].reverse().find((i) => i.kind === 'proposals');
+        const change = c.items.find((i) => i.kind === 'change');
+        if (change && change.kind === 'change') {
+          navigate(`/d/${encodeURIComponent(change.dashboard)}?version=draft&chat=${encodeURIComponent(c.id)}`, { replace: true });
+          return;
+        }
+        convRef.current = c.id;
+        setS({
+          ...fresh(),
+          conv: c.id,
+          step: plan ? 'data' : 'start',
+          start: plan ? 'describe' : proposals ? 'explore' : 'describe',
+          plan: plan && plan.kind === 'plan' ? plan.plan : null,
+          planFor: plan ? 'restored' : '',
+          proposals: proposals && proposals.kind === 'proposals' ? proposals.proposals : null,
+        });
+      },
+      () => navigate('/new', { replace: true }),
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [conversation]);
+
+  useEffect(() => {
+    if (!s.conv) return;
+    try {
+      sessionStorage.setItem(STORE, JSON.stringify(s));
+    } catch {
+      // A private window may refuse to store; the wizard works without it.
+    }
+  }, [s]);
+
+  /** What the plan is made for; a change here asks for a new plan. */
+  const planKey = JSON.stringify([s.start, s.text.trim(), s.template, s.chosen, file?.name ?? s.fileName, s.connection]);
+
+  const choices = (phase: WizardChoices['phase']): WizardChoices => ({
+    phase,
+    start: s.start,
+    ...(s.connection ? { connection: s.connection } : {}),
+    ...(s.start === 'template' && s.template ? { template: 'dashboard' in s.template ? { dashboard: s.template.dashboard } : { starter: s.template.starter } } : {}),
+    ...(phase === 'build' ? { look: s.look } : {}),
+  });
+
+  const ensureConversation = async (): Promise<string> => {
+    if (convRef.current) return convRef.current;
+    const { id } = await chat.create(undefined, 'create');
+    convRef.current = id;
+    set({ conv: id });
+    history.replaceState(null, '', `/new?chat=${encodeURIComponent(id)}`);
+    return id;
+  };
+
+  /** Runs one turn of the assistant and reports what it delivered. */
+  const turn = async (
+    text: string,
+    phase: WizardChoices['phase'],
+    files: string[] = [],
+  ): Promise<{ plan?: Plan; proposals?: Proposal[]; change?: ChatChange } | null> => {
+    setError('');
+    setRunning(true);
+    setLive(idle());
+    const controller = new AbortController();
+    abort.current = controller;
+    const got: { plan?: Plan; proposals?: Proposal[]; change?: ChatChange } = {};
+    let freshProgress = true;
+    const onEvent = (e: ChatEvent) => {
+      switch (e.type) {
+        case 'block':
+          if (e.kind === 'progress') freshProgress = true;
+          return;
+        case 'progress':
+          setLive((l) => ({ ...l, progress: freshProgress ? e.delta : l.progress + e.delta }));
+          freshProgress = false;
+          return;
+        case 'text':
+          setLive((l) => ({ ...l, text: l.text + e.delta }));
+          return;
+        case 'tool':
+          if (!HIDDEN_TOOLS.has(e.name)) setLive((l) => ({ ...l, steps: [...l.steps, { id: e.id, name: e.name, ok: null }] }));
+          return;
+        case 'tool_done':
+          setLive((l) => ({ ...l, steps: l.steps.map((x) => (x.id === e.id ? { ...x, ok: e.ok } : x)) }));
+          return;
+        case 'plan':
+          got.plan = e.plan;
+          return;
+        case 'proposals':
+          got.proposals = e.proposals;
+          return;
+        case 'change': {
+          const { type: _type, ...change } = e;
+          got.change = change;
+          return;
+        }
+        case 'usage':
+          setUsage((u) => (u ? { ...u, used_usd: e.used_usd, limit_usd: e.limit_usd } : u));
+          return;
+        case 'notice':
+          setLive((l) => ({ ...l, notices: [...l.notices, NOTICES.has(e.code) ? t(`chat.notice.${e.code}` as MessageKey) : e.message] }));
+          return;
+        case 'error':
+          setLive((l) => ({ ...l, error: translateError(e.message, e.code) }));
+          return;
+        default:
+          return;
+      }
+    };
+    try {
+      const id = await ensureConversation();
+      await chat.send(id, text, { language: currentLanguage(), wizard: choices(phase) }, onEvent, controller.signal, files);
+      // What it said before delivering ("I'll look at the datasets") is not worth keeping next to the result.
+      if (got.plan || got.proposals) setLive((l) => ({ ...l, text: '' }));
+      return got;
+    } catch (err) {
+      if (controller.signal.aborted) setLive((l) => ({ ...l, notices: [...l.notices, t('chat.notice.stopped')] }));
+      else setError(err instanceof ApiError || err instanceof Error ? err.message : t('app.error'));
+      return null;
+    } finally {
+      setRunning(false);
+      abort.current = null;
+    }
+  };
+
+  const explore = async () => {
+    const got = await turn(t('wizard.msg.explore'), 'propose');
+    if (got?.proposals) set({ proposals: got.proposals, chosen: null });
+  };
+
+  /** The person's first words for the plan, by how they started. */
+  const firstMessage = (): string => {
+    const note = s.text.trim();
+    if (s.start === 'describe') return note;
+    if (s.start === 'report') return note || t('wizard.msg.report');
+    if (s.start === 'template' && s.template) {
+      const name = 'dashboard' in s.template ? s.template.title : t(`wizard.starter.${s.template.starter}` as MessageKey);
+      return note ? `${t('wizard.msg.template', { name })} ${note}` : t('wizard.msg.template', { name });
+    }
+    const p = s.chosen !== null ? s.proposals?.[s.chosen] : undefined;
+    return p ? `${p.title}. ${p.pitch}${note ? `\n${note}` : ''}` : note;
+  };
+
+  const plan = async (correctionText?: string) => {
+    let files: string[] = [];
+    if (!correctionText && s.start === 'report' && file && !s.fileSent) {
+      try {
+        const id = await ensureConversation();
+        const uploaded = await chat.upload(id, file);
+        files = [uploaded.id];
+      } catch (err) {
+        setError(err instanceof Error ? err.message : t('app.error'));
+        return;
+      }
+    }
+    const got = await turn(correctionText ?? firstMessage(), 'plan', files);
+    if (files.length && got) set({ fileSent: true, fileName: file?.name ?? s.fileName });
+    if (got?.plan) {
+      set({ plan: got.plan, planFor: planKey });
+      setCorrection('');
+    }
+  };
+
+  const build = async () => {
+    set({ step: 'draft' });
+    const got = await turn(t('wizard.msg.build'), 'build');
+    const conv = convRef.current;
+    if (got?.change && conv) {
+      try {
+        sessionStorage.removeItem(STORE);
+      } catch {
+        // ignore
+      }
+      navigate(`/d/${encodeURIComponent(got.change.dashboard)}?version=draft&chat=${encodeURIComponent(conv)}`);
+    }
+  };
+
+  // Entering the data step with nothing planned yet: with one connection, the plan starts at once.
+  useEffect(() => {
+    if (s.step !== 'data' || running || !options) return;
+    const stale = s.plan && s.planFor !== planKey && s.planFor !== 'restored';
+    if (stale) set({ plan: null });
+    if ((!s.plan || stale) && options.connections.length === 1 && !autoPlanned.current) {
+      autoPlanned.current = true;
+      void plan();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [s.step, options]);
+
+  const pickFile = (f: File | null) => {
+    setFileError('');
+    if (!f) return setFile(null);
+    const image = f.type.startsWith('image/');
+    if (f.size > (image ? MAX_IMAGE : MAX_FILE)) {
+      setFileError(t('wizard.report.tooLarge', { max: image ? '5 MB' : '10 MB' }));
+      return setFile(null);
+    }
+    setFile(f);
+    set({ fileName: f.name, fileSent: false });
+  };
+
+  const startReady =
+    (s.start === 'describe' && s.text.trim().length >= 8) ||
+    (s.start === 'report' && (file !== null || s.fileSent)) ||
+    (s.start === 'template' && s.template !== null) ||
+    (s.start === 'explore' && s.chosen !== null);
+
+  const goData = () => {
+    autoPlanned.current = false;
+    set({ step: 'data' });
+  };
+
+  const overLimit = usage ? usage.enabled && usage.used_usd >= usage.limit_usd : false;
+  if (usage && !usage.enabled) {
+    return (
+      <div className="empty">
+        <h2>{t('chat.off.title')}</h2>
+        <p className="muted">{t('chat.off.body')}</p>
+      </div>
+    );
+  }
+
+  const current = STEPS.indexOf(s.step);
+
+  return (
+    <section className="page wizard">
+      <nav className="crumbs">
+        <Link href="/">{t('dash.back')}</Link>
+      </nav>
+      <div className="page-head">
+        <div className="stack-tight">
+          <h1>{t('wizard.title')}</h1>
+          <p className="muted">{t('wizard.subtitle')}</p>
+        </div>
+        <Link href="/assistant" className="btn btn-ghost">
+          {t('wizard.freeChat')}
+        </Link>
+      </div>
+
+      <ol className="wizard-steps">
+        {STEPS.map((step, i) => {
+          const reachable = i < current && step !== 'draft' && !running && (step !== 'look' || s.plan !== null);
+          return (
+            <li key={step} className={i < current ? 'done' : i === current ? 'current' : ''} aria-current={i === current ? 'step' : undefined}>
+              {reachable ? (
+                <button type="button" onClick={() => set({ step })}>
+                  <span className="wizard-step-n">{i + 1}</span>
+                  {t(`wizard.step.${step}` as MessageKey)}
+                </button>
+              ) : (
+                <span>
+                  <span className="wizard-step-n">{i + 1}</span>
+                  {t(`wizard.step.${step}` as MessageKey)}
+                </span>
+              )}
+            </li>
+          );
+        })}
+      </ol>
+
+      {error && <p className="form-error">{error}</p>}
+      {overLimit && <p className="notice">{t('chat.notice.limit')}</p>}
+
+      {s.step === 'start' && (
+        <div className="wizard-body">
+          <h2 className="wizard-question">{t('wizard.start.question')}</h2>
+          <div className="choice-grid starts" role="radiogroup" aria-label={t('wizard.start.question')}>
+            {START_KINDS.map((k) => (
+              <button key={k} type="button" role="radio" aria-checked={s.start === k} className="choice" onClick={() => set({ start: k })} disabled={running}>
+                <strong>{t(`wizard.start.${k}` as MessageKey)}</strong>
+                <span className="muted">{t(`wizard.start.${k}.hint` as MessageKey)}</span>
+              </button>
+            ))}
+          </div>
+
+          <div className="panel">
+            {s.start === 'describe' && (
+              <label className="field">
+                <span>{t('wizard.describe.label')}</span>
+                <textarea rows={4} maxLength={4000} value={s.text} placeholder={t('wizard.describe.placeholder')} onChange={(e) => set({ text: e.target.value })} />
+              </label>
+            )}
+
+            {s.start === 'report' && (
+              <>
+                <label className="field">
+                  <span>{t('wizard.report.label')}</span>
+                  <input type="file" accept={ACCEPT} onChange={(e) => pickFile(e.target.files?.[0] ?? null)} />
+                </label>
+                <p className="muted small">{t('wizard.report.hint')}</p>
+                {!file && s.fileSent && <p className="small">{t('wizard.report.sent', { name: s.fileName })}</p>}
+                {fileError && <p className="form-error small">{fileError}</p>}
+                <label className="field">
+                  <span>{t('wizard.note.label')}</span>
+                  <textarea rows={2} maxLength={4000} value={s.text} placeholder={t('wizard.report.notePlaceholder')} onChange={(e) => set({ text: e.target.value })} />
+                </label>
+              </>
+            )}
+
+            {s.start === 'template' && (
+              <>
+                {dashboards.length > 0 && (
+                  <div className="stack">
+                    <h3 className="subhead">{t('wizard.template.team')}</h3>
+                    <div className="choice-grid" role="radiogroup" aria-label={t('wizard.template.team')}>
+                      {dashboards.map((d) => (
+                        <button
+                          key={d.name}
+                          type="button"
+                          role="radio"
+                          className="choice compact"
+                          aria-checked={!!s.template && 'dashboard' in s.template && s.template.dashboard === d.name}
+                          onClick={() => set({ template: { dashboard: d.name, title: d.title } })}
+                        >
+                          <strong>{d.title}</strong>
+                          <span className="muted small">{d.area ? d.area.name : t(d.visibility === 'team' ? 'home.card.team' : 'home.card.private')}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+                <div className="stack">
+                  <h3 className="subhead">{t('wizard.template.starters')}</h3>
+                  <div className="choice-grid" role="radiogroup" aria-label={t('wizard.template.starters')}>
+                    {(options?.starters ?? []).map((k) => (
+                      <button
+                        key={k}
+                        type="button"
+                        role="radio"
+                        className="choice compact"
+                        aria-checked={!!s.template && 'starter' in s.template && s.template.starter === k}
+                        onClick={() => set({ template: { starter: k }, ...(k === 'review' ? { look: { ...s.look, format: 'report' } } : {}) })}
+                      >
+                        <strong>{t(`wizard.starter.${k}` as MessageKey)}</strong>
+                        <span className="muted small">{t(`wizard.starter.${k}.hint` as MessageKey)}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <label className="field">
+                  <span>{t('wizard.note.label')}</span>
+                  <textarea rows={2} maxLength={4000} value={s.text} placeholder={t('wizard.template.notePlaceholder')} onChange={(e) => set({ text: e.target.value })} />
+                </label>
+              </>
+            )}
+
+            {s.start === 'explore' && (
+              <>
+                <p className="muted">{t('wizard.explore.hint', { datasets: options?.datasets ?? 0, certified: options?.certified ?? 0 })}</p>
+                {(options?.connections.length ?? 0) > 1 && <ConnectionSelect options={options!} value={s.connection} onChange={(c) => set({ connection: c, proposals: null, chosen: null })} />}
+                {s.proposals && <ProposalList proposals={s.proposals} chosen={s.chosen} onChoose={(i) => set({ chosen: i })} />}
+                {running && <Progress live={live} label={t('wizard.exploring')} />}
+                {!running && <LiveOutcome live={live} />}
+                <div className="row">
+                  <button type="button" className="btn" onClick={() => void explore()} disabled={running || overLimit}>
+                    {s.proposals ? t('wizard.explore.again') : t('wizard.explore.go')}
+                  </button>
+                  {running && (
+                    <button type="button" className="btn btn-ghost" onClick={() => abort.current?.abort()}>
+                      {t('chat.stop')}
+                    </button>
+                  )}
+                </div>
+              </>
+            )}
+          </div>
+
+          <div className="row end wizard-foot">
+            <button type="button" className="btn btn-primary" disabled={!startReady || running} onClick={goData}>
+              {t('wizard.next.data')}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {s.step === 'data' && (
+        <div className="wizard-body">
+          <h2 className="wizard-question">{t('wizard.data.question')}</h2>
+          <div className="panel">
+            {options && options.connections.length === 0 && <p className="notice">{t('wizard.data.noConnection')}</p>}
+            {options && options.connections.length === 1 && (
+              <p className="muted">{t('wizard.data.oneConnection', { name: options.connections[0]!.name, kind: options.connections[0]!.kind })}</p>
+            )}
+            {options && options.connections.length > 1 && (
+              <ConnectionSelect options={options} value={s.connection} onChange={(c) => set({ connection: c })} disabled={running} />
+            )}
+            {options && !options.can_save_datasets && <p className="muted small">{t('wizard.data.viewer')}</p>}
+            {!s.plan && !running && (
+              <div className="row">
+                <button type="button" className="btn btn-primary" onClick={() => void plan()} disabled={overLimit || !options?.connections.length}>
+                  {t('wizard.data.plan')}
+                </button>
+              </div>
+            )}
+          </div>
+
+          {running && <Progress live={live} label={s.plan ? t('wizard.replanning') : t('wizard.planning')} onStop={() => abort.current?.abort()} />}
+          {!running && <LiveOutcome live={live} />}
+
+          {s.plan && !running && (
+            <>
+              <PlanCard plan={s.plan} />
+              <form
+                className="panel"
+                onSubmit={(e: FormEvent) => {
+                  e.preventDefault();
+                  if (correction.trim()) void plan(correction.trim());
+                }}
+              >
+                <label className="field">
+                  <span>{t('wizard.correct.label')}</span>
+                  <textarea rows={2} maxLength={4000} value={correction} placeholder={t('wizard.correct.placeholder')} onChange={(e) => setCorrection(e.target.value)} />
+                </label>
+                <div className="row">
+                  <button type="submit" className="btn" disabled={!correction.trim() || overLimit}>
+                    {t('wizard.correct.send')}
+                  </button>
+                </div>
+              </form>
+            </>
+          )}
+
+          <div className="row spread wizard-foot">
+            <button type="button" className="btn btn-ghost" onClick={() => set({ step: 'start' })} disabled={running}>
+              {t('wizard.back')}
+            </button>
+            <button type="button" className="btn btn-primary" disabled={!s.plan || running} onClick={() => set({ step: 'look' })}>
+              {t('wizard.next.look')}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {s.step === 'look' && (
+        <div className="wizard-body">
+          <h2 className="wizard-question">{t('wizard.look.question')}</h2>
+          <div className="panel">
+            <LookPicker look={s.look} onChange={(look) => set({ look })} theme={theme} />
+          </div>
+          <div className="row spread wizard-foot">
+            <button type="button" className="btn btn-ghost" onClick={() => set({ step: 'data' })}>
+              {t('wizard.back')}
+            </button>
+            <button type="button" className="btn btn-primary" onClick={() => void build()} disabled={overLimit}>
+              {t('wizard.create')}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {s.step === 'draft' && (
+        <div className="wizard-body">
+          <h2 className="wizard-question">{t('wizard.draft.title')}</h2>
+          {running && <Progress live={live} label={t('wizard.building')} onStop={() => abort.current?.abort()} />}
+          {!running && (
+            <div className="panel">
+              <LiveOutcome live={live} />
+              {!live.error && !live.text && !live.notices.length && <p className="muted">{t('wizard.draft.none')}</p>}
+              <div className="row">
+                <button type="button" className="btn btn-primary" onClick={() => void build()} disabled={overLimit}>
+                  {t('wizard.draft.retry')}
+                </button>
+                <button type="button" className="btn" onClick={() => set({ step: 'look' })}>
+                  {t('wizard.back')}
+                </button>
+                {s.conv && (
+                  <Link href={`/assistant?chat=${encodeURIComponent(s.conv)}`} className="btn btn-ghost">
+                    {t('wizard.draft.continue')}
+                  </Link>
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {usage?.enabled && <p className="muted small">{t('chat.usage', { used: formatUsd(usage.used_usd), limit: formatUsd(usage.limit_usd) })}</p>}
+    </section>
+  );
+}
+
+function ConnectionSelect(props: { options: CreateOptions; value: string; onChange: (name: string) => void; disabled?: boolean }) {
+  return (
+    <label className="field">
+      <span>{t('wizard.data.connection')}</span>
+      <select value={props.value} onChange={(e) => props.onChange(e.target.value)} disabled={props.disabled}>
+        {props.options.connections.map((c) => (
+          <option key={c.name} value={c.name}>
+            {c.name} · {c.databases.join(', ')}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
+}
+
+/** The assistant's steps while it works: what it reads, and a line about what it is thinking. */
+function Progress({ live, label, onStop }: { live: Live; label: string; onStop?: () => void }) {
+  return (
+    <div className="panel wizard-progress" role="status" aria-live="polite">
+      <div className="row spread">
+        <strong className="row">
+          <span className="spinner" aria-hidden="true" />
+          {label}
+        </strong>
+        {onStop && (
+          <button type="button" className="btn btn-small btn-ghost" onClick={onStop}>
+            {t('chat.stop')}
+          </button>
+        )}
+      </div>
+      {live.progress && <p className="chat-progress">{live.progress}</p>}
+      {live.steps.length > 0 && (
+        <ul className="wizard-tools">
+          {live.steps.map((x) => (
+            <li key={x.id}>
+              <span className={`chat-dot ${x.ok === null ? 'running' : x.ok ? 'ok' : 'bad'}`} aria-hidden="true" />
+              {toolLabel(x.name)}
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+/** What a finished turn left to read: a question, a notice or an error. */
+function LiveOutcome({ live }: { live: Live }) {
+  return (
+    <>
+      {live.text.trim() && <p className="wizard-said">{live.text.trim()}</p>}
+      {live.notices.map((n, i) => (
+        <p key={i} className="chat-notice">
+          {n}
+        </p>
+      ))}
+      {live.error && <p className="form-error small">{live.error}</p>}
+    </>
+  );
+}

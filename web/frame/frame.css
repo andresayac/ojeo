@@ -227,3 +227,23 @@ details[open] > summary { margin-bottom: 8px; }
 .pt-drag-active, .pt-drag-active * { cursor: grabbing !important; user-select: none; }
 .pt-dragging { opacity: 0.45; }
 .pt-drop-line { position: absolute; z-index: 41; background: var(--accent); border-radius: 2px; pointer-events: none; }
+
+/* Look: a visual analysis is a narrated document read top to bottom in one column. */
+:root[data-format='report'] body { font-size: 15px; line-height: 1.6; }
+:root[data-format='report'] .pt-page { grid-template-columns: minmax(0, 1fr); max-width: 760px; margin: 0 auto; gap: 30px; }
+:root[data-format='report'] .pt-block[data-width] { grid-column: 1 / -1; }
+:root[data-format='report'] .pt-block > * + * { margin-top: 10px; }
+:root[data-format='report'] .pt-block p { max-width: 68ch; }
+:root[data-format='report'] h2 { font-size: 24px; }
+:root[data-format='report'] h3 { font-size: 17px; }
+
+/* Look: compact density, less space between and inside blocks. */
+:root[data-density='compact'] body { font-size: 13px; }
+:root[data-density='compact'] .pt-page { gap: 10px; }
+:root[data-density='compact'][data-format='report'] .pt-page { gap: 18px; }
+:root[data-density='compact'] .card { padding: 11px 12px; border-radius: 10px; }
+:root[data-density='compact'] .kpi { padding: 9px 12px; border-radius: 10px; }
+:root[data-density='compact'] .kpi-value, :root[data-density='compact'] .big { font-size: 23px; }
+:root[data-density='compact'] .kpis, :root[data-density='compact'] .grid-2, :root[data-density='compact'] .grid-3, :root[data-density='compact'] .grid-4 { gap: 8px; }
+:root[data-density='compact'] .stack, :root[data-density='compact'] .row { gap: 6px; }
+:root[data-density='compact'] .table th, :root[data-density='compact'] .table td, :root[data-density='compact'] .pt-table th, :root[data-density='compact'] .pt-table td { padding: 5px 8px; }

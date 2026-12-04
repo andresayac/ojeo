@@ -1,6 +1,7 @@
 import { Fragment, useCallback, useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { ApiError, chat, type AiUsage, type ChatChange, type ChatContext, type ChatEvent, type ChatItem, type ConversationMode } from '../api';
 import { AnalysisAnswer, EvidenceChip, EvidenceDialog } from './AnalysisAnswer';
+import { PlanCard, ProposalList } from './PlanCard';
 import { currentLanguage, relativeTime, t, translateError, type MessageKey } from '../i18n';
 import { navigate } from '../router';
 import { parseInline, parseMarkdown, type MdBlock } from '../markdown';
@@ -60,7 +61,7 @@ const TOOL_KEYS = new Set([
 
 const NOTICES = new Set(['refusal', 'limit', 'max_steps', 'truncated', 'stopped', 'fallback', 'budget']);
 
-function toolLabel(name: string): string {
+export function toolLabel(name: string): string {
   return TOOL_KEYS.has(name) ? t(`chat.tool.${name}` as MessageKey) : name;
 }
 
@@ -294,7 +295,7 @@ export function ChatPanel(props: ChatPanelProps) {
       case 'tool':
         newBlock.current = true;
         // The answer itself is drawn when it arrives, not as a step.
-        if (e.name === 'submit_analysis') return;
+        if (e.name === 'submit_analysis' || e.name === 'submit_plan' || e.name === 'submit_proposals') return;
         setItems((prev) => [...prev, { kind: 'tool', turn: now, id: e.id, name: e.name, ok: null }]);
         return;
       case 'tool_done':
@@ -303,6 +304,14 @@ export function ChatPanel(props: ChatPanelProps) {
       case 'analysis':
         newBlock.current = true;
         setItems((prev) => [...prev, { kind: 'analysis', turn: now, answer: e.answer }]);
+        return;
+      case 'plan':
+        newBlock.current = true;
+        setItems((prev) => [...prev, { kind: 'plan', turn: now, plan: e.plan }]);
+        return;
+      case 'proposals':
+        newBlock.current = true;
+        setItems((prev) => [...prev, { kind: 'proposals', turn: now, proposals: e.proposals }]);
         return;
       case 'change': {
         const { type: _type, ...change } = e;
@@ -477,6 +486,17 @@ export function ChatPanel(props: ChatPanelProps) {
               );
             case 'text':
               return <Prose key={i} text={item.text} />;
+            case 'file':
+              return (
+                <div key={i} className="chat-file">
+                  <span className="tag">{t(`chat.file.${item.file_kind}` as MessageKey)}</span>
+                  <span>{item.name}</span>
+                </div>
+              );
+            case 'plan':
+              return <PlanCard key={i} plan={item.plan} compact />;
+            case 'proposals':
+              return <ProposalList key={i} proposals={item.proposals} />;
             case 'progress':
               return (
                 <p key={i} className="chat-progress">

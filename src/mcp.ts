@@ -62,6 +62,8 @@ const dashboardDoc = z
     tabs: z.array(z.record(z.string(), z.unknown())).optional(),
     data: z.record(z.string(), z.record(z.string(), z.unknown())).optional(),
     drill: z.record(z.string(), z.record(z.string(), z.unknown())).optional(),
+    look: z.record(z.string(), z.unknown()).optional().describe('Format, accent and density (see get_dashboard_guide).'),
+    assumptions: z.array(z.string()).optional().describe('What you assumed that someone should check before publishing.'),
     html: z.string(),
   })
   .describe('The dashboard document. Its format is in get_dashboard_guide.');

@@ -294,6 +294,7 @@
         };
       });
       var option = baseOption(ctx);
+      if (series.length === 1) option.color = [ctx.theme.single || ctx.theme.series[0]];
       var valueAxis = {
         type: 'value',
         axisLabel: { formatter: axisFormat(ctx, format), color: c.muted, hideOverlap: true },
@@ -425,6 +426,7 @@
       var area = ctx.bool('area', false) && lines.length === 1;
       var dateLabel = isDateType(columnType(table, x)) ? shortDate(ctx) : null;
       var option = baseOption(ctx);
+      if (lines.length === 1) option.color = [ctx.theme.single || ctx.theme.series[0]];
       option.xAxis = {
         type: 'category',
         data: categories,

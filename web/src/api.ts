@@ -1,4 +1,6 @@
 import { translateError } from './i18n';
+import type { Look } from '../../src/shared/template';
+export type { Look };
 
 /** Calls to the platform API. Session cookies travel automatically. */
 
@@ -81,6 +83,9 @@ export interface Dashboard extends DashboardSummary {
     tabs?: { id: string; label: string }[];
     data?: Record<string, { dataset: string; label?: string }>;
     drill?: Record<string, { dataset: string; label?: string; inputs: string[] }>;
+    look?: Look;
+    /** What the assistant assumed, for an editor to check before publishing. */
+    assumptions?: string[];
     html: string;
   };
   /** The page as the frame draws it: every element numbered, so a selection can name it. */
@@ -145,7 +150,9 @@ export type TouchEdit =
   | { op: 'move'; block: string; target: string; place: 'before' | 'after' }
   | { op: 'width'; block: string; width: 'full' | 'two-thirds' | 'half' | 'third' | 'quarter' }
   | { op: 'duplicate'; block: string }
-  | { op: 'remove'; block: string };
+  | { op: 'remove'; block: string }
+  | { op: 'look'; look: Look }
+  | { op: 'assumptions'; keep: string[] };
 
 /** Where a data source of a dashboard comes from. */
 export interface SourceInfo {
@@ -313,9 +320,57 @@ export type ChatItem =
   | { kind: 'progress'; turn: number; text: string }
   | { kind: 'tool'; turn: number; id: string; name: string; ok: boolean | null; evidence?: string }
   | { kind: 'analysis'; turn: number; answer: AnalysisAnswer }
+  | { kind: 'file'; turn: number; name: string; media_type: string; file_kind: 'image' | 'pdf' | 'text' }
+  | { kind: 'plan'; turn: number; plan: Plan }
+  | { kind: 'proposals'; turn: number; proposals: Proposal[] }
   | ({ kind: 'change'; turn: number; undoable: boolean; undone: boolean } & ChatChange);
 
-export type ConversationMode = 'build' | 'analysis';
+/** build: next to a dashboard. analysis: questions about the data. create: started in the creation wizard. */
+export type ConversationMode = 'build' | 'analysis' | 'create';
+
+/** The assistant's plan for a new dashboard, in plain words, to correct before it builds. */
+export interface Plan {
+  title: string;
+  summary: string;
+  sources: { dataset: string; status: 'existing' | 'new'; reads: string; counts: string; sql: string; certified: boolean }[];
+  measures: { name: string; definition: string }[];
+  filters: { label: string; kind: 'date_range' | 'list'; default: string }[];
+  blocks: { name: string; shows: string }[];
+  not_found: string[];
+  assumptions: string[];
+  questions: string[];
+}
+
+/** A dashboard the team's data supports, offered when exploring. */
+export interface Proposal {
+  title: string;
+  pitch: string;
+  uses: string[];
+}
+
+/** The creation wizard's choices, sent with each of its messages. */
+export interface WizardChoices {
+  phase: 'propose' | 'plan' | 'build';
+  start?: 'describe' | 'report' | 'template' | 'explore';
+  connection?: string;
+  template?: { dashboard: string } | { starter: string };
+  look?: Look;
+}
+
+export interface CreateOptions {
+  connections: { name: string; kind: string; databases: string[] }[];
+  datasets: number;
+  certified: number;
+  can_save_datasets: boolean;
+  starters: string[];
+}
+
+export interface UploadedFile {
+  id: string;
+  name: string;
+  kind: 'image' | 'pdf' | 'text';
+  size: number;
+}
 
 export interface Conversation {
   id: string;
@@ -335,6 +390,8 @@ export type ChatEvent =
   | { type: 'tool'; id: string; name: string }
   | { type: 'tool_done'; id: string; ok: boolean; evidence?: string }
   | { type: 'analysis'; answer: AnalysisAnswer }
+  | { type: 'plan'; plan: Plan }
+  | { type: 'proposals'; proposals: Proposal[] }
   | ({ type: 'change' } & ChatChange)
   | { type: 'usage'; used_usd: number; limit_usd: number }
   | { type: 'notice'; code: string; message: string }
@@ -350,6 +407,8 @@ export interface ChatContext {
   language?: string;
   /** What is selected: which element and what it showed. The server reads the element from the page. */
   selection?: Pick<FrameSelection, 'node' | 'text' | 'rows' | 'point'>;
+  /** The creation wizard's step and choices. */
+  wizard?: WizardChoices;
 }
 
 export interface OrganizationAdmin {
@@ -484,15 +543,28 @@ export const chat = {
   pin: (id: string, input: { dashboard: string; tab?: string; visual: AnalysisAnswer['visuals'][number] }) =>
     request<{ dashboard: string; version: number; from: number; block: string; dataset: string }>('POST', `/api/chat/${enc(id)}/pin`, input),
   get: (id: string) => request<Conversation>('GET', `/api/chat/${enc(id)}`),
+  createOptions: () => request<CreateOptions>('GET', '/api/create/options'),
+  /** Uploads a file for the assistant to read with the next message. */
+  async upload(id: string, file: File): Promise<UploadedFile> {
+    const res = await fetch(`/api/chat/${enc(id)}/files?name=${enc(file.name)}`, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'content-type': file.type || 'application/octet-stream' },
+      body: file,
+    });
+    const data = (await res.json().catch(() => ({}))) as UploadedFile & { error?: string; code?: string; params?: Record<string, unknown> };
+    if (!res.ok) throw new ApiError(res.status, translateError(data.error ?? res.statusText, data.code, data.params));
+    return data;
+  },
   remove: (id: string) => request<{ ok: true }>('DELETE', `/api/chat/${enc(id)}`),
   undo: (id: string, turn: number, dashboard: string) => request<{ dashboard: string; version: number }>('POST', `/api/chat/${enc(id)}/undo`, { turn, dashboard }),
   /** Sends a message; the answer arrives as events until the turn is done. */
-  async send(id: string, text: string, context: ChatContext, onEvent: (e: ChatEvent) => void, signal: AbortSignal) {
+  async send(id: string, text: string, context: ChatContext, onEvent: (e: ChatEvent) => void, signal: AbortSignal, files: string[] = []) {
     const res = await fetch(`/api/chat/${enc(id)}/messages`, {
       method: 'POST',
       credentials: 'same-origin',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ text, context }),
+      body: JSON.stringify({ text, context, ...(files.length ? { files } : {}) }),
       signal,
     });
     if (!res.ok || !res.body) {

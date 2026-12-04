@@ -31,6 +31,23 @@ import {
   type AnalysisAnswer,
 } from './analysis.js';
 import { AI_MODELS, costOf, recordUsage, teamUsage, type AiModel } from './settings.js';
+import {
+  CREATE_SYSTEM_PROMPT,
+  PLANNING_BUDGET,
+  PLANNING_TOOLS,
+  planProblems,
+  PlanSchema,
+  planView,
+  ProposalsSchema,
+  SUBMIT_PLAN,
+  SUBMIT_PLAN_TOOL,
+  SUBMIT_PROPOSALS,
+  SUBMIT_PROPOSALS_TOOL,
+  type PlanView,
+  type Proposals,
+  type WizardPhase,
+} from './create.js';
+import type { FileRef } from './conversations.js';
 
 /**
  * The assistant's loop: send the conversation to Claude, stream the answer to
@@ -65,6 +82,8 @@ export type ChatEvent =
   | { type: 'tool'; id: string; name: string }
   | { type: 'tool_done'; id: string; ok: boolean; evidence?: string }
   | { type: 'analysis'; answer: AnalysisAnswer }
+  | { type: 'plan'; plan: PlanView }
+  | { type: 'proposals'; proposals: Proposals }
   | { type: 'change'; dashboard: string; title: string; from: number; to: number; blocks: BlockChanges }
   | { type: 'usage'; used_usd: number; limit_usd: number }
   | { type: 'notice'; code: NoticeCode; message: string }
@@ -189,6 +208,10 @@ export interface TurnInput {
   text: string;
   /** A context message for this turn, when it differs from the last one sent. */
   context?: string | undefined;
+  /** The creation wizard's step; a conversation of the wizard builds by default. */
+  phase?: WizardPhase | undefined;
+  /** Files attached to the message, already stored in the conversation. */
+  files?: string[] | undefined;
 }
 
 const DASHBOARD_TOOLS = new Set(['save_dashboard', 'edit_dashboard_block', 'replace_in_dashboard']);
@@ -265,7 +288,9 @@ export async function runTurn(deps: TurnDeps, input: TurnInput, emit: (e: ChatEv
   // an answer, so the opening is stored together with the first answer: a turn
   // that gets none (an error, a refusal, a stop) leaves the conversation as it was.
   const note = await conversations.note(conv.id);
-  const opening: BetaMessageParam[] = [{ role: 'user', content: [{ type: 'text', text: input.text }] }];
+  const refs: FileRef[] = (input.files ?? []).map((id) => ({ type: 'platform_file', id }));
+  // A file is stored once, apart; the message keeps a reference to it.
+  const opening = [{ role: 'user', content: [...refs, { type: 'text', text: input.text }] }] as BetaMessageParam[];
   const system = [input.context ?? (note ? CONTEXT_HEADER : null), note].filter(Boolean).join('\n');
   if (system) opening.push({ role: 'system', content: system });
   await conversations.update(conv.id, { title: titleFrom(input.text) });
@@ -283,9 +308,23 @@ export async function runTurn(deps: TurnDeps, input: TurnInput, emit: (e: ChatEv
   const boards = new Dashboards(services, who);
   // The analysis assistant only reads, answers through submit_analysis and has a budget per question.
   const analysis = conv.mode === 'analysis';
-  const tools = analysis ? [...box.tools.filter((t) => ANALYSIS_TOOLS.has(t.name)), SUBMIT_ANALYSIS_TOOL] : box.tools;
-  const systemPrompt = analysis ? ANALYSIS_SYSTEM_PROMPT : CHAT_SYSTEM_PROMPT;
-  const budget = analysis ? ANALYSIS_BUDGET : { steps: MAX_STEPS, usd: Number.POSITIVE_INFINITY, seconds: Number.POSITIVE_INFINITY };
+  // The creation wizard: the same tools in every step, so the cached prompt and earlier reasoning stay valid;
+  // what each step may use is checked here.
+  const creating = conv.mode === 'create';
+  const phase: WizardPhase = creating ? (input.phase ?? 'build') : 'build';
+  const planning = creating && phase !== 'build';
+  const tools = analysis
+    ? [...box.tools.filter((t) => ANALYSIS_TOOLS.has(t.name)), SUBMIT_ANALYSIS_TOOL]
+    : creating
+      ? [...box.tools, SUBMIT_PLAN_TOOL, SUBMIT_PROPOSALS_TOOL]
+      : box.tools;
+  const systemPrompt = analysis ? ANALYSIS_SYSTEM_PROMPT : creating ? CREATE_SYSTEM_PROMPT : CHAT_SYSTEM_PROMPT;
+  const budget = analysis
+    ? ANALYSIS_BUDGET
+    : planning
+      ? PLANNING_BUDGET
+      : { steps: MAX_STEPS, usd: Number.POSITIVE_INFINITY, seconds: Number.POSITIVE_INFINITY };
+  const submitTool = phase === 'propose' ? SUBMIT_PROPOSALS : SUBMIT_PLAN;
   const started = Date.now();
   let spent = 0;
   let warned = false;
@@ -294,7 +333,7 @@ export async function runTurn(deps: TurnDeps, input: TurnInput, emit: (e: ChatEv
   let pendingNote: BetaMessageParam | null = null;
   /** Per dashboard: the version before the assistant's first save in this turn. */
   const firstVersion = new Map<string, number>();
-  let messages = [...(await conversations.messages(conv.id)), ...opening];
+  let messages = [...(await conversations.messages(conv.id)), ...(refs.length ? await conversations.withFiles(conv.id, opening) : opening)];
   /** Tools this turn used and how many times, for the audit log. */
   const toolsUsed = new Map<string, number>();
   let retries = 0;
@@ -315,10 +354,15 @@ export async function runTurn(deps: TurnDeps, input: TurnInput, emit: (e: ChatEv
         break;
       }
       if (step > 0 && (await limitReached())) break;
-      // Near the end of the budget, the analysis is asked to answer with what it has.
-      if (analysis && !warned && step > 0 && (step >= budget.steps - 3 || spent >= budget.usd * BUDGET_WARNING || elapsed >= budget.seconds * BUDGET_WARNING)) {
+      // Near the end of the budget, the analysis (or the plan) is asked to answer with what it has.
+      if ((analysis || planning) && !warned && step > 0 && (step >= budget.steps - 3 || spent >= budget.usd * BUDGET_WARNING || elapsed >= budget.seconds * BUDGET_WARNING)) {
         warned = true;
-        pendingNote = { role: 'system', content: BUDGET_NOTE };
+        pendingNote = {
+          role: 'system',
+          content: analysis
+            ? BUDGET_NOTE
+            : `Context from the web app:\n- The budget for this step is almost spent. Do not explore more: call ${submitTool} now with what you have, and say in it what you could not check.`,
+        };
         messages = [...messages, pendingNote];
       }
 
@@ -414,6 +458,10 @@ export async function runTurn(deps: TurnDeps, input: TurnInput, emit: (e: ChatEv
             out = await submit(use.input);
           } else if (analysis && !ANALYSIS_TOOLS.has(use.name)) {
             out = { text: `${use.name} is not available here: the analysis assistant only reads.`, isError: true };
+          } else if (creating && (use.name === SUBMIT_PLAN || use.name === SUBMIT_PROPOSALS)) {
+            out = await deliver(use.name, use.input);
+          } else if (planning && !PLANNING_TOOLS.has(use.name)) {
+            out = { text: `${use.name} is not available in the ${phase} step: you only read here. Call ${submitTool} when you are ready.`, isError: true };
           } else {
             try {
               out = await box.call(use.name, use.input);
@@ -454,6 +502,8 @@ export async function runTurn(deps: TurnDeps, input: TurnInput, emit: (e: ChatEv
       target: conv.id,
       details: {
         question: input.text.length > 500 ? `${input.text.slice(0, 500)}…` : input.text,
+        ...(creating ? { step: phase } : {}),
+        ...(refs.length ? { files: refs.length } : {}),
         tools: Object.fromEntries(toolsUsed),
         usd: Math.round(spent * 10_000) / 10_000,
         ...(conv.dashboard_id ? { dashboard_id: conv.dashboard_id } : {}),
@@ -474,6 +524,30 @@ export async function runTurn(deps: TurnDeps, input: TurnInput, emit: (e: ChatEv
     answered = true;
     emit({ type: 'analysis', answer: parsed.data });
     return { text: 'The answer is shown to the person.', isError: false };
+  }
+
+  /** The wizard's plan or proposals: checked, then shown to the person; that ends the step. */
+  async function deliver(name: string, raw: unknown): Promise<{ text: string; isError: boolean }> {
+    if (name !== submitTool || !planning) {
+      return {
+        text: phase === 'build' ? 'The plan was approved: build the dashboard now.' : `This is the ${phase} step: call ${submitTool}.`,
+        isError: true,
+      };
+    }
+    const shape = (name === SUBMIT_PLAN ? PlanSchema : ProposalsSchema).safeParse(raw);
+    if (!shape.success) return { text: `It does not have the expected shape: ${shape.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ')}`, isError: true };
+    if (name === SUBMIT_PROPOSALS) {
+      answered = true;
+      emit({ type: 'proposals', proposals: (shape.data as { proposals: Proposals }).proposals });
+      return { text: 'The proposals are shown to the person, who picks one.', isError: false };
+    }
+    const plan = shape.data as Parameters<typeof planView>[2];
+    const problems = await planProblems(services.db, who.teamId, plan, who.role !== 'viewer');
+    if (problems.length) return { text: `Fix these and call submit_plan again:\n- ${problems.join('\n- ')}`, isError: true };
+    answered = true;
+    await conversations.update(conv.id, { retitle: plan.title });
+    emit({ type: 'plan', plan: await planView(services.db, who.teamId, plan) });
+    return { text: 'The plan is shown to the person, who will correct it or approve it.', isError: false };
   }
 
   /** A dashboard draft was saved: remember it for undo and tell the web app what changed. */

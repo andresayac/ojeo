@@ -72,7 +72,7 @@ What `ctx` gives a component:
 | `attr(name)`, `number(name, fallback)`, `bool(name, fallback)`, `list(name)` | Attributes |
 | `data(attribute = 'data')` | The data source named by an attribute: `{ columns, rows, truncated }` |
 | `format(value, format)` | Formats a value with the dashboard locale |
-| `theme` | `mode` (light or dark), `color` (ink, muted, line, surface, accent, good, bad, warn…), `series` (categorical palette, in order) and `font` |
+| `theme` | `mode` (light or dark), `color` (ink, muted, line, surface, accent, good, bad, warn…), `series` (categorical palette, in order), `single` (color of a chart with one series: the page's accent when it chose one) and `font` |
 | `libs.echarts` | Apache ECharts, shared by all plugins |
 | `onResize(callback)` | Called when the component changes size |
 | `showError(message)` | Replaces the component with an error message |

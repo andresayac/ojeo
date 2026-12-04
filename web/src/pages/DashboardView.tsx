@@ -11,10 +11,12 @@ import {
   type DrillRows,
   type FilterValues,
   type FrameSelection,
+  type Look,
   type Me,
   type TouchEdit,
 } from '../api';
 import { ChatPanel } from './ChatPanel';
+import { LookPicker } from './LookPicker';
 import { SelectionCard, selectionLabel } from './SelectionCard';
 import { HistoryPanel } from './HistoryPanel';
 import { relativeTime, t, type MessageKey } from '../i18n';
@@ -31,6 +33,8 @@ interface FramePayload {
   tab?: string;
   /** Blocks to mark as just changed by the assistant. */
   highlight?: string[];
+  /** Format, accent and density of the page. */
+  look?: Look;
 }
 
 /** What the page inside the frame may ask for. Everything else it sends is ignored. */
@@ -409,6 +413,7 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
   const [tab, setTab] = useState(() => query.get('tab') ?? '');
   const [drill, setDrill] = useState<Extract<FrameRequest, { type: 'drill' }> | null>(null);
   const [downloads, setDownloads] = useState(false);
+  const [lookOpen, setLookOpen] = useState(false);
   // The assistant: open when a link names a conversation.
   const [chatOpen, setChatOpen] = useState(() => query.has('chat'));
   const [chatId] = useState(() => query.get('chat'));
@@ -540,6 +545,7 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
             locale: dash.locale,
             ...(data.tab ? { tab: data.tab } : {}),
             ...(highlight.length ? { highlight } : {}),
+            ...(dash.doc.look ? { look: dash.doc.look } : {}),
           }
         : null,
     [dash, data, theme, highlight],
@@ -747,6 +753,24 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
                   {t('edit.mode')}
                 </button>
               )}
+              {editing && dash.version.kind === 'draft' && (
+                <div className="popover-anchor">
+                  <button type="button" className="btn" aria-expanded={lookOpen} onClick={() => setLookOpen((v) => !v)}>
+                    {t('look.button')}
+                  </button>
+                  {lookOpen && (
+                    <div className="popover look-popover" role="dialog" aria-label={t('look.title')}>
+                      <div className="row spread">
+                        <strong>{t('look.title')}</strong>
+                        <button type="button" className="btn btn-small btn-ghost" onClick={() => setLookOpen(false)} aria-label={t('chat.close')}>
+                          ✕
+                        </button>
+                      </div>
+                      <LookPicker look={dash.doc.look ?? {}} onChange={(look) => applyEdit({ op: 'look', look })} theme={theme} preview={false} disabled={editBusy.current} />
+                    </div>
+                  )}
+                </div>
+              )}
               {(editing || edits.undo.length > 0 || edits.redo.length > 0) && (
                 <div className="seg" role="group" aria-label={t('edit.history')}>
                   <button type="button" onClick={undo} disabled={!edits.undo.length} title={t('edit.undoHint')}>
@@ -826,6 +850,29 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
           </div>
 
           {dash.version.kind === 'draft' && <p className="notice">{t('dash.draftNotice')}</p>}
+          {dash.version.kind === 'draft' && dash.can_edit && (dash.doc.assumptions?.length ?? 0) > 0 && (
+            <section className="panel assumptions" aria-label={t('assume.title')}>
+              <div className="stack-tight">
+                <h2>{t('assume.title')}</h2>
+                <p className="muted small">{t('assume.intro')}</p>
+              </div>
+              <ul>
+                {dash.doc.assumptions!.map((a, i) => (
+                  <li key={i}>
+                    <span>{a}</span>
+                    <button
+                      type="button"
+                      className="btn btn-small"
+                      disabled={editBusy.current}
+                      onClick={() => applyEdit({ op: 'assumptions', keep: dash.doc.assumptions!.filter((x) => x !== a) })}
+                    >
+                      {t('assume.checked')}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
           {dash.version.kind === 'history' && (
             <div className="notice hist-notice" role="status">
               <span>{t('hist.notice', { n: dash.version.number, when: relativeTime(dash.version.saved_at), draft: dash.draft_version })}</span>

@@ -2,7 +2,7 @@ import { parseDocument } from 'htmlparser2';
 import { isTag, isText, type Element } from 'domhandler';
 import { z } from 'zod';
 import { UserError } from '../errors.js';
-import { WIDTHS } from '../shared/template.js';
+import { ACCENT_NAMES, DENSITIES, PAGE_FORMATS, WIDTHS, type Look } from '../shared/template.js';
 import { nodeInfo } from './nodes.js';
 import { splitBlocks } from './validate.js';
 
@@ -20,8 +20,29 @@ export const TouchEditSchema = z.discriminatedUnion('op', [
   z.object({ op: z.literal('width'), block: z.string().min(1).max(60), width: z.enum(WIDTH_NAMES) }),
   z.object({ op: z.literal('duplicate'), block: z.string().min(1).max(60) }),
   z.object({ op: z.literal('remove'), block: z.string().min(1).max(60) }),
+  // The page's format, accent and density; the content stays as it is.
+  z.object({
+    op: z.literal('look'),
+    look: z.object({ format: z.enum(PAGE_FORMATS).optional(), accent: z.enum(ACCENT_NAMES).optional(), density: z.enum(DENSITIES).optional() }),
+  }),
+  // The assumptions still to check: a person removes the ones they checked, never adds.
+  z.object({ op: z.literal('assumptions'), keep: z.array(z.string().max(300)).max(12) }),
 ]);
 export type TouchEdit = z.infer<typeof TouchEditSchema>;
+/** The edits that change the page's html. */
+export type HtmlTouchEdit = Exclude<TouchEdit, { op: 'look' | 'assumptions' }>;
+
+const LOOK_DEFAULTS: Required<Look> = { format: 'panel', accent: 'blue', density: 'comfortable' };
+
+/** A look without its default values, so choosing the default leaves the document as it was. */
+export function lookWithoutDefaults(look: Look): Look | undefined {
+  const out: Look = {};
+  for (const key of ['format', 'accent', 'density'] as const) {
+    const value = look[key];
+    if (value && value !== LOOK_DEFAULTS[key]) (out as Record<string, string>)[key] = value;
+  }
+  return Object.keys(out).length ? out : undefined;
+}
 
 /** Elements whose text a person can type over. */
 export const TEXT_TAGS = new Set(['h1', 'h2', 'h3', 'h4', 'p', 'span', 'strong', 'em', 'b', 'i', 'small', 'mark', 'li', 'summary', 'figcaption', 'caption', 'th', 'td', 'blockquote']);
@@ -110,7 +131,7 @@ function copyName(html: string, name: string, label: string): string {
 }
 
 /** Applies one edit to a page and returns the new page. `copyLabel` names duplicated blocks ("copy", "copia"). */
-export function applyTouchEdit(html: string, edit: TouchEdit, copyLabel: string): string {
+export function applyTouchEdit(html: string, edit: HtmlTouchEdit, copyLabel: string): string {
   switch (edit.op) {
     case 'text': {
       const range = editableText(html, edit.node);

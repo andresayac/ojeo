@@ -63,7 +63,7 @@ export function Home({ team }: { team: Me['teams'][number] }) {
             onChange={(e) => setSearch(e.target.value)}
           />
           {assistant && (
-            <Link href="/assistant" className="btn btn-primary">
+            <Link href="/new" className="btn btn-primary">
               {t('chat.newDashboard')}
             </Link>
           )}

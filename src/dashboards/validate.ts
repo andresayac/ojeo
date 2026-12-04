@@ -4,8 +4,11 @@ import { z } from 'zod';
 import { ParamValue, coerceValue, type ParamDef } from '../params.js';
 import { GENERIC_COMPONENT_ATTRIBUTES, type ComponentSpec } from '../plugins.js';
 import {
+  ACCENT_NAMES,
   BINDING,
   DATE_PRESETS,
+  DENSITIES,
+  PAGE_FORMATS,
   DATE_RANGE_FIELDS,
   EACH,
   FORMATS,
@@ -74,6 +77,19 @@ export const DashboardDocSchema = z.object({
     )
     .optional()
     .describe('Detail lists that open when someone clicks a figure.'),
+  look: z
+    .object({
+      format: z.enum(PAGE_FORMATS).optional().describe('panel (default): figures and charts in a grid. report: a visual analysis, a narrated document in one column.'),
+      accent: z.enum(ACCENT_NAMES).optional().describe(`Accent color. Default: blue.`),
+      density: z.enum(DENSITIES).optional().describe('comfortable (default) or compact: less space between and inside blocks.'),
+    })
+    .optional()
+    .describe('How the page looks. Changing it never changes the content.'),
+  assumptions: z
+    .array(z.string().trim().min(1).max(300))
+    .max(12)
+    .optional()
+    .describe('What the author assumed and someone should check before publishing. Shown to editors next to the draft.'),
   html: z.string().max(200_000),
 });
 export type DashboardDoc = z.infer<typeof DashboardDocSchema>;
