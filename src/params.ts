@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { UserError } from './errors.js';
-import { findPlaceholders } from './sql-guard.js';
+import { findNameParameters, findPlaceholders, type SqlDialect } from './sql-guard.js';
 
 export const PARAM_TYPES = ['string', 'int', 'float', 'date', 'datetime', 'bool', 'string[]', 'int[]', 'float[]'] as const;
 export type ParamType = (typeof PARAM_TYPES)[number];
@@ -39,6 +39,14 @@ const TYPE_TEXT: Record<ParamType, string> = {
   'float[]': 'a list of numbers',
 };
 
+const INTEGER = /^-?\d{1,80}$/;
+
+/** An integer written in digits: a number when it is exact, else the digits themselves. */
+function integer(digits: string): number | string {
+  const n = Number(digits);
+  return Number.isSafeInteger(n) ? n : digits.replace(/^(-?)0+(?=\d)/, '$1');
+}
+
 function toNumber(value: unknown): number | undefined {
   if (typeof value === 'number') return value;
   if (typeof value === 'string' && value.trim() !== '') return Number(value);
@@ -58,8 +66,9 @@ export function coerceValue(def: ParamDef, value: unknown): unknown {
       if (typeof value === 'number') return String(value);
       break;
     case 'int': {
-      const n = toNumber(value);
-      if (n !== undefined && Number.isInteger(n)) return n;
+      // Beyond 2^53 a number loses digits: such integers pass as their digits, which both databases bind exactly.
+      if (typeof value === 'string' && INTEGER.test(value.trim())) return integer(value.trim());
+      if (typeof value === 'number' && Number.isInteger(value)) return value;
       break;
     }
     case 'float': {
@@ -84,7 +93,9 @@ export function coerceValue(def: ParamDef, value: unknown): unknown {
       if (Array.isArray(value) && value.every((v) => typeof v === 'string')) return value;
       break;
     case 'int[]':
-      if (Array.isArray(value) && value.every((v) => Number.isInteger(v))) return value;
+      if (Array.isArray(value) && value.every((v) => Number.isInteger(v) || (typeof v === 'string' && INTEGER.test(v)))) {
+        return value.map((v) => (typeof v === 'string' ? integer(v) : v));
+      }
       break;
     case 'float[]':
       if (Array.isArray(value) && value.every((v) => typeof v === 'number' && Number.isFinite(v))) return value;
@@ -118,14 +129,26 @@ export function resolveParams(defs: readonly ParamDef[], given: Record<string, u
   return out;
 }
 
-/** Every {name:Type} in the SQL must be declared, and every declared parameter used. */
-export function checkParamDefs(sql: string, defs: readonly ParamDef[]): void {
+/**
+ * Every {name:Type} in the SQL must be declared, and every declared parameter
+ * used. A parameter only carries a value: a declared one written with a type
+ * such as Identifier (the name of a table or database) is refused.
+ */
+export function checkParamDefs(sql: string, defs: readonly ParamDef[], dialect: SqlDialect = 'clickhouse'): void {
   const seen = new Set<string>();
   for (const d of defs) {
     if (seen.has(d.name)) throw new UserError(`Parameter "${d.name}" is declared twice.`);
     seen.add(d.name);
   }
-  const placeholders = findPlaceholders(sql);
+  // (ClickHouse's read-only check refuses them anywhere; in DuckDB, {a: x} is also a struct, so only declared names count.)
+  for (const { name, type } of findNameParameters(sql, dialect)) {
+    if (seen.has(name)) {
+      throw new UserError(
+        `The SQL uses {${name}:${type}}, but a parameter can only carry a value (String, Int64, Float64, Decimal, Date, DateTime, Bool, UUID, or these in Nullable(…) or Array(…)), never the name of a table, column or database. Write names in the SQL itself.`,
+      );
+    }
+  }
+  const placeholders = findPlaceholders(sql, dialect);
   for (const [name, type] of placeholders) {
     if (!seen.has(name)) {
       throw new UserError(
