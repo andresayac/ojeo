@@ -131,11 +131,11 @@ Results are capped; "truncated" means there were more rows: aggregate or filter 
     {
       title: 'List datasets',
       description:
-        "The team's saved datasets: name, description, connection, parameters, output columns and SQL. Dashboards read data only through datasets.",
-      inputSchema: z.object({}),
+        "The team's saved datasets: name, description, connection, parameters and output columns. Give a name to also get that dataset's SQL. Dashboards read data only through datasets.",
+      inputSchema: z.object({ name: z.string().optional().describe('A dataset name, to get its SQL too.') }),
       annotations: read,
     },
-    () => guard(() => ws.listDatasets()),
+    (args) => guard(() => ws.listDatasets(args)),
   );
 
   server.registerTool(

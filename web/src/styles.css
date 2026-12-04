@@ -262,3 +262,12 @@ input[type='date'] { padding: 0 8px; }
   .dash-layout.open { display: block; }
   .dash-layout.open .chat { position: fixed; left: 0; right: 0; bottom: 0; top: auto; z-index: 45; height: min(80vh, 640px); min-height: 0; border-radius: 14px 14px 0 0; box-shadow: 0 -12px 40px rgba(0, 0, 0, 0.22); }
 }
+
+/* Tables and headings in the assistant's answers */
+.chat-heading { font-weight: 600; }
+.chat-text ul ul, .chat-text ol ol, .chat-text ul ol, .chat-text ol ul { margin: 2px 0 0; }
+.chat-table-wrap { overflow-x: auto; margin: 0 0 8px; }
+.chat-table { border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
+.chat-table th, .chat-table td { padding: 5px 10px 5px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
+.chat-table th { font-weight: 600; color: var(--muted); white-space: nowrap; }
+.chat-table .num { white-space: nowrap; }

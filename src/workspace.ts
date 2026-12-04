@@ -231,14 +231,21 @@ export class Workspace {
     return toOutput(result);
   }
 
-  async listDatasets() {
+  /**
+   * The team's datasets. The SQL comes only for the one asked for by name:
+   * every dataset's SQL at once is long and rarely needed.
+   */
+  async listDatasets(input: { name?: string | undefined } = {}) {
     const rows = await this.#s.db.query<DatasetRow>(
       `SELECT d.id, d.name, d.description, d.sql, d.parameters, d.columns, d.connection_id,
               c.name AS connection_name, d.updated_at
          FROM datasets d JOIN connections c ON c.id = d.connection_id
-        WHERE d.team_id = $1 ORDER BY d.name`,
-      [this.who.teamId],
+        WHERE d.team_id = $1 ${input.name ? 'AND d.name = $2' : ''} ORDER BY d.name`,
+      input.name ? [this.who.teamId, input.name] : [this.who.teamId],
     );
+    if (input.name && !rows.length) {
+      throw new UserError(`There is no dataset "${input.name}" in this team. Call list_datasets without a name to see them.`, 'not_found', 'dataset.not_found', { p1: input.name });
+    }
     return {
       datasets: rows.map((d) => ({
         name: d.name,
@@ -246,7 +253,7 @@ export class Workspace {
         connection: d.connection_name,
         parameters: d.parameters,
         columns: d.columns,
-        sql: d.sql,
+        ...(input.name ? { sql: d.sql } : {}),
         updated_at: new Date(d.updated_at).toISOString(),
       })),
     };

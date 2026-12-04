@@ -137,9 +137,22 @@ describe('datasets', () => {
     expect((await call(await connect(world.tokens.luisSpain), 'run_dataset', { name: DATASET.name, params: { from: 'yesterday' } })).text).toMatch(/must be a date/);
   });
 
+  it('lists datasets without their SQL, and gives one SQL by name', async () => {
+    const es = await connect(world.tokens.luisSpain);
+    const all = (await call(es, 'list_datasets')).data.datasets;
+    expect(all.map((d: { name: string }) => d.name)).toEqual([DATASET.name]);
+    expect(all[0]).not.toHaveProperty('sql');
+    expect(all[0].columns).toHaveLength(2);
+    const one = (await call(es, 'list_datasets', { name: DATASET.name })).data.datasets;
+    expect(one).toHaveLength(1);
+    expect(one[0].sql).toBe(DATASET.sql);
+    expect((await call(es, 'list_datasets', { name: 'missing' })).text).toMatch(/no dataset "missing"/);
+  });
+
   it('keeps datasets inside their team', async () => {
     const co = await connect(world.tokens.evaColombia);
     expect((await call(co, 'list_datasets')).data.datasets).toEqual([]);
+    expect((await call(co, 'list_datasets', { name: DATASET.name })).isError).toBe(true);
     expect((await call(co, 'run_dataset', { name: DATASET.name })).text).toMatch(/no dataset named/);
   });
 });

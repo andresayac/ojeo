@@ -1,7 +1,8 @@
-import { Fragment, useCallback, useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { Fragment, useCallback, useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { ApiError, chat, type AiUsage, type ChatChange, type ChatContext, type ChatEvent, type ChatItem } from '../api';
 import { currentLanguage, relativeTime, t, translateError, type MessageKey } from '../i18n';
 import { navigate } from '../router';
+import { parseInline, parseMarkdown, type MdBlock } from '../markdown';
 import { formatUsd } from '../ui';
 
 /**
@@ -52,38 +53,106 @@ function toolLabel(name: string): string {
   return TOOL_KEYS.has(name) ? t(`chat.tool.${name}` as MessageKey) : name;
 }
 
-/** Bold and inline code inside one line of the assistant's text. */
-function inline(text: string): ReactNode[] {
-  return text.split(/(\*\*[^*]+\*\*|`[^`]+`)/g).map((part, i) => {
-    if (part.startsWith('**') && part.endsWith('**') && part.length > 4) return <strong key={i}>{part.slice(2, -2)}</strong>;
-    if (part.startsWith('`') && part.endsWith('`') && part.length > 2) return <code key={i}>{part.slice(1, -1)}</code>;
-    return <Fragment key={i}>{part}</Fragment>;
-  });
+function Inline({ text }: { text: string }) {
+  return (
+    <>
+      {parseInline(text).map((span, i) => {
+        if (span.kind === 'strong') return <strong key={i}>{span.text}</strong>;
+        if (span.kind === 'em') return <em key={i}>{span.text}</em>;
+        if (span.kind === 'code') return <code key={i}>{span.text}</code>;
+        return <Fragment key={i}>{span.text}</Fragment>;
+      })}
+    </>
+  );
 }
 
-/** The assistant's text: paragraphs and lists, drawn as elements, never as HTML. */
+function Lines({ text }: { text: string }) {
+  return (
+    <>
+      {text.split('\n').map((line, i) => (
+        <Fragment key={i}>
+          {i > 0 && <br />}
+          <Inline text={line} />
+        </Fragment>
+      ))}
+    </>
+  );
+}
+
+function Blocks({ blocks }: { blocks: MdBlock[] }) {
+  return (
+    <>
+      {blocks.map((b, i) => {
+        switch (b.kind) {
+          case 'heading':
+            return (
+              <p key={i} className="chat-heading">
+                <Inline text={b.text} />
+              </p>
+            );
+          case 'paragraph':
+            return (
+              <p key={i}>
+                <Lines text={b.lines.join('\n')} />
+              </p>
+            );
+          case 'list': {
+            const items = b.items.map((item, j) => (
+              <li key={j}>
+                <Lines text={item.text} />
+                {item.children.length > 0 && <Blocks blocks={item.children} />}
+              </li>
+            ));
+            return b.ordered ? (
+              <ol key={i} start={b.start}>
+                {items}
+              </ol>
+            ) : (
+              <ul key={i}>{items}</ul>
+            );
+          }
+          case 'table':
+            return (
+              <div key={i} className="chat-table-wrap">
+                <table className="chat-table">
+                  <thead>
+                    <tr>
+                      {b.head.map((h, j) => (
+                        <th key={j} className={b.align[j] === 'right' ? 'num' : undefined} style={{ textAlign: b.align[j] ?? 'left' }}>
+                          <Inline text={h} />
+                        </th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {b.rows.map((row, r) => (
+                      <tr key={r}>
+                        {b.head.map((_h, j) => (
+                          <td
+                            key={j}
+                            className={b.align[j] === 'right' ? 'num' : undefined}
+                            style={b.align[j] ? { textAlign: b.align[j]! } : undefined}
+                          >
+                            <Inline text={row[j] ?? ''} />
+                          </td>
+                        ))}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            );
+        }
+      })}
+    </>
+  );
+}
+
+/** The assistant's text, drawn as elements, never as HTML. */
 function Prose({ text }: { text: string }) {
-  const blocks = text.trim().split(/\n{2,}/);
   return (
     <div className="chat-text">
-      {blocks.map((block, i) => {
-        const lines = block.split('\n');
-        if (lines.every((l) => /^\s*([-*]|\d+[.)])\s+/.test(l))) {
-          const ordered = /^\s*\d/.test(lines[0] ?? '');
-          const items = lines.map((l, j) => <li key={j}>{inline(l.replace(/^\s*([-*]|\d+[.)])\s+/, ''))}</li>);
-          return ordered ? <ol key={i}>{items}</ol> : <ul key={i}>{items}</ul>;
-        }
-        return (
-          <p key={i}>
-            {lines.map((l, j) => (
-              <Fragment key={j}>
-                {j > 0 && <br />}
-                {inline(l.replace(/^#+\s+/, ''))}
-              </Fragment>
-            ))}
-          </p>
-        );
-      })}
+      <Blocks blocks={parseMarkdown(text)} />
     </div>
   );
 }
