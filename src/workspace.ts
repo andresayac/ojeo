@@ -128,10 +128,44 @@ interface DatasetRow {
   columns: { name: string; type: string }[];
   connection_id: string;
   connection_name: string;
+  version: number;
   updated_at: Date | string;
   certified_at: Date | string | null;
   certified_by_name: string | null;
 }
+
+/** One saved version of a dataset, as it runs. */
+interface DatasetVersionRow {
+  id: string;
+  name: string;
+  version: number;
+  sql: string;
+  parameters: ParamDef[];
+  /** Null when the connection was deleted (only possible for a version no published dashboard reads). */
+  connection_name: string | null;
+  connection_at: Date | string | null;
+}
+
+/** The version of a dataset that a published dashboard was published with. */
+export interface DatasetPin {
+  id: string;
+  version: number;
+}
+
+/** Per dataset name a published page reads, the version it was published with. */
+export type DatasetPins = Record<string, DatasetPin>;
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** The pin of one dataset, if the published version has one. Names come from the page: only own entries count, never Object's. */
+export function pinOf(pins: DatasetPins | null | undefined, name: string): DatasetPin | undefined {
+  if (!pins || typeof pins !== 'object' || !Object.hasOwn(pins, name)) return undefined;
+  const pin = pins[name];
+  return pin && typeof pin.id === 'string' && UUID.test(pin.id) && Number.isInteger(pin.version) ? { id: pin.id, version: pin.version } : undefined;
+}
+
+/** In a dataset upsert: the stored row has the same query, parameters and connection as the one being saved. */
+const SAME_QUERY = 'datasets.sql = EXCLUDED.sql AND datasets.connection_id = EXCLUDED.connection_id AND datasets.parameters = EXCLUDED.parameters';
 
 export interface QueryOutput {
   columns: { name: string; type: string }[];
@@ -181,17 +215,6 @@ export function toOutput(result: QueryResult, budget = MAX_RESULT_CHARS): QueryO
 }
 
 const CUT_NOTE = 'Rows were cut to keep the answer small. Aggregate, filter or select fewer columns.';
-
-/** Two JSON values are the same, whatever the order of their keys. */
-function sameJson(a: unknown, b: unknown): boolean {
-  const canon = (v: unknown): unknown =>
-    Array.isArray(v)
-      ? v.map(canon)
-      : v && typeof v === 'object'
-        ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, canon((v as Record<string, unknown>)[k])]))
-        : v;
-  return JSON.stringify(canon(a)) === JSON.stringify(canon(b));
-}
 
 export class Workspace {
   readonly #s: Services;
@@ -359,7 +382,7 @@ export class Workspace {
   async listDatasets(input: { name?: string | undefined } = {}) {
     const rows = await this.#s.db.query<DatasetRow>(
       `SELECT d.id, d.name, d.description, d.sql, d.parameters, d.columns, d.connection_id,
-              c.name AS connection_name, d.updated_at, d.certified_at, u.name AS certified_by_name
+              c.name AS connection_name, d.version, d.updated_at, d.certified_at, u.name AS certified_by_name
          FROM datasets d JOIN connections c ON c.id = d.connection_id LEFT JOIN users u ON u.id = d.certified_by
         WHERE d.team_id = $1 ${input.name ? 'AND d.name = $2' : ''} ORDER BY (d.certified_at IS NULL), d.name`,
       input.name ? [this.who.teamId, input.name] : [this.who.teamId],
@@ -378,6 +401,7 @@ export class Workspace {
         parameters: d.parameters,
         columns: d.columns,
         ...(input.name ? { sql: d.sql } : {}),
+        version: d.version,
         updated_at: new Date(d.updated_at).toISOString(),
       })),
     };
@@ -409,15 +433,11 @@ export class Workspace {
       }
     }
     const values = resolveParams(parameters, {});
-    // Certification covers the query: changing it (or its parameters or connection) removes it.
-    const before = await this.#s.db.query<{ sql: string; parameters: ParamDef[]; connection_id: string; certified: boolean }>(
-      'SELECT sql, parameters, connection_id, certified_at IS NOT NULL AS certified FROM datasets WHERE team_id = $1 AND name = $2',
+    const before = await this.#s.db.query<{ version: number; certified: boolean }>(
+      'SELECT version, certified_at IS NOT NULL AS certified FROM datasets WHERE team_id = $1 AND name = $2',
       [this.who.teamId, input.name],
     );
     const old = before[0];
-    // The database may store the parameters with their keys in another order.
-    const sameQuery = Boolean(old && old.sql === sql && old.connection_id === conn.id && sameJson(old.parameters, parameters));
-    if (old && !sameQuery) await this.#assertNotPublished(input.name);
     const trial = await this.#logged(
       { connectionId: conn.id, source: 'save_dataset', sql, params: values },
       () =>
@@ -429,41 +449,63 @@ export class Workspace {
         }),
     );
     const columns = trial.columns.map(({ name, type }) => ({ name, type }));
-    const keepCertified = Boolean(old?.certified && sameQuery);
-    const rows = await this.#s.db.query<{ created: boolean }>(
-      `INSERT INTO datasets (id, team_id, connection_id, name, description, sql, parameters, columns, created_by, updated_by)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9)
-       ON CONFLICT (team_id, name) DO UPDATE SET
-         connection_id = EXCLUDED.connection_id,
-         description = EXCLUDED.description,
-         sql = EXCLUDED.sql,
-         parameters = EXCLUDED.parameters,
-         columns = EXCLUDED.columns,
-         updated_by = EXCLUDED.updated_by,
-         updated_at = now(),
-         certified_at = CASE WHEN $10 THEN datasets.certified_at ELSE NULL END,
-         certified_by = CASE WHEN $10 THEN datasets.certified_by ELSE NULL END
-       RETURNING (xmax = 0) AS created`,
-      [
-        randomUUID(),
-        this.who.teamId,
-        conn.id,
-        input.name,
-        input.description?.trim() ?? '',
-        sql,
-        JSON.stringify(parameters),
-        JSON.stringify(columns),
-        this.who.userId,
-        keepCertified,
-      ],
-    );
+    // A new query, parameters or connection is a new version, and certification covers one query: a new
+    // version loses it. The same query keeps its version, with the columns it returns now. Compared on the
+    // locked row, as the database stores it (jsonb ignores the order of keys).
+    const saved = await this.#s.db.transaction(async (tx) => {
+      const rows = await tx.query<{ id: string; version: number; created: boolean; certified: boolean }>(
+        `INSERT INTO datasets (id, team_id, connection_id, name, description, sql, parameters, columns, created_by, updated_by)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9)
+         ON CONFLICT (team_id, name) DO UPDATE SET
+           connection_id = EXCLUDED.connection_id,
+           description = EXCLUDED.description,
+           sql = EXCLUDED.sql,
+           parameters = EXCLUDED.parameters,
+           columns = EXCLUDED.columns,
+           updated_by = EXCLUDED.updated_by,
+           updated_at = now(),
+           version = CASE WHEN ${SAME_QUERY} THEN datasets.version ELSE datasets.version + 1 END,
+           certified_at = CASE WHEN ${SAME_QUERY} THEN datasets.certified_at ELSE NULL END,
+           certified_by = CASE WHEN ${SAME_QUERY} THEN datasets.certified_by ELSE NULL END
+         RETURNING id, version, (xmax = 0) AS created, certified_at IS NOT NULL AS certified`,
+        [
+          randomUUID(),
+          this.who.teamId,
+          conn.id,
+          input.name,
+          input.description?.trim() ?? '',
+          sql,
+          JSON.stringify(parameters),
+          JSON.stringify(columns),
+          this.who.userId,
+        ],
+      );
+      const row = rows[0]!;
+      await tx.query(
+        `INSERT INTO dataset_versions (dataset_id, version, sql, parameters, columns, connection_id, created_by)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)
+         ON CONFLICT (dataset_id, version) DO UPDATE SET columns = EXCLUDED.columns`,
+        [row.id, row.version, sql, JSON.stringify(parameters), JSON.stringify(columns), conn.id, this.who.userId],
+      );
+      return row;
+    });
+    const notes: string[] = [];
+    if (old?.certified && !saved.certified) {
+      notes.push('This dataset was certified by a team lead. Changing its query removed the certification: tell the person, so a lead can check it and certify it again.');
+    }
+    const kept = old && saved.version !== old.version ? await this.#publishedOnOlder(input.name, saved.id, saved.version) : [];
+    if (kept.length) {
+      const list = kept.map((t) => `"${t}"`).join(', ');
+      notes.push(
+        `Drafts read version ${saved.version} of this dataset now, but the published dashboards ${list} keep showing the version they were published with until a person publishes them again: tell the person.`,
+      );
+    }
     return {
       name: input.name,
-      status: rows[0]?.created ? 'created' : 'updated',
-      certified: keepCertified,
-      ...(old?.certified && !keepCertified
-        ? { note: 'This dataset was certified by a team lead. Changing its query removed the certification: tell the person, so a lead can check it and certify it again.' }
-        : {}),
+      status: saved.created ? 'created' : 'updated',
+      version: saved.version,
+      certified: saved.certified,
+      ...(notes.length ? { note: notes.join(' ') } : {}),
       connection: conn.name,
       columns,
       preview_rows: trial.rows,
@@ -471,49 +513,93 @@ export class Workspace {
   }
 
   /**
-   * Dashboards read datasets by name, so a new query for a dataset would be
-   * live at once on every published dashboard (and share link) that reads
-   * it, with nobody reviewing it and nothing to undo. Those keep their
-   * dataset; a new query goes under a new name, into a draft a person
-   * publishes. Archived dashboards count: restoring one would show the change.
+   * Titles of the published dashboards that read an older version of a
+   * dataset: they show the new one only when a person publishes them again.
    */
-  async #assertNotPublished(name: string) {
+  async #publishedOnOlder(name: string, id: string, version: number): Promise<string[]> {
     const rows = await this.#s.db.query<{ title: string }>(
-      `SELECT DISTINCT d.slug, v.doc->>'title' AS title
+      `SELECT v.doc->>'title' AS title
          FROM dashboards d JOIN dashboard_versions v ON v.dashboard_id = d.id AND v.version = d.published_version
-        WHERE d.team_id = $1
-          AND (EXISTS (SELECT 1 FROM jsonb_each(COALESCE(v.doc->'data', '{}'::jsonb)) e WHERE e.value->>'dataset' = $2)
-            OR EXISTS (SELECT 1 FROM jsonb_each(COALESCE(v.doc->'drill', '{}'::jsonb)) e WHERE e.value->>'dataset' = $2))
-        ORDER BY d.slug`,
-      [this.who.teamId, name],
+        WHERE d.team_id = $1 AND d.archived_at IS NULL
+          AND v.dataset_pins->$2::text->>'id' = $3::text
+          AND (v.dataset_pins->$2::text->>'version')::int < $4
+        ORDER BY title`,
+      [this.who.teamId, name, id, version],
     );
-    if (!rows.length) return;
-    const list = rows.map((r) => `"${r.title}"`).join(', ');
-    throw new UserError(
-      `Nothing was saved: the published dashboards ${list} read the dataset "${name}", and a new query, parameters or connection would change them for everyone at once, without review. Save the new query as a dataset with another name and point the draft at it; it goes live when a person publishes the draft.`,
-      'invalid',
-      'dataset.published',
-      { p1: list, p2: name },
-    );
+    return rows.map((r) => r.title);
   }
 
-  async #execDataset(
-    name: string,
+  /** One version of a dataset: the one pinned, or else the latest. */
+  #version<T>(select: string, name: string, pin?: DatasetPin): Promise<T[]> {
+    return pin
+      ? this.#s.db.query<T>(`${select} WHERE d.team_id = $1 AND d.id = $2::uuid AND v.version = $3`, [this.who.teamId, pin.id, pin.version])
+      : this.#s.db.query<T>(`${select} WHERE d.team_id = $1 AND d.name = $2 AND v.version = d.version`, [this.who.teamId, name]);
+  }
+
+  /** A dataset as it runs: its latest version, or the version a published dashboard was published with. */
+  async #datasetVersion(name: string, pin?: DatasetPin): Promise<DatasetVersionRow> {
+    const rows = await this.#version<DatasetVersionRow>(
+      `SELECT d.id, d.name, v.version, v.sql, v.parameters, c.name AS connection_name, c.updated_at AS connection_at
+         FROM datasets d
+         JOIN dataset_versions v ON v.dataset_id = d.id
+         LEFT JOIN connections c ON c.id = v.connection_id AND c.team_id = d.team_id`,
+      name,
+      pin,
+    );
+    const ds = rows[0];
+    if (!ds) throw new UserError(`There is no dataset named "${name}" in your team. Use list_datasets.`);
+    return ds;
+  }
+
+  /**
+   * Where a dashboard's data source comes from, for the selection card: the
+   * dataset's description, and the query and columns of the version that
+   * runs. A certification covers the latest version only, so a published
+   * dashboard that reads an older one does not show it.
+   */
+  async datasetSource(name: string, pin?: DatasetPin) {
+    const rows = await this.#version<{
+      description: string;
+      latest: number;
+      version: number;
+      sql: string;
+      columns: { name: string; type: string }[];
+      certified_at: Date | string | null;
+      certified_by_name: string | null;
+    }>(
+      `SELECT d.description, d.version AS latest, v.version, v.sql, v.columns, d.certified_at, u.name AS certified_by_name
+         FROM datasets d
+         JOIN dataset_versions v ON v.dataset_id = d.id
+         LEFT JOIN users u ON u.id = d.certified_by`,
+      name,
+      pin,
+    );
+    const r = rows[0];
+    if (!r) return null;
+    const certified = r.certified_at !== null && r.version === r.latest;
+    return {
+      description: r.description,
+      version: r.version,
+      latest_version: r.latest,
+      certified,
+      certified_by: certified ? r.certified_by_name : null,
+      columns: r.columns,
+      sql: r.sql,
+    };
+  }
+
+  async #run(
+    ds: DatasetVersionRow,
     params: Record<string, unknown>,
     rowLimit: (connectionMax: number) => number,
     source: string,
     signal?: AbortSignal,
   ): Promise<{ values: Record<string, unknown>; result: QueryResult }> {
-    const rows = await this.#s.db.query<DatasetRow>(
-      `SELECT d.id, d.name, d.description, d.sql, d.parameters, d.columns, d.connection_id,
-              c.name AS connection_name, d.updated_at
-         FROM datasets d JOIN connections c ON c.id = d.connection_id
-        WHERE d.team_id = $1 AND d.name = $2`,
-      [this.who.teamId, name],
-    );
-    const ds = rows[0];
-    if (!ds) throw new UserError(`There is no dataset named "${name}" in your team. Use list_datasets.`);
+    if (ds.connection_name === null) {
+      throw new UserError(`The connection that version ${ds.version} of dataset "${ds.name}" read no longer exists.`);
+    }
     const conn = await this.#connection(ds.connection_name);
+    // Checked every time against the team's databases now, whichever version runs.
     const sql = checkSqlFor(conn, ds.sql);
     const values = resolveParams(ds.parameters, params);
     const result = await this.#logged({ connectionId: conn.id, datasetId: ds.id, source, sql, params: values }, () =>
@@ -530,8 +616,8 @@ export class Workspace {
   }
 
   async runDataset(input: { name: string; params?: Record<string, unknown>; max_rows?: number }, signal?: AbortSignal) {
-    const { values, result } = await this.#execDataset(
-      input.name,
+    const { values, result } = await this.#run(
+      await this.#datasetVersion(input.name),
       input.params ?? {},
       (max) => clampRows(input.max_rows, max),
       'run_dataset',
@@ -542,24 +628,23 @@ export class Workspace {
 
   /**
    * Rows for a dashboard data source: more than a tool call returns, never
-   * trimmed for size. Results are reused for a few minutes for the same team,
-   * dataset version and parameters, unless `fresh` is asked for.
+   * trimmed for size. A published dashboard passes the version it was
+   * published with (pin); otherwise the latest runs. Results are reused for a
+   * few minutes for the same team, dataset version and parameters, unless
+   * `fresh` is asked for.
    */
   async datasetRows(
     name: string,
     params: Record<string, unknown>,
     signal?: AbortSignal,
-    options: { fresh?: boolean; limit?: number } = {},
+    options: { fresh?: boolean; limit?: number; pin?: DatasetPin | undefined } = {},
   ): Promise<QueryResult> {
     const limit = Math.min(options.limit ?? RENDER_ROW_LIMIT, RENDER_ROW_LIMIT);
-    // A changed dataset, or a connection whose data was replaced (an imported file), is not served from the cache.
-    const stamp = await this.#s.db.query<{ updated_at: Date | string; connection_at: Date | string }>(
-      `SELECT d.updated_at, c.updated_at AS connection_at FROM datasets d JOIN connections c ON c.id = d.connection_id
-        WHERE d.team_id = $1 AND d.name = $2`,
-      [this.who.teamId, name],
-    );
-    const at = (v: Date | string) => new Date(v).toISOString();
-    const key = `${this.who.teamId}|${name}|${stamp[0] ? `${at(stamp[0].updated_at)}|${at(stamp[0].connection_at)}` : ''}|${limit}|${JSON.stringify(params)}`;
+    // The version read here is the one that runs and the one in the key, so one version's rows never
+    // stand for another's. A connection whose data was replaced (an imported file) is not served from the cache.
+    const ds = await this.#datasetVersion(name, options.pin);
+    const at = (v: Date | string | null) => (v === null ? '' : new Date(v).toISOString());
+    const key = `${this.who.teamId}|${ds.id}|${ds.version}|${at(ds.connection_at)}|${limit}|${JSON.stringify(params)}`;
     if (!options.fresh) {
       const hit = renderCache.get(key);
       if (hit && hit.expires > Date.now()) {
@@ -573,7 +658,7 @@ export class Workspace {
       const running = inFlight.get(key);
       if (running) return running.join(signal);
     }
-    const shared: SharedRun<QueryResult> = new SharedRun(() => this.#execDataset(name, params, (max) => Math.min(limit, max), 'dashboard', shared.signal).then((r) => r.result));
+    const shared: SharedRun<QueryResult> = new SharedRun(() => this.#run(ds, params, (max) => Math.min(limit, max), 'dashboard', shared.signal).then((r) => r.result));
     inFlight.set(key, shared);
     try {
       const result = await shared.join(signal);

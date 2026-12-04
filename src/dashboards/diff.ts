@@ -21,9 +21,22 @@ function blocks(html: string): Map<string, string> {
   return out;
 }
 
+/** Objects with their keys sorted: a stored page (jsonb reorders keys) compares equal to the same page in memory. */
+function canonical(v: unknown): unknown {
+  if (Array.isArray(v)) return v.map(canonical);
+  if (v && typeof v === 'object') {
+    return Object.fromEntries(
+      Object.keys(v)
+        .sort()
+        .map((k) => [k, canonical((v as Record<string, unknown>)[k])]),
+    );
+  }
+  return v;
+}
+
 function settingsOf(doc: DashboardDoc): string {
   const { html: _html, ...rest } = doc;
-  return JSON.stringify(rest);
+  return JSON.stringify(canonical(rest));
 }
 
 export function parseVersion(doc: DashboardDoc): ParsedVersion {

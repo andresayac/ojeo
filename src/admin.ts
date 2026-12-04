@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { Db } from './db.js';
 import { newToken, type SecretBox } from './crypto.js';
 import { UserError } from './errors.js';
+import { pinnedVersions } from './catalog.js';
 import type { ConnectionSettings } from './connectors/types.js';
 import type { PluginRegistry } from './plugins.js';
 import { clearSignInBrake, hashPassword } from './sessions.js';
@@ -511,7 +512,10 @@ export async function deleteConnection(db: Db, input: { team: string; name: stri
       throw new UserError('This connection holds the files the team imported. Delete those files first.', 'invalid', 'connection.files_left', { p1: tables[0]!.n });
     }
   }
-  const used = await db.query<{ name: string }>('SELECT name FROM datasets WHERE connection_id = $1 ORDER BY name', [conn.id]);
+  const current = await db.query<{ name: string }>('SELECT name FROM datasets WHERE connection_id = $1 ORDER BY name', [conn.id]);
+  // A published dashboard may still read an older version of a dataset that now uses another connection.
+  const pinned = (await pinnedVersions(db, conn.team_id)).filter((p) => p.connection_id === conn.id);
+  const used = [...new Set([...current.map((d) => d.name), ...pinned.map((p) => p.name)])].sort().map((name) => ({ name }));
   if (used.length) {
     throw new UserError(
       `${used.length} dataset(s) use this connection (${used.slice(0, 5).map((d) => d.name).join(', ')}${used.length > 5 ? '…' : ''}). ` +

@@ -1,4 +1,5 @@
 import { audit } from '../audit.js';
+import { pinnedVersions } from '../catalog.js';
 import { UserError } from '../errors.js';
 import {
   columnNames,
@@ -103,12 +104,15 @@ export function filesRoutes(app: ApiApp, services: McpServices) {
       if (who.role === 'viewer') throw new UserError('Viewers cannot delete imported files.', 'forbidden', 'import.viewer');
       // Datasets that read the table would stop working: they go first.
       const word = new RegExp(`(^|[^A-Za-z0-9_])"?${table.replace(/[^a-z0-9_]/g, '')}"?($|[^A-Za-z0-9_])`, 'i');
-      const users = (
-        await db.query<{ name: string; sql: string }>(
-          "SELECT d.name, d.sql FROM datasets d JOIN connections c ON c.id = d.connection_id WHERE d.team_id = $1 AND c.kind = 'files' ORDER BY d.name",
-          [who.teamId],
-        )
-      ).filter((d) => word.test(d.sql));
+      // So do older versions that published dashboards were published with.
+      const files = await db.query<{ id: string }>("SELECT id FROM connections WHERE team_id = $1 AND kind = 'files'", [who.teamId]);
+      const current = await db.query<{ name: string; sql: string }>(
+        "SELECT d.name, d.sql FROM datasets d JOIN connections c ON c.id = d.connection_id WHERE d.team_id = $1 AND c.kind = 'files' ORDER BY d.name",
+        [who.teamId],
+      );
+      const pinned = (await pinnedVersions(db, who.teamId)).filter((p) => files.some((f) => f.id === p.connection_id));
+      const readers = new Set([...current, ...pinned].filter((d) => word.test(d.sql)).map((d) => d.name));
+      const users = [...readers].sort().map((name) => ({ name }));
       if (users.length) {
         const names = users.slice(0, 5).map((d) => d.name).join(', ') + (users.length > 5 ? '…' : '');
         throw new UserError(

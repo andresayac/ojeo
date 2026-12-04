@@ -3,9 +3,9 @@ import type { Principal } from '../auth.js';
 import { UserError } from '../errors.js';
 import type { PluginRegistry } from '../plugins.js';
 import { DATE_PRESETS, DATE_RANGE_FIELDS, isIsoDate, resolveDateRange, todayIn, type DatePreset, type DateRange } from '../shared/template.js';
-import { teamRegion, Workspace, type Region, type Services } from '../workspace.js';
+import { pinOf, teamRegion, Workspace, type DatasetPins, type Region, type Services } from '../workspace.js';
 import { applyTouchEdit, lookWithoutDefaults, type TouchEdit } from './touch.js';
-import { diffParsed, parseVersion } from './diff.js';
+import { diffDashboards, diffParsed, parseVersion, type BlockChanges } from './diff.js';
 
 /** Two JSON values are the same, whatever the order of their keys (the database may reorder them). */
 function sameJson(a: unknown, b: unknown): boolean {
@@ -43,6 +43,25 @@ import {
 
 /** Rows a detail list shows at most (the most relevant first, as the dataset orders them). */
 export const DRILL_ROW_LIMIT = 1_000;
+
+/**
+ * Pins a version of a dashboard ($1, $2) to the latest version of every
+ * dataset its data sources and detail lists read. A published version runs
+ * those until it is published again. Migration 19 holds the same rule.
+ */
+const PIN_DATASETS = `
+UPDATE dashboard_versions v
+   SET dataset_pins = COALESCE((
+     SELECT jsonb_object_agg(ds.name, jsonb_build_object('id', ds.id, 'version', ds.version))
+       FROM datasets ds
+      WHERE ds.team_id = d.team_id
+        AND (EXISTS (SELECT 1 FROM jsonb_each(CASE WHEN jsonb_typeof(v.doc->'data') = 'object' THEN v.doc->'data' ELSE '{}'::jsonb END) e
+                      WHERE e.value->>'dataset' = ds.name)
+          OR EXISTS (SELECT 1 FROM jsonb_each(CASE WHEN jsonb_typeof(v.doc->'drill') = 'object' THEN v.doc->'drill' ELSE '{}'::jsonb END) e
+                      WHERE e.value->>'dataset' = ds.name))
+   ), '{}'::jsonb)
+  FROM dashboards d
+ WHERE d.id = $1 AND v.dashboard_id = d.id AND v.version = $2`;
 
 /**
  * Dashboards of the active team: listing, drafts and versions, block edits,
@@ -259,6 +278,15 @@ export class Dashboards {
   }
 
   async get(slug: string, ref?: VersionRef) {
+    return (await this.#load(slug, ref)).dashboard;
+  }
+
+  /**
+   * A version of a dashboard, and for the published one the dataset versions
+   * it was published with (pins). Drafts and earlier versions read the latest
+   * version of each dataset (pins: null).
+   */
+  async #load(slug: string, ref?: VersionRef) {
     const d = await this.#visible(slug);
     let chosen: VersionKind | 'history';
     let version: number;
@@ -280,20 +308,24 @@ export class Dashboards {
       chosen = kind;
       version = kind === 'published' ? d.published_version! : d.draft_version;
     }
-    const rows = await this.#s.db.query<{ doc: DashboardDoc; created_at: Date | string; author: string | null }>(
-      `SELECT v.doc, v.created_at, u.name AS author
+    const rows = await this.#s.db.query<{ doc: DashboardDoc; created_at: Date | string; author: string | null; dataset_pins: DatasetPins | null }>(
+      `SELECT v.doc, v.created_at, u.name AS author, v.dataset_pins
          FROM dashboard_versions v LEFT JOIN users u ON u.id = v.author_id
         WHERE v.dashboard_id = $1 AND v.version = $2`,
       [d.id, version],
     );
     const v = rows[0]!;
     return {
-      // Someone who cannot see the draft gets the title of the version they see.
-      ...this.#summary(d, this.canView(d, 'draft') ? d.title : v.doc.title),
-      version: { kind: chosen, number: version, author: v.author, saved_at: new Date(v.created_at).toISOString() },
-      can_publish_team: this.canPublish(d, 'team'),
-      can_publish_private: this.canPublish(d, 'private'),
-      doc: v.doc,
+      dashboard: {
+        // Someone who cannot see the draft gets the title of the version they see.
+        ...this.#summary(d, this.canView(d, 'draft') ? d.title : v.doc.title),
+        version: { kind: chosen, number: version, author: v.author, saved_at: new Date(v.created_at).toISOString() },
+        can_publish_team: this.canPublish(d, 'team'),
+        can_publish_private: this.canPublish(d, 'private'),
+        doc: v.doc,
+      },
+      // A published version without pins (none was recorded) reads the latest versions.
+      pins: chosen === 'published' ? v.dataset_pins : null,
     };
   }
 
@@ -343,12 +375,15 @@ export class Dashboards {
     if (existing) this.#assertActive(existing);
     // A first check before any work; the one that counts is made on the locked row below.
     if (existing && input.baseVersion !== undefined) this.#checkBase(existing.slug, existing.draft_version, input.baseVersion);
+    // The latest draft when the save started: what the new version is compared with.
+    let previous: DashboardDoc | undefined;
     if (existing) {
       // The same page as the draft the caller started from: no new version, so the history only lists real changes.
       const latest = await this.#s.db.query<{ doc: DashboardDoc }>('SELECT doc FROM dashboard_versions WHERE dashboard_id = $1 AND version = $2', [
         existing.id,
         existing.draft_version,
       ]);
+      previous = latest[0]?.doc;
       if (latest[0] && sameJson(latest[0].doc, doc)) {
         if (areaId !== undefined) await this.#s.db.query('UPDATE dashboards SET area_id = $2, updated_at = now() WHERE id = $1', [existing.id, areaId]);
         return {
@@ -372,8 +407,8 @@ export class Dashboards {
             [id, this.#who.teamId, areaId ?? null, input.name, doc.title, this.#who.userId],
           );
           await tx.query(
-            'INSERT INTO dashboard_versions (dashboard_id, version, doc, author_id, source) VALUES ($1, 1, $2, $3, $4)',
-            [id, JSON.stringify(doc), this.#who.userId, input.source],
+            'INSERT INTO dashboard_versions (dashboard_id, version, doc, author_id, source, changes) VALUES ($1, 1, $2, $3, $4, $5)',
+            [id, JSON.stringify(doc), this.#who.userId, input.source, JSON.stringify(diffDashboards(null, doc))],
           );
           return { status: 'created' as const, version: 1 };
         }
@@ -389,9 +424,15 @@ export class Dashboards {
         if (row.archived_at !== null) this.#assertActive({ ...existing, archived_at: row.archived_at });
         if (typeof input.baseVersion === 'number') this.#checkBase(existing.slug, row.draft_version, input.baseVersion);
         const next = row.draft_version + 1;
+        // What it changed from the version before it, stored so the history does not read every page.
+        // Someone may have saved since this save read the draft (without a base): then that version is the one before.
+        const before =
+          row.draft_version === existing.draft_version && previous
+            ? previous
+            : (await tx.query<{ doc: DashboardDoc }>('SELECT doc FROM dashboard_versions WHERE dashboard_id = $1 AND version = $2', [existing.id, row.draft_version]))[0]?.doc;
         await tx.query(
-          'INSERT INTO dashboard_versions (dashboard_id, version, doc, author_id, source) VALUES ($1, $2, $3, $4, $5)',
-          [existing.id, next, JSON.stringify(doc), this.#who.userId, input.source],
+          'INSERT INTO dashboard_versions (dashboard_id, version, doc, author_id, source, changes) VALUES ($1, $2, $3, $4, $5, $6)',
+          [existing.id, next, JSON.stringify(doc), this.#who.userId, input.source, JSON.stringify(diffDashboards(before ?? null, doc))],
         );
         await tx.query(
           `UPDATE dashboards SET draft_version = $2, title = $3, updated_at = now()${areaId !== undefined ? ', area_id = $4' : ''} WHERE id = $1`,
@@ -520,36 +561,72 @@ export class Dashboards {
     if (!d || !this.canEdit(d)) {
       throw new UserError(`There is no dashboard "${slug}" that you can edit in this team.`, 'not_found', 'dashboard.not_found', { p1: slug });
     }
-    const rows = await this.#s.db.query<{ version: number; doc: DashboardDoc; created_at: Date | string; author: string | null; source: VersionSource }>(
-      `SELECT v.version, v.doc, v.created_at, u.name AS author, v.source
+    // Each version stores what it changed when it is saved: the pages themselves are not read.
+    const rows = await this.#s.db.query<{ version: number; changes: BlockChanges | null; created_at: Date | string; author: string | null; source: VersionSource }>(
+      `SELECT v.version, v.changes, v.created_at, u.name AS author, v.source
          FROM dashboard_versions v LEFT JOIN users u ON u.id = v.author_id
         WHERE v.dashboard_id = $1 ORDER BY v.version DESC LIMIT $2`,
-      [d.id, limit + 1],
+      [d.id, limit],
     );
-    // Each page is split into blocks once, then compared with the one before it.
-    const parsed = rows.map((r) => parseVersion(r.doc));
+    const missing = rows.filter((r) => r.changes === null);
+    if (missing.length) {
+      const filled = await this.#fillChanges(d.id, missing.map((r) => r.version));
+      for (const r of missing) r.changes = filled.get(r.version) ?? { added: [], changed: [], removed: [], settings: false };
+    }
     return {
       draft: d.draft_version,
       published: d.published_version,
-      versions: rows.slice(0, limit).map((r, i) => ({
+      versions: rows.map((r) => ({
         number: r.version,
         author: r.author,
         source: r.source,
         saved_at: new Date(r.created_at).toISOString(),
-        changes: diffParsed(parsed[i + 1] ?? null, parsed[i]!),
+        changes: r.changes!,
       })),
     };
   }
 
+  /**
+   * What versions saved before changes were stored (migration 19) changed:
+   * computed from their pages and the ones before them, and written back so
+   * it is done once.
+   */
+  async #fillChanges(dashboardId: string, versions: number[]): Promise<Map<number, BlockChanges>> {
+    const wanted = [...new Set(versions.flatMap((v) => [v, v - 1]))].filter((v) => v >= 1);
+    const docs = await this.#s.db.query<{ version: number; doc: DashboardDoc }>(
+      'SELECT version, doc FROM dashboard_versions WHERE dashboard_id = $1 AND version = ANY($2::int[])',
+      [dashboardId, wanted],
+    );
+    // Each page is split into blocks once, then compared with the one before it.
+    const parsed = new Map(docs.map((r) => [r.version, parseVersion(r.doc)]));
+    const out = new Map<number, BlockChanges>();
+    for (const v of versions) {
+      const after = parsed.get(v);
+      if (after) out.set(v, diffParsed(parsed.get(v - 1) ?? null, after));
+    }
+    await this.#s.db
+      .query(
+        `UPDATE dashboard_versions v SET changes = x.changes
+           FROM jsonb_to_recordset($2::jsonb) AS x(version integer, changes jsonb)
+          WHERE v.dashboard_id = $1 AND v.version = x.version AND v.changes IS NULL`,
+        [dashboardId, JSON.stringify([...out].map(([version, changes]) => ({ version, changes })))],
+      )
+      // The history is still right; it is only computed again next time.
+      .catch((err: unknown) => console.error('[history] could not store the changes of older versions', err));
+    return out;
+  }
+
   async sourceInfo(slug: string, kind: VersionRef | undefined, source: string) {
-    const dashboard = await this.get(slug, kind);
+    const { dashboard, pins } = await this.#load(slug, kind);
     const entry = ownEntry(dashboard.doc.data, source);
     if (!entry) throw new UserError(`This dashboard has no data source "${source}".`, 'not_found', 'dashboard.no_source', { p1: source });
-    const dataset = (await this.#ws.listDatasets({ name: entry.dataset }).catch(() => null))?.datasets[0];
+    // The published version shows the dataset version it was published with.
+    const dataset = await this.#ws.datasetSource(entry.dataset, pinOf(pins, entry.dataset)).catch(() => null);
     return {
       source,
       label: entry.label ?? source,
       dataset: entry.dataset,
+      dataset_version: dataset?.version ?? null,
       params: entry.params ?? {},
       description: dataset?.description ?? null,
       certified: dataset?.certified ?? false,
@@ -743,13 +820,19 @@ export class Dashboards {
         'forbidden',
       );
     }
-    // One statement: the draft is published only while it is still the one reviewed.
-    const rows = await this.#s.db.query<{ published_version: number }>(
-      `UPDATE dashboards SET published_version = draft_version, visibility = $2, updated_at = now()
-        WHERE id = $1 AND draft_version = $3 AND archived_at IS NULL
-        RETURNING published_version`,
-      [d.id, visibility, version],
-    );
+    const rows = await this.#s.db.transaction(async (tx) => {
+      // One statement: the draft is published only while it is still the one reviewed.
+      const published = await tx.query<{ published_version: number }>(
+        `UPDATE dashboards SET published_version = draft_version, visibility = $2, updated_at = now()
+          WHERE id = $1 AND draft_version = $3 AND archived_at IS NULL
+          RETURNING published_version`,
+        [d.id, visibility, version],
+      );
+      // It reads the datasets as they are now, as the draft did, until it is published again,
+      // whatever their queries become. Publishing the same version again moves it to their latest.
+      if (published[0]) await tx.query(PIN_DATASETS, [d.id, published[0].published_version]);
+      return published;
+    });
     if (!rows[0]) {
       const now = await this.#find(name);
       if (now) this.#assertActive(now);
@@ -817,14 +900,16 @@ export class Dashboards {
     signal?: AbortSignal,
     options: { fresh?: boolean; tab?: string | undefined } = {},
   ) {
-    const dashboard = await this.get(name, kind);
+    const { dashboard, pins } = await this.#load(name, kind);
     const filters = await this.resolveFilters(dashboard.doc, values);
     // With tabs, only the data the active tab reads is loaded. Every installed component counts:
     // which attributes name a data source does not depend on the team.
     const needed = sourcesForTab(dashboard.doc, options.tab, this.#s.plugins.components(this.#s.plugins.list().map((p) => p.name)));
     const entries = Object.entries(dashboard.doc.data ?? {}).filter(([source]) => !needed || needed.has(source));
     const results = await Promise.allSettled(
-      entries.map(([, entry]) => this.#ws.datasetRows(entry.dataset, this.#bind(entry.params, filters), signal, { fresh: Boolean(options.fresh) })),
+      entries.map(([, entry]) =>
+        this.#ws.datasetRows(entry.dataset, this.#bind(entry.params, filters), signal, { fresh: Boolean(options.fresh), pin: pinOf(pins, entry.dataset) }),
+      ),
     );
     const data: Record<string, { columns: { name: string; type: string }[]; rows: unknown[][]; truncated: boolean } | { error: string }> = Object.create(null);
     entries.forEach(([source], i) => {
@@ -848,11 +933,11 @@ export class Dashboards {
 
   /** The rows of one data source with the current filters, for downloads. */
   async sourceRows(name: string, kind: VersionRef | undefined, values: FilterValues, source: string, signal?: AbortSignal) {
-    const dashboard = await this.get(name, kind);
+    const { dashboard, pins } = await this.#load(name, kind);
     const entry = ownEntry(dashboard.doc.data, source);
     if (!entry) throw new UserError(`This dashboard has no data source "${source}".`, 'not_found', 'dashboard.no_source', { p1: source });
     const filters = await this.resolveFilters(dashboard.doc, values);
-    const result = await this.#ws.datasetRows(entry.dataset, this.#bind(entry.params, filters), signal);
+    const result = await this.#ws.datasetRows(entry.dataset, this.#bind(entry.params, filters), signal, { pin: pinOf(pins, entry.dataset) });
     return { label: entry.label ?? source, ...result };
   }
 
@@ -869,7 +954,7 @@ export class Dashboards {
     signal?: AbortSignal,
     options: { limit?: number } = {},
   ) {
-    const dashboard = await this.get(name, kind);
+    const { dashboard, pins } = await this.#load(name, kind);
     const entry = ownEntry(dashboard.doc.drill, drillName);
     if (!entry) throw new UserError(`This dashboard has no detail list "${drillName}".`, 'not_found', 'dashboard.no_drill', { p1: drillName });
     for (const key of Object.keys(inputs)) {
@@ -879,7 +964,7 @@ export class Dashboards {
     }
     const filters = await this.resolveFilters(dashboard.doc, values);
     const params = { ...this.#bind(entry.params, filters), ...inputs };
-    const result = await this.#ws.datasetRows(entry.dataset, params, signal, { limit: options.limit ?? DRILL_ROW_LIMIT });
+    const result = await this.#ws.datasetRows(entry.dataset, params, signal, { limit: options.limit ?? DRILL_ROW_LIMIT, pin: pinOf(pins, entry.dataset) });
     return { label: entry.label ?? drillName, headers: entry.headers ?? {}, ...result };
   }
 }
