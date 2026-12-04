@@ -58,8 +58,8 @@ Creating a report with the assistant, adjusting it, trusting its numbers and get
 **Connect your data**
 
 - Each team has its own ClickHouse connection and only uses the databases its lead chooses.
-- **Files as data.** In **Files**, editors and leads import a CSV, an Excel workbook (its first sheet) or a JSON list, up to 25 MB and 200,000 rows, as a table of the team. The platform names the columns so SQL can use them and works out their types: whole numbers, decimals (with a point or, in files separated by `;`, a comma), dates (ISO, day first or month first), date and time, true/false; codes with leading zeros stay text. The tables appear under one more connection, `files`, and datasets, dashboards and the assistant use them like any other table (in DuckDB's SQL). Each team's tables live in a file store of its own (DuckDB) that reads nothing from disk or network and only accepts one read statement per query. A table can be replaced by a new file; one that a dataset reads cannot be deleted until the dataset goes.
-- **Sample data.** **Load sample data** (in Getting started or Files) imports the made-up orders and web traffic of a small shop with three stores and a website, ending today, with its datasets and a dashboard (`sample-sales`) to open, change or ask the assistant about. Loading it again moves the dates up to today and keeps the dashboard as the team left it.
+- **Files as data.** In **Files**, editors and leads import a CSV, an Excel workbook (its first sheet) or a JSON list, up to 25 MB and 200,000 rows, as a table of the team. The platform names the columns so SQL can use them and works out their types: whole numbers, decimals (with a point or, in files separated by `;`, a comma), dates (ISO, day first or month first), date and time, true/false; codes with leading zeros stay text. The tables appear under one more connection, `files`, and datasets, dashboards and the assistant use them like any other table (in DuckDB's SQL). Each team's tables live in a file store of its own (DuckDB) that reads nothing from disk or network and only accepts one read statement per query. A table can be replaced by a new file; one that a dataset reads cannot be deleted until the dataset goes. Excel dates become dates and numbers in exponent form become decimals; in `;` files thousands separators are read (`1.234` is 1234); files that are not UTF-8 are read as Windows-1252. Values that do not fit their column's type are left empty and listed after the import. A team's file store closes after 10 idle minutes.
+- **Sample data.** **Load sample data** (in Getting started or Files) imports the made-up orders and web traffic of a small shop with three stores and a website, ending today, with its datasets and a dashboard (`sample-sales`) to open, change or ask the assistant about. Loading it again moves the dates up to today and keeps the dashboard as the team left it. Datasets the team changed are kept as they are.
 - Read-only queries with row and time limits. Every query is logged.
 - Datasets: named, reusable queries with typed parameters.
 - Connections are checked before saving: the platform lists the databases the credential reaches and the lead chooses the team's.
@@ -172,14 +172,17 @@ CREATE USER reader_sales IDENTIFIED WITH sha256_password BY '...' SETTINGS reado
 GRANT SELECT ON sales_db.* TO reader_sales;
 ```
 
-With `readonly = 2` the platform also applies its time limit on the server. With `readonly = 1` it still works, but only the platform enforces the limit.
+With `readonly = 2` the platform also applies its time and result limits on the server (it finds out once per connection whether the credential accepts them). The server sees the platform as the client `dashboard-platform`. With `readonly = 1` it still works, but only the platform enforces the limit.
 
 The platform also:
 
-- accepts only read queries, one at a time;
-- blocks table functions that read outside the connection (`url`, `remote`, `file`, `s3`…), internal `system` tables and the `SETTINGS` clause;
-- only lets queries name the team's chosen databases;
-- limits rows, time and concurrent queries per connection;
+- accepts only read queries, one at a time, reading the SQL with ClickHouse's own rules for comments, strings and quoted names (`#` and `//` comments, nested `/* */`, `$…$` strings);
+- checks every table a query names, in FROM, JOIN, comma lists, sub-queries and `IN db.table`, against the team's chosen databases, and `dictGet`/`joinGet` against them too;
+- allows only these table functions: `numbers`, `zeros`, `generateSeries`, `values` and `view`; everything that reads outside the connection (`url`, `remote`, `s3`, `merge`…), internal `system` tables and the `SETTINGS` clause are refused;
+- lets parameters carry values only (`{from:Date}`), never a table or database name (`Identifier`);
+- allows `SHOW TABLES`, `SHOW COLUMNS`, `SHOW CREATE`, `DESCRIBE` and `EXISTS` only on the team's databases, and refuses `SHOW DATABASES`;
+- also checks each query as ClickHouse parsed it (`EXPLAIN AST`, one short extra round trip), with its parameters filled in; table names that contain a dot cannot be checked that way and are refused;
+- limits rows, result size (20 MB for a dashboard source, 2 MB for the assistant's tools), time, concurrent queries and the queue of waiting ones per connection;
 - encrypts each connection password (AES-256-GCM) and never shows it to the AI;
 - warns when a credential reaches more databases than the ones chosen.
 
