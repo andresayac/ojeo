@@ -1,0 +1,72 @@
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { randomBytes } from 'node:crypto';
+import { loadConfig } from '../src/config.js';
+import { ensureInstallationAdmin } from '../src/bootstrap.js';
+import { readPasswordReset } from '../src/access.js';
+import { buildWorld, type World } from './helpers.js';
+
+/** What a Docker installation relies on: configuration from the environment and the first admin. */
+
+const KEY = randomBytes(32).toString('base64');
+
+describe('configuration', () => {
+  it('only answers to the public address when listening beyond this machine', () => {
+    const c = loadConfig({ HOST: '0.0.0.0', PUBLIC_URL: 'https://dashboards.example.com', SECRET_KEY: KEY, NODE_ENV: 'production' });
+    expect(c.allowedHosts).toEqual(['dashboards.example.com', 'localhost', '127.0.0.1']);
+    expect(c.publicUrl).toBe('https://dashboards.example.com');
+  });
+
+  it('keeps explicit host names, and needs no list on localhost', () => {
+    expect(loadConfig({ HOST: '0.0.0.0', ALLOWED_HOSTS: 'a.example.com, b.example.com', SECRET_KEY: KEY }).allowedHosts).toEqual([
+      'a.example.com',
+      'b.example.com',
+    ]);
+    expect(loadConfig({ HOST: '127.0.0.1', SECRET_KEY: KEY }).allowedHosts).toBeUndefined();
+    expect(loadConfig({ HOST: '0.0.0.0', SECRET_KEY: KEY }).allowedHosts).toEqual(['localhost', '127.0.0.1']);
+  });
+
+  it('treats empty variables from Docker Compose as unset', () => {
+    const c = loadConfig({ HOST: '0.0.0.0', SECRET_KEY: KEY, ALLOWED_HOSTS: '', SMTP_URL: '', MAIL_FROM: '', ADMIN_EMAIL: '', ADMIN_NAME: '' });
+    expect(c.mail).toBeUndefined();
+    expect(c.admin).toBeUndefined();
+  });
+
+  it('refuses production without an encryption key', () => {
+    expect(() => loadConfig({ NODE_ENV: 'production' })).toThrow(/SECRET_KEY is missing/);
+  });
+});
+
+describe('first installation admin', () => {
+  let world: World;
+  beforeAll(async () => {
+    world = await buildWorld();
+  });
+  afterAll(async () => {
+    await world?.db.close();
+  });
+
+  it('only gives advice when nobody is named', async () => {
+    const lines = await ensureInstallationAdmin(world.db, { publicUrl: 'http://x' });
+    expect(lines.join('\n')).toMatch(/No installation admin yet/);
+  });
+
+  it('creates the admin and prints a link to choose the password, again on every start until it is used', async () => {
+    const first = await ensureInstallationAdmin(world.db, { admin: { email: 'root@demo.com', name: 'Root' }, publicUrl: 'https://d.example.com' });
+    expect(first[0]).toBe('Created root@demo.com as installation admin.');
+    const token1 = /\/reset\/([\w-]+)$/.exec(first.find((l) => l.includes('/reset/'))!)![1]!;
+    expect(await readPasswordReset(world.db, token1)).toEqual({ email: 'root@demo.com' });
+
+    const second = await ensureInstallationAdmin(world.db, { admin: { email: 'root@demo.com' }, publicUrl: 'https://d.example.com' });
+    const token2 = /\/reset\/([\w-]+)$/.exec(second.find((l) => l.includes('/reset/'))!)![1]!;
+    expect(token2).not.toBe(token1);
+    expect(await readPasswordReset(world.db, token1)).toBeNull();
+    const admin = await world.db.query<{ is_admin: boolean; name: string }>('SELECT is_admin, name FROM users WHERE email = $1', ['root@demo.com']);
+    expect(admin[0]).toEqual({ is_admin: true, name: 'Root' });
+  });
+
+  it('promotes an existing person and stays quiet once they have a password', async () => {
+    const lines = await ensureInstallationAdmin(world.db, { admin: { email: 'ana@demo.com' }, publicUrl: 'http://x' });
+    expect(lines).toEqual(['ana@demo.com is now an installation admin.']);
+    expect(await ensureInstallationAdmin(world.db, { admin: { email: 'ana@demo.com' }, publicUrl: 'http://x' })).toEqual([]);
+  });
+});

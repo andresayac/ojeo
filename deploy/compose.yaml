@@ -1,0 +1,48 @@
+# Dashboard platform with its PostgreSQL. From this folder:
+#   cp .env.example .env   (then fill it in)
+#   docker compose up -d
+#   docker compose logs app   (shows the link to set the admin password)
+
+name: dashboards
+
+services:
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: dashboards
+      POSTGRES_USER: dashboards
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in deploy/.env}
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U dashboards -d dashboards']
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  app:
+    build: ..
+    image: dashboard-platform:local
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      # Only this machine by default. To open it to the network, set BIND_ADDRESS=0.0.0.0
+      # and PUBLIC_URL to the address people use (ideally https behind a reverse proxy).
+      - '${BIND_ADDRESS:-127.0.0.1}:${APP_PORT:-4000}:4000'
+    environment:
+      DATABASE_URL: postgres://dashboards:${POSTGRES_PASSWORD}@db:5432/dashboards
+      SECRET_KEY: ${SECRET_KEY:?Set SECRET_KEY in deploy/.env}
+      PUBLIC_URL: ${PUBLIC_URL:-http://localhost:4000}
+      ALLOWED_HOSTS: ${ALLOWED_HOSTS:-}
+      ADMIN_EMAIL: ${ADMIN_EMAIL:-}
+      ADMIN_NAME: ${ADMIN_NAME:-}
+      TIMEZONE: ${TIMEZONE:-UTC}
+      LOCALE: ${LOCALE:-en-US}
+      SMTP_URL: ${SMTP_URL:-}
+      MAIL_FROM: ${MAIL_FROM:-}
+
+volumes:
+  db-data:

@@ -4,7 +4,7 @@ An open source platform to build dashboards and analyze data with AI, with organ
 
 ## Status
 
-Delivery 1: phases 1, 2 and 3 done, plus administration and password recovery. The Docker installation is still to do.
+Delivery 1 done: the three phases, administration, password recovery and the Docker installation.
 
 **Phase 1, MCP server and data**
 
@@ -36,11 +36,30 @@ Delivery 1: phases 1, 2 and 3 done, plus administration and password recovery. T
 - A team always keeps at least one lead, and an organization at least one admin.
 - Connections are checked before saving: the platform lists the databases the credential reaches and the lead chooses the team's.
 
-**Still to do in delivery 1**
+**Installation**
 
-- Installation with `docker compose up`, creating the first installation admin.
+- `docker compose up` in `deploy/` runs the platform with its PostgreSQL. On the first start it creates the installation admin named in `ADMIN_EMAIL` and logs a link to choose their password.
+- The container runs as an unprivileged user and only answers to the host name of `PUBLIC_URL`.
 
-## Try it
+## Install with Docker
+
+Docker with Compose. From the `deploy` folder:
+
+```bash
+cp .env.example .env
+# Fill in SECRET_KEY (openssl rand -base64 32), POSTGRES_PASSWORD, ADMIN_EMAIL and PUBLIC_URL.
+docker compose up -d
+docker compose logs app
+```
+
+The log shows a one-time link to choose the admin's password (valid 24 hours; restart the app for a new one). Sign in, open **Admin**, create the organization and its first team, and invite people.
+
+- Keep a copy of `SECRET_KEY`: without it, saved connection passwords cannot be read.
+- By default the port is only published on this machine. To open it, set `BIND_ADDRESS=0.0.0.0` and `PUBLIC_URL` to the address people use, ideally https behind a reverse proxy.
+- The command line runs inside the container: `docker compose exec app node dist/cli.js show`.
+- The data lives in the `db-data` volume. Back it up with `docker compose exec -T db pg_dump -U dashboards dashboards > backup.sql`.
+
+## Try it (development)
 
 Node 22 or later.
 
@@ -115,7 +134,7 @@ Copy `.env.example` to `.env`.
 |---|---|
 | `HOST`, `PORT` | Where the server listens. Default `127.0.0.1:4000` |
 | `PUBLIC_URL` | Address people use, for links. Default `http://HOST:PORT` |
-| `ALLOWED_HOSTS` | Host names accepted when `HOST` is not local |
+| `ALLOWED_HOSTS` | Host names accepted when `HOST` is not local. Default: the host of `PUBLIC_URL`, plus localhost |
 | `DATABASE_URL` | PostgreSQL for the platform. Without it, the embedded one is used |
 | `DATA_DIR` | Folder of the embedded database and the development key |
 | `SECRET_KEY` | Encryption key (32 bytes, base64). Required with `NODE_ENV=production` |
@@ -123,6 +142,7 @@ Copy `.env.example` to `.env`.
 | `TIMEZONE` | Time zone that defines "today" for date filters. Default `UTC` |
 | `LOCALE` | Number and date format in dashboards. Default `en-US` |
 | `SMTP_URL`, `MAIL_FROM` | Outgoing mail for invitations and password recovery, e.g. `smtps://user:password@smtp.example.com:465`. Without them, admins copy the links |
+| `ADMIN_EMAIL`, `ADMIN_NAME` | Installation admin created on start when missing; the log shows a link to choose their password |
 
 ## Plugins
 
@@ -157,6 +177,7 @@ CLICKHOUSE_TEST_URL=http://127.0.0.1:18123 CLICKHOUSE_TEST_USER=admin CLICKHOUSE
 | `web/frame/` | Script that draws dashboards inside the frame |
 | `plugins/` | Installed plugins |
 | `docs/` | Requirements |
+| `Dockerfile`, `deploy/` | Image and Docker Compose installation |
 
 ## License
 

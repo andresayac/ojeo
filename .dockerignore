@@ -1,0 +1,13 @@
+node_modules
+dist
+data
+coverage
+.git
+.env
+deploy
+docs
+test
+scripts
+*.log
+.playwright-mcp
+package-lock.json

@@ -17,6 +17,8 @@ const Env = z.object({
   LOCALE: z.string().default('en-US'),
   SMTP_URL: z.string().optional(),
   MAIL_FROM: z.string().optional(),
+  ADMIN_EMAIL: z.string().optional(),
+  ADMIN_NAME: z.string().optional(),
 });
 
 export interface Config {
@@ -36,6 +38,8 @@ export interface Config {
   locale: string;
   /** Outgoing mail for invitations and password recovery. Without it, people get links to copy. */
   mail?: { smtpUrl: string; from: string };
+  /** Installation admin to create on start when there is none (Docker installs). */
+  admin?: { email: string; name?: string };
 }
 
 /** Loads `.env` if present. Variables already set in the environment win. */
@@ -73,6 +77,14 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   };
   const hosts = e.ALLOWED_HOSTS?.split(',').map((h) => h.trim()).filter(Boolean);
   if (hosts?.length) config.allowedHosts = hosts;
+  else if (!['127.0.0.1', 'localhost', '::1'].includes(e.HOST)) {
+    // Listening beyond this machine: only answer to the public address (DNS rebinding protection).
+    // localhost stays allowed for health checks from inside the machine or container.
+    config.allowedHosts = [...new Set([new URL(config.publicUrl).hostname, 'localhost', '127.0.0.1'])];
+  }
+  if (e.ADMIN_EMAIL?.trim()) {
+    config.admin = { email: e.ADMIN_EMAIL.trim().toLowerCase(), ...(e.ADMIN_NAME?.trim() ? { name: e.ADMIN_NAME.trim() } : {}) };
+  }
   if (e.DATABASE_URL) config.databaseUrl = e.DATABASE_URL;
   if (e.SMTP_URL) {
     if (!/^smtps?:\/\//.test(e.SMTP_URL)) {

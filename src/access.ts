@@ -354,13 +354,17 @@ export async function acceptInvitation(
 // ------------------------------------------------------------- password reset
 
 /** A one-time link to set a new password. Earlier unused links stop working. */
-export async function createPasswordReset(db: Db, email: string): Promise<{ token: string; email: string; expiresAt: Date } | null> {
+export async function createPasswordReset(
+  db: Db,
+  email: string,
+  minutes = RESET_MINUTES,
+): Promise<{ token: string; email: string; expiresAt: Date } | null> {
   const rows = await db.query<{ id: string; email: string }>('SELECT id, email FROM users WHERE email = $1', [email.trim().toLowerCase()]);
   const user = rows[0];
   if (!user) return null;
   await db.query('UPDATE password_resets SET used_at = now() WHERE user_id = $1 AND used_at IS NULL', [user.id]);
   const { token, hash } = newSecret();
-  const expiresAt = new Date(Date.now() + RESET_MINUTES * 60_000);
+  const expiresAt = new Date(Date.now() + minutes * 60_000);
   await db.query('INSERT INTO password_resets (id, user_id, token_hash, expires_at) VALUES ($1, $2, $3, $4)', [
     randomUUID(),
     user.id,

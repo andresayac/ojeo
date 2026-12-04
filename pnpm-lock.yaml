@@ -26,6 +26,9 @@ importers:
       '@modelcontextprotocol/server':
         specifier: ^2.4.0
         version: 2.4.0
+      domhandler:
+        specifier: 6.0.1
+        version: 6.0.1
       echarts:
         specifier: ^6.1.0
         version: 6.1.0
