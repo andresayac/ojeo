@@ -374,16 +374,17 @@ describe('the history of a dashboard', () => {
 describe('datasets that published dashboards read', () => {
   const other = { ...DATASET, sql: 'SELECT campaign, count() AS sales FROM orders WHERE day >= {from:Date} AND campaign != \'\' GROUP BY campaign' };
 
-  it('keep their query: a new one goes under a new name', async () => {
+  it('get a new version, which published dashboards read only once published again', async () => {
     const ws = new Workspace(world.services, ana);
     // "sales" is published and reads sales_by_campaign.
     expect((await boards().get('sales', 'published')).doc.data?.['sales']?.dataset).toBe(DATASET.name);
-    await expect(ws.saveDataset(other)).rejects.toMatchObject({ code: 'dataset.published', params: { p2: DATASET.name } });
-    await expect(ws.saveDataset({ ...DATASET, parameters: [{ name: 'from', type: 'date', default: '2026-01-01' }] })).rejects.toMatchObject({ code: 'dataset.published' });
+    // The same query again (as loading the sample data does) adds no version.
+    expect(await ws.saveDataset({ ...DATASET, description: 'Reworded.' })).toMatchObject({ status: 'updated', version: 1 });
+    const changed = await ws.saveDataset(other);
+    expect(changed).toMatchObject({ status: 'updated', version: 2 });
+    expect(changed.note).toMatch(/published dashboards .*"Sales".* until a person publishes them again/);
     const stored = await world.db.query<{ sql: string }>('SELECT sql FROM datasets WHERE name = $1', [DATASET.name]);
-    expect(stored[0]!.sql).toBe(DATASET.sql);
-    // The same query again (as loading the sample data does) is fine, and so is a new name.
-    expect((await ws.saveDataset({ ...DATASET, description: 'Reworded.' })).status).toBe('updated');
+    expect(stored[0]!.sql).toBe(other.sql);
     expect((await ws.saveDataset({ ...other, name: 'sales_by_campaign_v2' })).status).toBe('created');
   });
 

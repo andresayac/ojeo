@@ -19,11 +19,18 @@ export function datasetsOf(doc: Pick<DashboardDoc, 'data' | 'drill'>): Set<strin
   return out;
 }
 
-/** Per dataset, the dashboards (latest draft or published version) that read it. */
+/** The pins of a published dashboard version, as rows: (dataset id, version). Expects dashboards d and dashboard_versions v. */
+const PIN_ROWS = `jsonb_each(CASE WHEN v.version = d.published_version AND jsonb_typeof(v.dataset_pins) = 'object' THEN v.dataset_pins ELSE '{}'::jsonb END)`;
+
+/**
+ * Per dataset, the dashboards (latest draft or published version) that read
+ * it, including the dataset versions published dashboards were published with.
+ */
 async function usage(db: Db, teamId: string): Promise<Map<string, { name: string; title: string }[]>> {
   // Only the parts that name datasets are read, not whole pages.
-  const rows = await db.query<{ slug: string; title: string; doc: DashboardDoc }>(
-    `SELECT d.slug, d.title, jsonb_build_object('data', v.doc->'data', 'drill', v.doc->'drill') AS doc
+  const rows = await db.query<{ slug: string; title: string; doc: DashboardDoc; pinned: string[] | null }>(
+    `SELECT d.slug, d.title, jsonb_build_object('data', v.doc->'data', 'drill', v.doc->'drill') AS doc,
+            (SELECT array_agg(ds.name) FROM ${PIN_ROWS} p JOIN datasets ds ON ds.team_id = d.team_id AND ds.id::text = p.value->>'id') AS pinned
        FROM dashboards d
        JOIN dashboard_versions v ON v.dashboard_id = d.id AND (v.version = d.draft_version OR v.version = d.published_version)
       WHERE d.team_id = $1`,
@@ -31,13 +38,33 @@ async function usage(db: Db, teamId: string): Promise<Map<string, { name: string
   );
   const out = new Map<string, { name: string; title: string }[]>();
   for (const r of rows) {
-    for (const dataset of datasetsOf(r.doc)) {
+    for (const dataset of new Set([...datasetsOf(r.doc), ...(r.pinned ?? [])])) {
       const list = out.get(dataset) ?? [];
       if (!list.some((x) => x.name === r.slug)) list.push({ name: r.slug, title: r.title });
       out.set(dataset, list);
     }
   }
   return out;
+}
+
+/**
+ * The dataset versions the team's published dashboards were published with,
+ * with their query and connection: what deleting a connection or an imported
+ * table must not break, even when the dataset's latest version reads
+ * something else. Archived dashboards count: restoring one shows them again.
+ */
+export async function pinnedVersions(db: Db, teamId: string) {
+  return db.query<{ name: string; version: number; sql: string; connection_id: string | null }>(
+    `SELECT DISTINCT ds.name, dv.version, dv.sql, dv.connection_id
+       FROM dashboards d
+       JOIN dashboard_versions v ON v.dashboard_id = d.id AND v.version = d.published_version
+       CROSS JOIN LATERAL ${PIN_ROWS} p
+       JOIN datasets ds ON ds.team_id = d.team_id AND ds.id::text = p.value->>'id'
+       JOIN dataset_versions dv ON dv.dataset_id = ds.id AND dv.version::text = p.value->>'version'
+      WHERE d.team_id = $1
+      ORDER BY ds.name, dv.version`,
+    [teamId],
+  );
 }
 
 export async function teamDatasets(db: Db, teamId: string) {
@@ -47,12 +74,13 @@ export async function teamDatasets(db: Db, teamId: string) {
     connection: string;
     parameters: ParamDef[];
     columns: { name: string; type: string }[];
+    version: number;
     updated_at: Date | string;
     updated_by: string | null;
     certified_at: Date | string | null;
     certified_by: string | null;
   }>(
-    `SELECT d.name, d.description, c.name AS connection, d.parameters, d.columns, d.updated_at,
+    `SELECT d.name, d.description, c.name AS connection, d.parameters, d.columns, d.version, d.updated_at,
             u.name AS updated_by, d.certified_at, cu.name AS certified_by
        FROM datasets d
        JOIN connections c ON c.id = d.connection_id
@@ -70,6 +98,7 @@ export async function teamDatasets(db: Db, teamId: string) {
     parameters: r.parameters.length,
     columns: r.columns.length,
     used_by: (used.get(r.name) ?? []).sort((a, b) => a.title.localeCompare(b.title)),
+    version: r.version,
     updated_at: new Date(r.updated_at).toISOString(),
     updated_by: r.updated_by,
     certified: r.certified_at !== null,
@@ -90,7 +119,10 @@ export async function teamDataset(db: Db, teamId: string, name: string) {
   return { ...summary, sql: rows[0].sql, parameters: rows[0].parameters, columns: rows[0].columns };
 }
 
-/** Dashboards (drafts, published versions and archived ones) that read a dataset: it cannot go while they do. */
+/**
+ * Dashboards (drafts, published versions and archived ones) that read a
+ * dataset, or were published with one of its versions: it cannot go while they do.
+ */
 async function assertUnused(db: Db, teamId: string, name: string, doing: 'delete' | 'rename') {
   const exists = await db.query('SELECT 1 FROM datasets WHERE team_id = $1 AND name = $2', [teamId, name]);
   if (!exists.length) throw new UserError(`There is no dataset "${name}" in this team.`, 'not_found', 'dataset.not_found', { p1: name });
