@@ -97,7 +97,40 @@ const BETAS = {
   binding: 'thinking-binding-controls-2026-08-01',
   /** A declined request is retried by the API on the recommended fallback model. */
   fallback: 'server-side-fallback-2026-07-01',
+  /** Old tool results are cleared from what the model reads once a conversation is long (server side: the stored conversation stays as sent). */
+  contextEditing: 'context-management-2025-06-27',
+  /** What came before is summarized by the API before a conversation outgrows the model's context window. */
+  compaction: 'compact-2026-01-12',
 } as const;
+
+/**
+ * Long conversations. Every turn sends the whole stored conversation, so the
+ * API trims what the model reads instead: past CLEAR_TOOL_RESULTS_AT tokens it
+ * clears old tool results (query rows, dashboard documents read earlier),
+ * keeping the latest ones, in steps of at least CLEAR_AT_LEAST so the cached
+ * conversation is written again rarely; past COMPACT_AT it summarizes what
+ * came before, well inside the 1M-token window and leaving room for a whole
+ * dashboard document. Neither edits the stored conversation: the API applies
+ * them to its own copy, and preserved reasoning stays valid.
+ */
+export const CLEAR_TOOL_RESULTS_AT = 150_000;
+const CLEAR_AT_LEAST = 50_000;
+/** Tool calls whose results are kept when older ones are cleared. */
+const KEEP_TOOL_USES = 6;
+/** Tools whose results are instructions or reference the model goes on following: never cleared. */
+const KEEP_RESULTS_OF = ['get_workspace', 'read_guide', 'get_dashboard_guide', 'list_components'];
+export const COMPACT_AT = 400_000;
+/** A conversation whose request reaches this many tokens is long: the person is told, once a turn. */
+export const LONG_CONVERSATION_TOKENS = 150_000;
+
+/** How many tokens a request was, as sent: what the model read plus the old tool results the API cleared from it. */
+export function requestTokens(message: Pick<BetaMessage, 'usage' | 'context_management'>): number {
+  const u = message.usage;
+  const cleared = (message.context_management?.applied_edits ?? []).reduce((n, e) => n + ('cleared_input_tokens' in e ? e.cleared_input_tokens : 0), 0);
+  return (u.input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0) + cleared;
+}
+
+const CONTEXT_FULL = 'This conversation has grown too long for the assistant. Start a new conversation to go on, and tell it what to pick up from this one.';
 
 /** What the web app receives while a turn runs. */
 export type ChatEvent =
@@ -116,7 +149,18 @@ export type ChatEvent =
   | { type: 'error'; code: string; message: string }
   | { type: 'done'; turn: number };
 
-export type NoticeCode = 'refusal' | 'limit' | 'max_steps' | 'truncated' | 'stopped' | 'fallback' | 'budget' | 'model_changed';
+export type NoticeCode =
+  | 'refusal'
+  | 'limit'
+  | 'max_steps'
+  | 'truncated'
+  | 'stopped'
+  | 'fallback'
+  | 'budget'
+  | 'model_changed'
+  | 'long_conversation'
+  | 'compacted'
+  | 'context_full';
 
 export interface StreamHandlers {
   onBlock(kind: 'text' | 'progress' | 'tool', block: { id?: string; name?: string }): void;
@@ -356,6 +400,7 @@ const CACHE = { type: 'ephemeral', ttl: '1h' } as const;
 /** The request for one model call. Everything before `messages` is the same on every call. */
 export function buildRequest(model: AiModel, tools: BetaTool[], messages: BetaMessageParam[], system = CHAT_SYSTEM_PROMPT): BetaMessageStreamParams {
   const fallbacks = AI_MODELS[model].fallbacks;
+  const names = new Set(tools.map((t) => t.name));
   return {
     model,
     max_tokens: MAX_TOKENS,
@@ -366,7 +411,20 @@ export function buildRequest(model: AiModel, tools: BetaTool[], messages: BetaMe
     messages,
     // The growing conversation is cached too, so each step only pays for what is new.
     cache_control: CACHE,
-    betas: [BETAS.updates, BETAS.binding, ...(fallbacks ? [BETAS.fallback] : [])],
+    // The same settings on every request, so they never change what is cached.
+    context_management: {
+      edits: [
+        {
+          type: 'clear_tool_uses_20250919',
+          trigger: { type: 'input_tokens', value: CLEAR_TOOL_RESULTS_AT },
+          keep: { type: 'tool_uses', value: KEEP_TOOL_USES },
+          clear_at_least: { type: 'input_tokens', value: CLEAR_AT_LEAST },
+          exclude_tools: KEEP_RESULTS_OF.filter((n) => names.has(n)),
+        },
+        { type: 'compact_20260112', trigger: { type: 'input_tokens', value: COMPACT_AT } },
+      ],
+    },
+    betas: [BETAS.updates, BETAS.binding, BETAS.contextEditing, BETAS.compaction, ...(fallbacks ? [BETAS.fallback] : [])],
     ...(fallbacks ? { fallbacks: 'default' as const } : {}),
   };
 }
@@ -435,6 +493,8 @@ function apiErrorEvent(err: unknown): Extract<ChatEvent, { type: 'error' }> {
     return { type: 'error', code: 'ai.unavailable', message: 'The API is busy or unavailable. Try again in a minute.' };
   }
   if (err instanceof Anthropic.BadRequestError) {
+    // More than the model's context window. The API gives this case no code of its own, only these words.
+    if (/prompt is too long/i.test(err.apiMessage ?? err.message)) return { type: 'error', code: 'ai.context_full', message: CONTEXT_FULL };
     console.error('[ai] request refused', err.message);
     return { type: 'error', code: 'ai.bad_request', message: 'The API refused the request. If it happens again, start a new conversation.' };
   }
@@ -567,6 +627,8 @@ export async function runTurn(deps: TurnDeps, input: TurnInput, emit: (e: ChatEv
   const toolsUsed = new Map<string, number>();
   /** Reasoning the API reported setting aside in this turn, each logged once. */
   const setAside = new Set<string>();
+  /** The person was told in this turn that the conversation is long. */
+  let toldLong = false;
   let retries = 0;
 
   try {
@@ -667,6 +729,20 @@ export async function runTurn(deps: TurnDeps, input: TurnInput, emit: (e: ChatEv
       if (message.content.some((b) => b.type === 'fallback')) {
         emit({ type: 'notice', code: 'fallback', message: 'Another model answered this request after the first one declined it.' });
       }
+      if (message.content.some((b) => b.type === 'compaction')) {
+        emit({
+          type: 'notice',
+          code: 'compacted',
+          message: 'This conversation is so long that its earlier part was summarized for the assistant, and details from it may be lost. For a new topic, start a new conversation.',
+        });
+      } else if (!toldLong && requestTokens(message) >= LONG_CONVERSATION_TOKENS) {
+        toldLong = true;
+        emit({
+          type: 'notice',
+          code: 'long_conversation',
+          message: 'This conversation is getting long: each answer costs more, and older tool results are left out of what the assistant reads. For a new topic, start a new conversation.',
+        });
+      }
 
       if (message.stop_reason === 'refusal') {
         // The partial answer is dropped, and a declined request is not kept in the conversation.
@@ -687,7 +763,15 @@ export async function runTurn(deps: TurnDeps, input: TurnInput, emit: (e: ChatEv
       // A note sent with this request is stored with the answer to it.
       const noted: BetaMessageParam[] = pendingNote ? [pendingNote] : [];
       pendingNote = null;
-      if (message.stop_reason === 'pause_turn') {
+      if (message.stop_reason === 'model_context_window_exceeded') {
+        // The conversation filled the model's context window during the answer. A cut-off tool call is
+        // never run; a text answer cut short is kept, as with max_tokens.
+        if (!toolUses.length) await store([...noted, { role: 'assistant', content }]);
+        emit({ type: 'notice', code: 'context_full', message: CONTEXT_FULL });
+        break;
+      }
+      // Paused by the API (a long turn, or after summarizing the conversation): sent back as it is to go on.
+      if (message.stop_reason === 'pause_turn' || message.stop_reason === 'compaction') {
         await store([...noted, { role: 'assistant', content }]);
         messages = [...messages, { role: 'assistant', content }];
         continue;

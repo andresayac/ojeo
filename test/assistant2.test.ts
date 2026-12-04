@@ -355,3 +355,95 @@ describe('a model the platform no longer offers', () => {
     await world.db.query('UPDATE organization_ai SET model = $2 WHERE organization_id = $1', [orgId(), 'claude-opus-5-5']);
   });
 });
+
+// ---------------------------------------------------------------- long conversations
+
+describe('a long conversation', () => {
+  const big = (prompt: number, cleared = 0) => ({
+    usage: { input_tokens: 1_000, output_tokens: 10, cache_read_input_tokens: prompt - 1_000, cache_creation_input_tokens: 0 },
+    ...(cleared ? { context_management: { applied_edits: [{ type: 'clear_tool_uses_20250919', cleared_input_tokens: cleared, cleared_tool_uses: 4 }] } } : {}),
+  });
+
+  it('asks the API to clear old tool results and summarize, the same way on every request, without touching what is stored', async () => {
+    const { buildRequest, CLEAR_TOOL_RESULTS_AT, COMPACT_AT } = await import('../src/ai/agent.js');
+    const tool = (name: string) => ({ name, description: name, input_schema: { type: 'object' as const } });
+    const p = buildRequest('claude-opus-5-5', [tool('read_guide'), tool('run_query')], [{ role: 'user', content: 'Hi' }]);
+    expect(p.betas).toEqual(expect.arrayContaining(['context-management-2025-06-27', 'compact-2026-01-12']));
+    expect(p.context_management).toEqual({
+      edits: [
+        {
+          type: 'clear_tool_uses_20250919',
+          trigger: { type: 'input_tokens', value: CLEAR_TOOL_RESULTS_AT },
+          keep: { type: 'tool_uses', value: 6 },
+          clear_at_least: { type: 'input_tokens', value: 50_000 },
+          // Only tools the request has: instructions and reference are never cleared.
+          exclude_tools: ['read_guide'],
+        },
+        { type: 'compact_20260112', trigger: { type: 'input_tokens', value: COMPACT_AT } },
+      ],
+    });
+    expect(COMPACT_AT).toBeGreaterThan(CLEAR_TOOL_RESULTS_AT);
+    expect(COMPACT_AT).toBeLessThan(1_000_000);
+  });
+
+  it('tells the person once a turn when it gets long, counting what the API cleared', async () => {
+    const conv = await newConversation();
+    replies.push(
+      { content: [{ type: 'tool_use', id: 'toolu_l1', name: 'list_tables', input: {} }], ...big(120_000, 40_000) },
+      { content: [{ type: 'text', text: 'Done.' }], ...big(170_000) },
+    );
+    const events = await turn(conv, 'Again', scripted);
+    expect(events.filter((e) => e.type === 'notice')).toEqual([expect.objectContaining({ code: 'long_conversation' })]);
+    replies.push({ content: [{ type: 'text', text: 'Short.' }], ...big(20_000) });
+    expect((await turn(conv, 'Short one', scripted)).filter((e) => e.type === 'notice')).toEqual([]);
+  });
+
+  it('keeps a summary the API made and sends it back as it came, billing the summary too', async () => {
+    const conv = await newConversation();
+    const compaction = { type: 'compaction', content: 'Summary of the earlier conversation.', encrypted_content: 'enc', signature: 'sig-compaction' };
+    replies.push(
+      {
+        content: [compaction, { type: 'text', text: 'Carrying on.' }],
+        usage: {
+          input_tokens: 2_000,
+          output_tokens: 100,
+          cache_read_input_tokens: 0,
+          cache_creation_input_tokens: 0,
+          iterations: [
+            { type: 'compaction', input_tokens: 400_000, output_tokens: 3_000, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, cache_creation: null },
+            { type: 'message', input_tokens: 2_000, output_tokens: 100, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, cache_creation: null },
+          ],
+        },
+      },
+      { content: [{ type: 'text', text: 'Next.' }] },
+    );
+    const events = await turn(conv, 'Go on', scripted);
+    expect(events.find((e) => e.type === 'notice')).toMatchObject({ code: 'compacted' });
+    expect((await usageOf(conv.id))[0]!.input_tokens).toBe(402_000);
+    await turn(conv, 'And then?', scripted);
+    const sent = seen[1]!.messages;
+    expect(sent.find((m) => m.role === 'assistant')!.content).toEqual([compaction, { type: 'text', text: 'Carrying on.' }]);
+    expect(JSON.stringify(await new Conversations(world.db, ana).messages(conv.id))).toContain('sig-compaction');
+  });
+
+  it('ends with a clear message when the context is full, instead of a generic error', async () => {
+    const conv = await newConversation();
+    replies.push({ content: [{ type: 'tool_use', id: 'toolu_full', name: 'list_tables', input: {} }], stop_reason: 'model_context_window_exceeded' });
+    const full = await turn(conv, 'More', scripted);
+    expect(full.find((e) => e.type === 'notice')).toMatchObject({ code: 'context_full' });
+    expect(full.some((e) => e.type === 'tool_done' && e.ok)).toBe(false);
+    expect(await new Conversations(world.db, ana).messages(conv.id)).toEqual([]);
+
+    const tooLong = new Anthropic.BadRequestError(
+      400,
+      { type: 'error', error: { type: 'invalid_request_error', message: 'prompt is too long: 1048577 tokens > 1000000 maximum' } },
+      undefined,
+      new Headers(),
+    );
+    const failing: ModelCall = async () => {
+      throw tooLong;
+    };
+    const events = await turn(conv, 'More', failing);
+    expect(events.find((e) => e.type === 'error')).toMatchObject({ code: 'ai.context_full' });
+  });
+});
