@@ -145,7 +145,9 @@ describe('opening a link', () => {
     expect((await req('GET', `/api/shared/${t}`, undefined, '', { 'x-share-key': key })).status).toBe(200);
     expect((await req('GET', `/api/shared/${t}/data`, undefined, '', { 'x-share-key': key })).status).toBe(200);
     // A key of another link does not open this one.
-    expect((await req('GET', `/api/shared/${token}`, undefined, '', { 'x-share-key': 'nope' })).status).toBe(200);
+    const other = tokenOf((await req('POST', '/api/dashboards/sales/links', { expires_days: 7, password: 'battery staple' }, ana)).json.url);
+    expect((await req('GET', `/api/shared/${other}`, undefined, '', { 'x-share-key': key })).status).toBe(401);
+    expect((await req('GET', `/api/shared/${other}/data`, undefined, '', { 'x-share-key': key })).status).toBe(401);
     for (let i = 0; i < 10; i++) await req('POST', `/api/shared/${t}/unlock`, { password: `guess ${i}` }, '');
     expect(await req('POST', `/api/shared/${t}/unlock`, { password: 'correct horse' }, '')).toMatchObject({ status: 400, json: { code: 'share.locked' } });
   });

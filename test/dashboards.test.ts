@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { resolve } from 'node:path';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import { PluginRegistry } from '../src/plugins.js';
 import { splitBlocks, validateDashboard, type ValidationContext } from '../src/dashboards/validate.js';
 import { sampleDashboard } from './helpers.js';
@@ -44,9 +46,20 @@ describe('plugins', () => {
   });
 
   it('skips invalid manifests and reports why', () => {
-    const messages: string[] = [];
-    const registry = PluginRegistry.load(resolve('test'), (m) => messages.push(m));
-    expect(registry.list()).toEqual([]);
+    const dir = mkdtempSync(join(tmpdir(), 'plugins-'));
+    try {
+      mkdirSync(join(dir, 'broken'));
+      writeFileSync(join(dir, 'broken', 'plugin.json'), '{ "name": 1 }');
+      mkdirSync(join(dir, 'misnamed'));
+      writeFileSync(join(dir, 'misnamed', 'plugin.json'), JSON.stringify({ name: 'other', version: '1.0.0', entry: 'index.js', components: [] }));
+      const messages: string[] = [];
+      const registry = PluginRegistry.load(dir, (m) => messages.push(m));
+      expect(registry.list()).toEqual([]);
+      expect(messages.some((m) => m.includes('"broken" skipped'))).toBe(true);
+      expect(messages.some((m) => m.includes('"misnamed" skipped'))).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 
