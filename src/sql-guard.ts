@@ -455,6 +455,8 @@ interface Frame {
   select: boolean;
   /** Inside a list of tables after FROM or JOIN, where a comma starts another table. */
   tables: boolean;
+  /** A SAMPLE clause of the last table, whose OFFSET does not end the list. */
+  sampled?: boolean;
   /** These parentheses are a table (a subquery, joined tables, a table function's arguments): an alias may follow. */
   table: boolean;
   /** Names and aliases of the tables read directly inside. */
@@ -688,7 +690,10 @@ class ClickHouseCheck {
       // A word after "." or "AS" is a name (db.settings, x AS from), not a keyword.
       if (tok.kind === 'word' && !isSymbol(prev, '.') && !isWord(prev, 'AS')) {
         const w = upper(tok);
-        if (END_OF_TABLES.has(w)) frame.tables = false;
+        // SAMPLE 1/10 OFFSET 1/2 belongs to the table before it: "FROM t SAMPLE 1/10 OFFSET 1/2, db.x" goes on listing tables.
+        if (w === 'SAMPLE' && frame.tables) frame.sampled = true;
+        else if (w === 'OFFSET' && frame.sampled) frame.sampled = false;
+        else if (END_OF_TABLES.has(w)) frame.tables = false;
         switch (w) {
           case 'FROM': {
             const distinct = isWord(prev, 'DISTINCT') && (isWord(t[i - 2], 'IS') || (isWord(t[i - 2], 'NOT') && isWord(t[i - 3], 'IS')));

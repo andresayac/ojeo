@@ -93,6 +93,8 @@ describe('tables only from the team databases', () => {
     ['SELECT * FROM orders AS o, `other_db`.customers c', /"other_db" is not one of them/],
     ['SELECT * FROM orders select, other_db.customers', /"other_db" is not one of them/],
     ['SELECT * FROM orders AS settings, other_db.customers', /"other_db" is not one of them/],
+    ['SELECT * FROM orders SAMPLE 1/10 OFFSET 1/2, other_db.customers', /"other_db" is not one of them/],
+    ['SELECT * FROM orders FINAL, other_db.customers', /"other_db" is not one of them/],
     ['SELECT * FROM orders o JOIN other_db.customers c ON c.id = o.c', /"other_db" is not one of them/],
     ['SELECT * FROM orders WHERE id IN (SELECT id FROM other_db.customers)', /"other_db" is not one of them/],
     ['SELECT (SELECT max(x) FROM other_db.t) AS m', /"other_db" is not one of them/],
