@@ -92,6 +92,8 @@ export interface Dashboard extends DashboardSummary {
   frame_html: string;
   frame_plugins: string[];
   locale: string;
+  /** Currency of the page's money figures: its own, the team's or the installation's. */
+  currency: string;
 }
 
 /** What the person clicked in the drawn dashboard, as the frame reports it. */
@@ -220,6 +222,9 @@ export interface TeamAdmin {
   }[];
   plugins: { name: string; title: string; description: string; version: string; builtin: boolean; enabled: boolean; components: string[] }[];
   ai: AiUsage;
+  /** The team's own currency; null: the installation's (default_currency). */
+  currency: string | null;
+  default_currency: string;
   guides: { name: string; description: string; size: number; updated_at: string; updated_by: string | null }[];
   datasets: TeamDataset[];
 }
@@ -486,6 +491,8 @@ export const admin = {
   testConnection: (team: string, name: string) =>
     request<{ ok: true; missing: string[]; extra: string[] }>('POST', `${teamPath(team)}/connections/${enc(name)}/test`, {}),
   deleteConnection: (team: string, name: string) => request<{ ok: true }>('DELETE', `${teamPath(team)}/connections/${enc(name)}`),
+  /** The team's currency for money figures; null: the installation's. */
+  setTeamCurrency: (team: string, currency: string | null) => request<{ currency: string | null }>('PUT', `${teamPath(team)}/currency`, { currency }),
   setPlugin: (team: string, plugin: string, enabled: boolean) =>
     request<{ ok: true }>(enabled ? 'PUT' : 'DELETE', `${teamPath(team)}/plugins/${enc(plugin)}`),
   dataset: (team: string, name: string) => request<TeamDatasetDetail>('GET', `${teamPath(team)}/datasets/${enc(name)}`),

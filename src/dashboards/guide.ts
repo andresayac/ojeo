@@ -1,8 +1,9 @@
-import { ACCENT_NAMES, AGGREGATES, DATE_PRESETS, FORMAT_HELP, WIDTHS } from '../shared/template.js';
+import { ACCENT_NAMES, AGGREGATES, COMPARISON_HELP, COMPARISONS, DATE_PRESETS, FORMAT_HELP, WIDTHS } from '../shared/template.js';
 import { ALLOWED_TAG_LIST } from './validate.js';
 
 /** The manual the AI reads before writing a dashboard (get_dashboard_guide). */
 export function dashboardGuide(): string {
+  const comparisons = COMPARISONS.map((c) => `${c} (${COMPARISON_HELP[c]})`).join('; ');
   const formats = Object.entries(FORMAT_HELP)
     .map(([k, v]) => `${k} (${v})`)
     .join('; ');
@@ -23,12 +24,13 @@ A dashboard is a JSON document:
 
 - filters: controls the viewer changes above the page.
   date_range: { "name": "period", "type": "date_range", "label": "Period", "default": "last_30_days" }; bind with "{{filters.period.from}}" / "{{filters.period.to}}".
-  To compare with the previous period, also bind "{{filters.period.previous_from}}" / "{{filters.period.previous_to}}": as many days, starting on the same weekday, whole weeks earlier (1-22 Nov compares with 4-25 Oct). Return both periods from one dataset (spend, spend_prev) and show the change with compare/better (see list_components).
+  To compare with an earlier period, also bind "{{filters.period.previous_from}}" / "{{filters.period.previous_to}}". The filter's optional "compare" says which period: ${comparisons}. Pick the one the person's business reads: weekday for daily operations with a weekly rhythm, month for monthly reporting, year for seasonal businesses. Return both periods from one dataset (spend, spend_prev) and show the change with compare/better (see list_components).
   list: { "name": "brand", "type": "list", "label": "Brand", "options": { "data": "brands", "column": "brand", "count": "leads" } }; the choices are the rows of a data source; bind the selection to a string[] parameter (Array(String) in the SQL) as "{{filters.brand}}". An empty selection means all: write (empty({brands:Array(String)}) OR brand IN {brands:Array(String)}).
   Date range presets: ${DATE_PRESETS.filter((p) => p !== 'custom').join(', ')}. The viewer can also pick a custom range.
 - data: named data sources. Each one runs a saved dataset (save_dataset) with parameter values: literals or filter bindings. Data reaches the page only through these sources, run with the permissions of whoever opens the dashboard. Up to 5,000 rows per source: aggregate in the dataset SQL. An optional "label" names the source when people download it as CSV (every source can be downloaded).
 - html: the page, as a list of blocks.
 - tabs (optional): [{ "id": "funnel", "label": "Lead funnel" }, { "id": "google", "label": "Google campaigns" }]. Every block then says its tab with data-tab="funnel". Only the active tab is drawn, and only the data sources its blocks and filters use are loaded. A filter shows on every tab unless it lists its own: "tabs": ["google"].
+- currency (optional): the ISO 4217 code of the money and money0 formats, such as "EUR", "COP" or "MXN". Without it, the team's currency (get_workspace). Prefer money and money0 over the fixed eur and usd formats.
 - drill (optional): detail lists that open when someone clicks a figure, with the rows behind it:
   "drill": { "leads": { "dataset": "lead_list", "label": "Leads", "params": { "from": "{{filters.period.from}}", "to": "{{filters.period.to}}" }, "inputs": ["campaign_ref", "figure"] } }
   params work like a data source's; inputs are the dataset parameters a click fills in (each needs a default in the dataset, e.g. '' meaning all). Optional "headers" gives column titles in the page's language: { "lead_id": "Lead" }. The list shows up to 1,000 rows (order them in the SQL, most recent first) and can be downloaded as CSV. Never put personal data (names, phones, emails) in a detail list: ids, dates, campaigns and statuses are enough to find a case.

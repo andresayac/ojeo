@@ -22,6 +22,7 @@ const { app, close } = createApp(
     plugins: runtime.plugins,
     timeZone: config.timeZone,
     publicUrl: config.publicUrl,
+    currency: config.currency,
   },
   {
     host: config.host,

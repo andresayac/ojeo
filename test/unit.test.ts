@@ -15,6 +15,7 @@ import {
   previousRange,
   resolveDateRange,
   todayIn,
+  isCurrency,
 } from '../src/shared/template.js';
 
 const DBS = ['sales_es', 'marketing'];
@@ -144,7 +145,7 @@ describe('template language', () => {
     expect(parseBinding('sales.total', '|sum|num')).toEqual({ path: ['sales', 'total'], aggregate: 'sum', format: 'num' });
     expect(parseBinding('r.rate', '|pct')).toEqual({ path: ['r', 'rate'], format: 'pct' });
     expect(parseBinding('sales.total', '|num|sum')).toMatch(/aggregate/);
-    expect(parseBinding('sales.total', '|money')).toMatch(/Unknown "money"/);
+    expect(parseBinding('sales.total', '|cash')).toMatch(/Unknown "cash"/);
     expect(parseBinding('count()', '')).toMatch(/not a valid reference/);
   });
 
@@ -187,11 +188,24 @@ describe('template language', () => {
       from: '2026-11-01',
       to: '2026-12-01',
     });
-    // The original report's example: 1-22 Nov compares with the 22 days that start 4 weeks earlier.
+    // By default, 1-22 Nov compares with the 22 days that start 4 weeks earlier.
     expect(previousRange('2026-11-01', '2026-11-22')).toEqual({ previous_from: '2026-10-04', previous_to: '2026-10-25' });
     expect(new Date('2026-10-04T00:00:00Z').getUTCDay()).toBe(new Date('2026-11-01T00:00:00Z').getUTCDay());
     expect(() => resolveDateRange('custom', today, { from: 'yesterday' })).toThrow();
     expect(todayIn('Europe/Madrid', new Date('2026-12-03T23:30:00Z'))).toBe('2026-12-04');
+  });
+
+  it('compares a period the way the filter says', () => {
+    expect(previousRange('2026-11-01', '2026-11-22', 'previous')).toEqual({ previous_from: '2026-10-10', previous_to: '2026-10-31' });
+    expect(previousRange('2026-11-01', '2026-11-22', 'month')).toEqual({ previous_from: '2026-10-01', previous_to: '2026-10-22' });
+    // A whole month compares with the whole month before, whatever their lengths.
+    expect(previousRange('2026-11-01', '2026-11-30', 'month')).toEqual({ previous_from: '2026-10-01', previous_to: '2026-10-31' });
+    expect(previousRange('2026-03-01', '2026-03-31', 'month')).toEqual({ previous_from: '2026-02-01', previous_to: '2026-02-28' });
+    // The 31st of a month with no 31st before it becomes its last day; January goes back to December.
+    expect(previousRange('2026-03-15', '2026-03-31', 'month')).toEqual({ previous_from: '2026-02-15', previous_to: '2026-02-28' });
+    expect(previousRange('2026-01-05', '2026-01-10', 'month')).toEqual({ previous_from: '2025-12-05', previous_to: '2025-12-10' });
+    expect(previousRange('2028-02-01', '2028-02-29', 'year')).toEqual({ previous_from: '2027-02-01', previous_to: '2027-02-28' });
+    expect(resolveDateRange('last_month', '2026-12-04', undefined, 'year')).toMatchObject({ from: '2026-11-01', previous_from: '2025-11-01', previous_to: '2025-11-30' });
   });
 
   it('formats and aggregates values', () => {
@@ -202,6 +216,14 @@ describe('template language', () => {
     expect(formatValue('2026-11-05', 'date', 'en-US')).toBe('Nov 5, 2026');
     expect(formatValue(null, 'num', 'en-US')).toBe('–');
     expect(formatValue('12', 'int', 'en-US')).toBe('12');
+    // Money in any currency; the fixed euro and dollar formats stay as they were.
+    expect(formatValue(1234.5, 'money', 'en-US', 'MXN')).toBe('MX$1,234.50');
+    expect(formatValue(1234.5, 'money0', 'en-US', 'GBP')).toBe('£1,235');
+    expect(formatValue(1234.5, 'money', 'en-US')).toBe('$1,234.50');
+    expect(formatValue(1234.5, 'eur', 'en-US', 'MXN')).toBe('€1,234.50');
+    expect(isCurrency('COP')).toBe(true);
+    expect(isCurrency('cop')).toBe(false);
+    expect(isCurrency('EURO')).toBe(false);
     expect(aggregate([1, '2', null, 3], 'sum')).toBe(6);
     expect(aggregate([1, 2, 3], 'avg')).toBe(2);
     expect(aggregate(['a', null, 'b'], 'count')).toBe(2);

@@ -503,3 +503,7 @@ input[type='date'] { padding: 0 8px; }
 .assumptions ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
 .assumptions li { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 0; border-top: 1px solid var(--line); }
 .assumptions li:first-child { border-top: 0; padding-top: 0; }
+
+/* A team's currency, in its administration */
+.team-currency { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-top: 8px; }
+.team-currency input { width: 5.5em; text-transform: uppercase; }

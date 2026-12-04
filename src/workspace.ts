@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { DEFAULT_CURRENCY } from './shared/template.js';
 import type { Db } from './db.js';
 import type { ConnectionRow } from './admin.js';
 import type { Principal } from './auth.js';
@@ -19,6 +20,14 @@ import { checkReadOnlySql } from './sql-guard.js';
 export interface Services {
   db: Db;
   pool: ConnectorPool;
+  /** The installation's currency, for teams that set none. Default USD. */
+  currency?: string | undefined;
+}
+
+/** A team's currency: its own, or the installation's. */
+export async function teamCurrency(s: Services, teamId: string): Promise<string> {
+  const rows = await s.db.query<{ currency: string | null }>('SELECT currency FROM teams WHERE id = $1', [teamId]);
+  return rows[0]?.currency ?? s.currency ?? DEFAULT_CURRENCY;
 }
 
 export const TOOL_ROW_LIMIT = { default: 200, max: 2_000 };
@@ -186,6 +195,7 @@ export class Workspace {
       })),
       datasets,
       guides: await listGuides(this.#s.db, this.who.teamId),
+      currency: await teamCurrency(this.#s, this.who.teamId),
     };
   }
 

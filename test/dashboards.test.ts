@@ -90,7 +90,7 @@ describe('validateDashboard', () => {
     const block = (inner: string) => `<section data-block="A">${inner}</section>`;
     expect(errorsOf(block('{{sales.revenue}}'))[0]).toMatch(/Column "revenue" is not in data source "sales"/);
     expect(errorsOf(block('{{orders.sales}}'))[0]).toMatch(/"orders" is not a data source/);
-    expect(errorsOf(block('{{sales.sales|money}}'))[0]).toMatch(/Unknown "money"/);
+    expect(errorsOf(block('{{sales.sales|cash}}'))[0]).toMatch(/Unknown "cash"/);
     expect(errorsOf(block('{{filters.month.from}}'))[0]).toMatch(/not a declared filter/);
     expect(errorsOf(block('<p data-each="r in sales">{{r.sales|sum}}</p>'))[0]).toMatch(/Aggregates work on a whole data source/);
     expect(errorsOf(block('<p data-if="r.sales > 3">x</p>'))[0]).toMatch(/"r" is not a data source or loop variable/);

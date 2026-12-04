@@ -389,6 +389,13 @@ CREATE TABLE conversation_files (
 );
 `,
   },
+  {
+    version: 13,
+    sql: `
+-- The currency of a team's money figures (ISO 4217); null: the installation's.
+ALTER TABLE teams ADD COLUMN currency text;
+`,
+  },
 ];
 
 export async function migrate(db: Db): Promise<void> {

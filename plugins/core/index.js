@@ -124,7 +124,7 @@
 
   /** Axis labels: compact for plain numbers, the chosen format for money and percentages. */
   function axisFormat(ctx, format) {
-    var keep = format === 'pct' || format === 'ratio' || format === 'eur' || format === 'usd';
+    var keep = format === 'pct' || format === 'ratio' || format === 'money' || format === 'money0' || format === 'eur' || format === 'usd';
     return function (v) { return ctx.format(v, keep ? format : 'compact'); };
   }
 

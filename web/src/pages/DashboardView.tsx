@@ -35,6 +35,8 @@ interface FramePayload {
   highlight?: string[];
   /** Format, accent and density of the page. */
   look?: Look;
+  /** Currency of the money formats. */
+  currency?: string;
 }
 
 /** What the page inside the frame may ask for. Everything else it sends is ignored. */
@@ -546,6 +548,7 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
             ...(data.tab ? { tab: data.tab } : {}),
             ...(highlight.length ? { highlight } : {}),
             ...(dash.doc.look ? { look: dash.doc.look } : {}),
+            currency: dash.currency,
           }
         : null,
     [dash, data, theme, highlight],

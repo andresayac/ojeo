@@ -12,7 +12,7 @@
 export const WIDTHS = { full: 12, 'two-thirds': 8, half: 6, third: 4, quarter: 3 } as const;
 export type Width = keyof typeof WIDTHS;
 
-export const FORMATS = ['num', 'int', 'dec1', 'dec2', 'pct', 'ratio', 'eur', 'eur0', 'usd', 'compact', 'date', 'datetime', 'month', 'text'] as const;
+export const FORMATS = ['num', 'int', 'dec1', 'dec2', 'pct', 'ratio', 'money', 'money0', 'eur', 'eur0', 'usd', 'compact', 'date', 'datetime', 'month', 'text'] as const;
 export type Format = (typeof FORMATS)[number];
 
 export const FORMAT_HELP: Record<Format, string> = {
@@ -22,6 +22,8 @@ export const FORMAT_HELP: Record<Format, string> = {
   dec2: 'two decimals',
   pct: 'value that already is a percentage (8.4 → 8.4 %)',
   ratio: 'fraction shown as a percentage (0.084 → 8.4 %)',
+  money: "money in the page's currency (the team's, unless the page sets \"currency\"), with cents",
+  money0: "money in the page's currency, whole units",
   eur: 'euros with cents',
   eur0: 'whole euros, no cents',
   usd: 'US dollars',
@@ -179,29 +181,71 @@ export interface DateRange {
   preset: DatePreset;
   from: string;
   to: string;
-  /** The period to compare with: same length, same starting weekday, whole weeks earlier. */
+  /** The period to compare with, as the filter's "compare" says. */
   previous_from: string;
   previous_to: string;
+}
+
+/** How a date range finds the period to compare with. */
+export const COMPARISONS = ['weekday', 'previous', 'month', 'year'] as const;
+export type Comparison = (typeof COMPARISONS)[number];
+
+export const COMPARISON_HELP: Record<Comparison, string> = {
+  weekday: 'as many days, starting on the same weekday, whole weeks earlier, so weekends fall the same way (1-22 Nov compares with 4-25 Oct); the default',
+  previous: 'the days just before, as many (1-22 Nov compares with 10-31 Oct)',
+  month: 'the same days one month earlier; a whole month compares with the whole month before (1-22 Nov compares with 1-22 Oct)',
+  year: 'the same days one year earlier (1-22 Nov 2026 compares with 1-22 Nov 2025)',
+};
+
+function daysInMonth(year: number, month: number): number {
+  return new Date(Date.UTC(year, month, 0)).getUTCDate();
+}
+
+/** The same day some months earlier or later; the 31st becomes the last day of a shorter month. */
+function shiftMonths(date: string, months: number): string {
+  const [y, m, d] = date.split('-').map(Number) as [number, number, number];
+  const index = y * 12 + (m - 1) + months;
+  const year = Math.floor(index / 12);
+  const month = (index % 12) + 1;
+  const day = Math.min(d, daysInMonth(year, month));
+  return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+}
+
+function isWholeMonth(from: string, to: string): boolean {
+  const [y, m] = to.split('-').map(Number) as [number, number];
+  return from.endsWith('-01') && from.slice(0, 7) === to.slice(0, 7) && Number(to.slice(8)) === daysInMonth(y, m);
 }
 
 /** Fields of a date range that pages and dataset parameters can use. */
 export const DATE_RANGE_FIELDS = ['from', 'to', 'previous_from', 'previous_to'] as const;
 
-/**
- * The period before a range, for comparisons: as many days, starting on the
- * same weekday, as many whole weeks back as needed (1-22 Nov -> 4-25 Oct), so
- * weekends fall the same way in both.
- */
-export function previousRange(from: string, to: string): { previous_from: string; previous_to: string } {
+/** The period to compare a range with (see COMPARISON_HELP). */
+export function previousRange(from: string, to: string, compare: Comparison = 'weekday'): { previous_from: string; previous_to: string } {
   const days = Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000) + 1;
-  const back = Math.ceil(days / 7) * 7;
-  return { previous_from: shift(from, -back), previous_to: shift(to, -back) };
+  switch (compare) {
+    case 'previous':
+      return { previous_from: shift(from, -days), previous_to: shift(from, -1) };
+    case 'month': {
+      if (isWholeMonth(from, to)) {
+        const start = shiftMonths(from, -1);
+        const [y, m] = start.split('-').map(Number) as [number, number];
+        return { previous_from: start, previous_to: `${start.slice(0, 7)}-${String(daysInMonth(y, m)).padStart(2, '0')}` };
+      }
+      return { previous_from: shiftMonths(from, -1), previous_to: shiftMonths(to, -1) };
+    }
+    case 'year':
+      return { previous_from: shiftMonths(from, -12), previous_to: shiftMonths(to, -12) };
+    default: {
+      const back = Math.ceil(days / 7) * 7;
+      return { previous_from: shift(from, -back), previous_to: shift(to, -back) };
+    }
+  }
 }
 
-/** Inclusive date range for a preset, with its previous period. `custom` needs from and to. */
-export function resolveDateRange(preset: DatePreset, today: string, custom?: { from?: string; to?: string }): DateRange {
+/** Inclusive date range for a preset, with the period to compare it with. `custom` needs from and to. */
+export function resolveDateRange(preset: DatePreset, today: string, custom?: { from?: string; to?: string }, compare: Comparison = 'weekday'): DateRange {
   const base = baseRange(preset, today, custom);
-  return { ...base, ...previousRange(base.from, base.to) };
+  return { ...base, ...previousRange(base.from, base.to, compare) };
 }
 
 function baseRange(preset: DatePreset, today: string, custom?: { from?: string; to?: string }): Pick<DateRange, 'preset' | 'from' | 'to'> {
@@ -292,7 +336,21 @@ function dateFormat(locale: string, key: string, options: Intl.DateTimeFormatOpt
 export const EMPTY_VALUE = '–';
 
 /** Formats a value for display. Dates are formatted as written (no time zone shift). */
-export function formatValue(value: unknown, format: Format | undefined, locale: string): string {
+/** The currency when nothing else says one. */
+export const DEFAULT_CURRENCY = 'USD';
+
+/** An ISO 4217 currency code this runtime can format, such as EUR, COP or MXN. */
+export function isCurrency(value: unknown): value is string {
+  if (typeof value !== 'string' || !/^[A-Z]{3}$/.test(value)) return false;
+  try {
+    new Intl.NumberFormat('en', { style: 'currency', currency: value });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function formatValue(value: unknown, format: Format | undefined, locale: string, currency: string = DEFAULT_CURRENCY): string {
   if (value === null || value === undefined || value === '') return EMPTY_VALUE;
   if (!format || format === 'text') {
     if (typeof value === 'number') return numberFormat(locale, 'num', { maximumFractionDigits: 2 }).format(value);
@@ -321,6 +379,10 @@ export function formatValue(value: unknown, format: Format | undefined, locale: 
       return numberFormat(locale, 'pct', { style: 'percent', minimumFractionDigits: 1, maximumFractionDigits: 1 }).format(n / 100);
     case 'ratio':
       return numberFormat(locale, 'pct', { style: 'percent', minimumFractionDigits: 1, maximumFractionDigits: 1 }).format(n);
+    case 'money':
+      return numberFormat(locale, `money:${currency}`, { style: 'currency', currency, maximumFractionDigits: 2 }).format(n);
+    case 'money0':
+      return numberFormat(locale, `money0:${currency}`, { style: 'currency', currency, minimumFractionDigits: 0, maximumFractionDigits: 0 }).format(n);
     case 'eur':
       return numberFormat(locale, 'eur', { style: 'currency', currency: 'EUR', maximumFractionDigits: 2 }).format(n);
     case 'eur0':

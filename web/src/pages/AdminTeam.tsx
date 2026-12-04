@@ -9,6 +9,63 @@ import { Datasets } from './AdminDatasets';
 import { AuditLog } from './AdminAudit';
 
 const ROLES: Role[] = ['lead', 'editor', 'viewer'];
+/** Offered while typing; any ISO 4217 code works. */
+const COMMON_CURRENCIES = ['USD', 'EUR', 'GBP', 'MXN', 'COP', 'PEN', 'CLP', 'ARS', 'BRL', 'PYG', 'UYU', 'CAD', 'AUD', 'CHF', 'JPY', 'CNY', 'INR'];
+
+/** The currency of the team's money figures; dashboards can still set their own. */
+function TeamCurrency({ team, data, reload }: { team: string; data: TeamAdmin; reload: () => Promise<void> | void }) {
+  const [value, setValue] = useState(data.currency ?? '');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [saved, setSaved] = useState(false);
+  const wanted = value.trim().toUpperCase();
+  const save = async (e: FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    setError('');
+    setSaved(false);
+    try {
+      await admin.setTeamCurrency(team, wanted || null);
+      await reload();
+      setSaved(true);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t('app.error'));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <form className="team-currency" onSubmit={(e) => void save(e)}>
+      <label className="field inline">
+        <span>{t('team.currency.label')}</span>
+        <input
+          value={value}
+          onChange={(e) => {
+            setValue(e.target.value);
+            setSaved(false);
+          }}
+          list="team-currencies"
+          maxLength={3}
+          size={5}
+          placeholder={data.default_currency}
+          aria-describedby="team-currency-hint"
+        />
+      </label>
+      <datalist id="team-currencies">
+        {COMMON_CURRENCIES.map((c) => (
+          <option key={c} value={c} />
+        ))}
+      </datalist>
+      <button type="submit" className="btn btn-small" disabled={busy || wanted === (data.currency ?? '')}>
+        {t('team.currency.save')}
+      </button>
+      <span id="team-currency-hint" className="muted small">
+        {saved ? t('team.currency.saved') : wanted ? t('team.currency.hint') : t('team.currency.default', { code: data.default_currency })}
+      </span>
+      <ErrorText>{error}</ErrorText>
+    </form>
+  );
+}
 const TABS = ['members', 'areas', 'connections', 'datasets', 'plugins', 'guides', 'activity'] as const;
 type Tab = (typeof TABS)[number];
 
@@ -43,6 +100,7 @@ export function AdminTeam({ team, me, onChanged }: { team: string; me: Me; onCha
           <h1>{data.name}</h1>
           <p className="muted">{t('team.subtitle', { organization: data.organization.name })}</p>
           <AssistantUsage usage={data.ai} />
+          <TeamCurrency team={team} data={data} reload={reload} />
         </div>
       </div>
       <div className="seg" role="tablist" aria-label={t('team.sections')}>

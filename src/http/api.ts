@@ -214,6 +214,7 @@ export function apiRoutes(root: Hono, services: McpServices, options: ApiOptions
         frame_html: numberNodes(dashboard.doc.html),
         frame_plugins: await ctx.dashboards.pluginScripts(),
         locale: options.locale,
+        currency: await ctx.dashboards.currencyOf(dashboard.doc),
       });
     } catch (err) {
       return fail(c, err);

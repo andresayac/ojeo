@@ -53,6 +53,7 @@ import { setCertified, teamDataset, teamDatasets } from '../catalog.js';
 import { adminAction, audit, listAudit, redact } from '../audit.js';
 import { invitationMail, trySend, type Mailer } from '../mail.js';
 import { body, fail, str, type ApiApp, type Ctx } from './common.js';
+import { DEFAULT_CURRENCY, isCurrency } from '../shared/template.js';
 
 /**
  * Administration API. Installation admins manage organizations and people,
@@ -403,7 +404,24 @@ export function adminRoutes(app: ApiApp, services: PlatformServices, options: Ad
         datasets: await teamDatasets(db, team.id),
         invitations: await listInvitations(db, { teamId: team.id }),
         mail: Boolean(options.mailer),
+        currency: (await db.query<{ currency: string | null }>('SELECT currency FROM teams WHERE id = $1', [team.id]))[0]?.currency ?? null,
+        default_currency: services.currency ?? DEFAULT_CURRENCY,
       });
+    }),
+  );
+
+  // The team's currency for money figures; empty: the installation's.
+  app.put(
+    '/api/admin/teams/:org/:team/currency',
+    guarded(async (c, s) => {
+      const team = await managedTeam(c, s.userId);
+      const raw = (await body(c))['currency'];
+      const currency = typeof raw === 'string' && raw.trim() ? raw.trim().toUpperCase() : null;
+      if (currency !== null && !isCurrency(currency)) {
+        throw new UserError('Use an ISO 4217 currency code, such as EUR, USD, COP or MXN.', 'invalid', 'team.currency_invalid');
+      }
+      await db.query('UPDATE teams SET currency = $2 WHERE id = $1', [team.id, currency]);
+      return c.json({ currency });
     }),
   );
 

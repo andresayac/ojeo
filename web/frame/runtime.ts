@@ -24,6 +24,8 @@ import {
   type Format,
   ACCENTS,
   cleanLook,
+  DEFAULT_CURRENCY,
+  isCurrency,
   type Look,
 } from '../../src/shared/template.js';
 
@@ -44,6 +46,8 @@ interface RenderMessage {
   highlight?: string[];
   /** Format, accent and density of the page. */
   look?: unknown;
+  /** Currency of the money formats (ISO 4217). */
+  currency?: string;
 }
 
 /** A data point inside a component: a table cell, a bar. */
@@ -252,6 +256,7 @@ window.platform = {
 let tables = new Map<string, Table>();
 let filters: Record<string, DateRange> = {};
 let locale = 'en-US';
+let currency = DEFAULT_CURRENCY;
 let cleanups: (() => void)[] = [];
 
 type Scope = Map<string, Record<string, unknown>>;
@@ -283,7 +288,7 @@ function fill(text: string, scope: Scope, mode: 'text' | 'style' | 'value' = 'te
     if (typeof b === 'string') return '';
     const value = lookup(b.path, scope, b.aggregate);
     if (mode !== 'text' && !b.format) return value === null || value === undefined ? (mode === 'style' ? '0' : '') : String(value);
-    return formatValue(value, b.format, locale);
+    return formatValue(value, b.format, locale, currency);
   });
 }
 
@@ -426,7 +431,7 @@ function drawComponent(el: HTMLElement, theme: Theme) {
       const name = dataName(attribute);
       return name ? tables.get(name) : undefined;
     },
-    format: (value, format) => formatValue(value, format && isFormat(format) ? (format as Format) : undefined, locale),
+    format: (value, format) => formatValue(value, format && isFormat(format) ? (format as Format) : undefined, locale, currency),
     test: (condition, row) => {
       const c = parseCondition(condition);
       if (!c) return false;
@@ -947,6 +952,7 @@ function render(msg: RenderMessage) {
   cleanups = [];
   pending.length = 0;
   locale = msg.locale || 'en-US';
+  currency = isCurrency(msg.currency) ? msg.currency : DEFAULT_CURRENCY;
   filters = msg.filters ?? {};
   tables = new Map(Object.entries(msg.data ?? {}).map(([k, v]) => [k, toTable(v)]));
   rowSource = new WeakMap();

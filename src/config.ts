@@ -1,4 +1,5 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { isCurrency } from './shared/template.js';
 import { randomBytes } from 'node:crypto';
 import { join, resolve } from 'node:path';
 import { z } from 'zod';
@@ -15,6 +16,7 @@ const Env = z.object({
   PLUGINS_DIR: z.string().default('./plugins'),
   TIMEZONE: z.string().default('UTC'),
   LOCALE: z.string().default('en-US'),
+  CURRENCY: z.string().default('USD'),
   SMTP_URL: z.string().optional(),
   MAIL_FROM: z.string().optional(),
   ADMIN_EMAIL: z.string().optional(),
@@ -36,6 +38,8 @@ export interface Config {
   timeZone: string;
   /** Number and date formatting in dashboards. */
   locale: string;
+  /** Currency of money figures for teams that set none (ISO 4217). */
+  currency: string;
   /** Outgoing mail for invitations and password recovery. Without it, people get links to copy. */
   mail?: { smtpUrl: string; from: string };
   /** Installation admin to create on start when there is none (Docker installs). */
@@ -64,6 +68,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   } catch {
     throw new Error(`Invalid configuration: TIMEZONE "${e.TIMEZONE}" is not a known time zone (e.g. Europe/Madrid).`);
   }
+  if (!isCurrency(e.CURRENCY)) throw new Error(`Invalid configuration: CURRENCY "${e.CURRENCY}" is not an ISO 4217 currency code (e.g. EUR, USD).`);
   const config: Config = {
     host: e.HOST,
     port: e.PORT,
@@ -74,6 +79,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     pluginsDir: resolve(e.PLUGINS_DIR),
     timeZone: e.TIMEZONE,
     locale: e.LOCALE,
+    currency: e.CURRENCY,
   };
   const hosts = e.ALLOWED_HOSTS?.split(',').map((h) => h.trim()).filter(Boolean);
   if (hosts?.length) config.allowedHosts = hosts;

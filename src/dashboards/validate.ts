@@ -6,6 +6,8 @@ import { GENERIC_COMPONENT_ATTRIBUTES, type ComponentSpec } from '../plugins.js'
 import {
   ACCENT_NAMES,
   BINDING,
+  COMPARISONS,
+  isCurrency,
   DATE_PRESETS,
   DENSITIES,
   PAGE_FORMATS,
@@ -32,6 +34,7 @@ export const DashboardDocSchema = z.object({
           type: z.literal('date_range'),
           label: z.string().max(60).optional(),
           default: z.enum(DATE_PRESETS).optional(),
+          compare: z.enum(COMPARISONS).optional().describe('Which period previous_from / previous_to give. Default: weekday.'),
           tabs: z.array(z.string()).optional().describe('Tabs that show this filter. Default: all.'),
         }),
         z.object({
@@ -85,6 +88,11 @@ export const DashboardDocSchema = z.object({
     })
     .optional()
     .describe('How the page looks. Changing it never changes the content.'),
+  currency: z
+    .string()
+    .refine(isCurrency, 'Use an ISO 4217 currency code, such as EUR, USD, COP or MXN.')
+    .optional()
+    .describe("Currency of the money and money0 formats. Default: the team's."),
   assumptions: z
     .array(z.string().trim().min(1).max(300))
     .max(12)

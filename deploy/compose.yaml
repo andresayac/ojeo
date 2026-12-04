@@ -41,6 +41,7 @@ services:
       ADMIN_NAME: ${ADMIN_NAME:-}
       TIMEZONE: ${TIMEZONE:-UTC}
       LOCALE: ${LOCALE:-en-US}
+      CURRENCY: ${CURRENCY:-USD}
       SMTP_URL: ${SMTP_URL:-}
       MAIL_FROM: ${MAIL_FROM:-}
 

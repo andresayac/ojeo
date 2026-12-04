@@ -3,7 +3,7 @@ import type { Principal } from '../auth.js';
 import { UserError } from '../errors.js';
 import type { PluginRegistry } from '../plugins.js';
 import { DATE_PRESETS, DATE_RANGE_FIELDS, isIsoDate, resolveDateRange, todayIn, type DatePreset, type DateRange } from '../shared/template.js';
-import { Workspace, type Services } from '../workspace.js';
+import { teamCurrency, Workspace, type Services } from '../workspace.js';
 import { applyTouchEdit, lookWithoutDefaults, type TouchEdit } from './touch.js';
 import { diffDashboards } from './diff.js';
 
@@ -512,6 +512,11 @@ export class Dashboards {
     return this.save({ name, doc: { ...current.doc, html }, source: 'web' });
   }
 
+  /** The currency of a page's money formats: its own, the team's, or the installation's. */
+  async currencyOf(doc: Pick<DashboardDoc, 'currency'>): Promise<string> {
+    return doc.currency ?? (await teamCurrency(this.#s, this.#who.teamId));
+  }
+
   /** Makes the latest draft the published version, for the owner only or for the whole team. */
   async publish(name: string, visibility: Visibility) {
     const d = await this.#visible(name);
@@ -556,8 +561,8 @@ export class Dashboards {
       const to = first(`${f.name}.to`);
       out[f.name] =
         preset === 'custom' && isIsoDate(from) && isIsoDate(to)
-          ? resolveDateRange('custom', today, { from, to })
-          : resolveDateRange(preset === 'custom' ? (f.default ?? 'last_30_days') : preset, today);
+          ? resolveDateRange('custom', today, { from, to }, f.compare)
+          : resolveDateRange(preset === 'custom' ? (f.default ?? 'last_30_days') : preset, today, undefined, f.compare);
     }
     return out;
   }
