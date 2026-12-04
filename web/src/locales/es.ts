@@ -1005,6 +1005,8 @@ export const es: Record<MessageKey, string> = {
   'team.role.confirmSelf': '¿Cambiar tu propio papel a {role}? Puedes perder el acceso a lo que administras aquí.',
   'team.role.confirmLead': '{name} dejará de ser responsable de {team}. ¿Cambiar su papel a {role}?',
   'team.conn.unreachable': 'no se alcanza',
+  'common.confirm': 'Confirmar',
+  'team.role.change': 'Cambiar el papel',
 };
 
 /**
@@ -1062,6 +1064,7 @@ export const errorsEs: Record<string, string> = {
   'role.invalid': "El papel debe ser uno de estos: {p1}.",
   'team.exists': "Ya existe el equipo «{p1}/{p2}».",
   'team.gone': "Ese equipo no existe.",
+  'team.changed': 'Otra ventana cambió de equipo: esta ventana pasa a ese equipo.',
   'team.last_lead': "Un equipo necesita al menos un responsable. Nombra antes a otra persona responsable.",
   'team.name_required': "El equipo necesita un nombre.",
   'team.not_found': "El equipo «{p1}» no existe.",

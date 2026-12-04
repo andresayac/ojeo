@@ -353,6 +353,10 @@ input[type='checkbox'], input[type='radio'] { min-height: 0; accent-color: var(-
 .modal-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap; }
 .modal-head h2 { font-size: 17px; }
 .modal-body { overflow: auto; min-height: 0; border-top: 1px solid var(--line); }
+/* Asking before something that cannot be undone (ConfirmHost in ui.tsx): over everything, menus too. */
+.confirm-backdrop { z-index: 100; }
+.confirm-dialog { width: min(440px, 100%); gap: var(--space-4); padding: var(--space-5); }
+.confirm-text { font-size: 15px; line-height: 1.5; overflow-wrap: anywhere; }
 .drill-table { font-size: 13px; font-variant-numeric: tabular-nums; }
 .drill-table th { position: sticky; top: 0; background: var(--surface); }
 .drill-table td.num { text-align: right; }

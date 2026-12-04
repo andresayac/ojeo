@@ -1,7 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { Eye, EyeOff } from 'lucide-react';
 import { errorText, sharing, type ShareLink } from '../api';
-import { copyText, ErrorText, formatDate, Icon, Notice } from '../ui';
+import { confirmAction, copyText, ErrorText, formatDate, Icon, Notice } from '../ui';
 import { relativeTime, t, type MessageKey } from '../i18n';
 
 const EXPIRIES = [7, 30, 90, 0] as const;
@@ -70,7 +70,7 @@ export function SharePanel({
   };
 
   const revoke = async (prefix: string) => {
-    if (!confirm(t('share.revokeConfirm'))) return;
+    if (!(await confirmAction(t('share.revokeConfirm'), { danger: true, confirm: t('share.revoke') }))) return;
     setBusy(true);
     setError('');
     try {

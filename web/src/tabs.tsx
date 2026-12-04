@@ -16,7 +16,7 @@ import { ArrowRightToLine, ChevronDown, Copy, LoaderCircle, Pin, PinOff, Plus, R
 import { plural, t } from './i18n';
 import { safeDecode, ScopeContext, setAddress, setNavigationHost, type Location, type Navigate, type NavigateOptions } from './router';
 import { hueStyle, moduleOf, recentDashboards, TopBarContext, userKey } from './shell';
-import { Icon, PageErrorBoundary, Popover } from './ui';
+import { confirmAction, Icon, PageErrorBoundary, Popover } from './ui';
 
 /**
  * Tabs of the workspace, in the top bar: each part of the app (the library,
@@ -263,7 +263,8 @@ interface Actions {
   /** Where a navigation goes, from the tab with id (null: from outside the pages). */
   go(from: string | null, url: string, options: NavigateOptions): void;
   show(url: string): void;
-  close(id: string, remember?: boolean): void;
+  /** asked: the person already said to close it although it is at work. */
+  close(id: string, remember?: boolean, asked?: boolean): void;
   closeOthers(id: string): void;
   closeRight(id: string): void;
   reopen(): void;
@@ -406,12 +407,17 @@ export function TabHost({ team, render }: { team: string; render: (loc: Location
         if (same) a.activate(same.id);
         else a.open(url, true);
       },
-      close(id, remember = true) {
+      close(id, remember = true, asked = false) {
         const s = ref.current;
         const i = s.tabs.findIndex((x) => x.id === id);
         const tab = s.tabs[i];
         if (!tab) return;
-        if (remember && tab.busy && !confirm(t('tabs.closeBusy', { title: tab.title || defaultTitle(tab.url, team) }))) return;
+        if (remember && tab.busy && !asked) {
+          void confirmAction(t('tabs.closeBusy', { title: tab.title || defaultTitle(tab.url, team) }), { danger: true, confirm: t('tabs.closeTab') }).then(
+            (yes) => yes && a.close(id, true, true),
+          );
+          return;
+        }
         const closed = remember ? remembered([tab], s.closed) : s.closed;
         const tabs = s.tabs.filter((x) => x.id !== id);
         scrolls.current.delete(id);

@@ -1003,6 +1003,8 @@ export const en = {
   'team.role.confirmSelf': 'Change your own role to {role}? You may lose access to what you manage here.',
   'team.role.confirmLead': '{name} will no longer be a lead of {team}. Change their role to {role}?',
   'team.conn.unreachable': 'not reachable',
+  'common.confirm': 'Confirm',
+  'team.role.change': 'Change role',
 } as const;
 
 export type MessageKey = keyof typeof en;

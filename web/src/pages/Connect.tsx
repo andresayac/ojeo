@@ -2,7 +2,7 @@ import { useState, type FormEvent } from 'react';
 import { TriangleAlert } from 'lucide-react';
 import { api, type Me } from '../api';
 import { relativeTime, t } from '../i18n';
-import { CopyButton, ErrorText, Icon, useAction, useLoad } from '../ui';
+import { confirmAction, CopyButton, ErrorText, Icon, useAction, useLoad } from '../ui';
 
 export function Connect({ team }: { team: Me['teams'][number] }) {
   const [name, setName] = useState('Claude Code');
@@ -21,8 +21,8 @@ export function Connect({ team }: { team: Me['teams'][number] }) {
     });
   };
 
-  const revoke = (prefix: string) => {
-    if (!confirm(t('connect.confirmRevoke', { prefix }))) return;
+  const revoke = async (prefix: string) => {
+    if (!(await confirmAction(t('connect.confirmRevoke', { prefix }), { danger: true, confirm: t('connect.revoke') }))) return;
     setNotice('');
     void revoking.run(async () => {
       await api.revokeToken(prefix);
@@ -118,7 +118,7 @@ export function Connect({ team }: { team: Me['teams'][number] }) {
                   <strong>{tk.name}</strong> <span className="muted small">{tk.prefix}…</span>
                 </span>
                 <span className="muted small">{tk.last_used_at ? t('connect.lastUsed', { when: relativeTime(tk.last_used_at) }) : t('connect.neverUsed')}</span>
-                <button type="button" className="btn btn-small" onClick={() => revoke(tk.prefix)} disabled={revoking.busy}>
+                <button type="button" className="btn btn-small" onClick={() => void revoke(tk.prefix)} disabled={revoking.busy}>
                   {t('connect.revoke')}
                 </button>
               </li>

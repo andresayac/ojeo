@@ -2,7 +2,7 @@ import { useRef, useState, type FormEvent } from 'react';
 import { admin, type TeamAdmin, type TeamDatasetDetail } from '../api';
 import { plural, relativeTime, t } from '../i18n';
 import { Link } from '../router';
-import { ErrorText, useAction } from '../ui';
+import { confirmAction, ErrorText, useAction } from '../ui';
 
 /**
  * The team's datasets as its leads review them: where each one is used, who
@@ -38,8 +38,8 @@ export function Datasets({ team, data, reload }: { team: string; data: TeamAdmin
     void readDetail(name);
   };
 
-  const certify = (name: string, on: boolean) => {
-    if (on && !confirm(t('team.datasets.confirmCertify', { name }))) return;
+  const certify = async (name: string, on: boolean) => {
+    if (on && !(await confirmAction(t('team.datasets.confirmCertify', { name }), { confirm: t('team.datasets.certify') }))) return;
     void action.run(async () => {
       await admin.certifyDataset(team, name, on);
       await reload();
@@ -64,8 +64,8 @@ export function Datasets({ team, data, reload }: { team: string; data: TeamAdmin
     });
   };
 
-  const remove = (name: string) => {
-    if (!confirm(t('team.datasets.confirmDelete', { name }))) return;
+  const remove = async (name: string) => {
+    if (!(await confirmAction(t('team.datasets.confirmDelete', { name }), { danger: true, confirm: t('common.delete') }))) return;
     void action.run(async () => {
       await admin.deleteDataset(team, name);
       if (open === name) setOpen(null);
@@ -128,7 +128,7 @@ export function Datasets({ team, data, reload }: { team: string; data: TeamAdmin
               <button type="button" className="btn btn-small btn-ghost" aria-expanded={open === d.name} onClick={() => toggle(d.name)}>
                 {open === d.name ? t('team.datasets.hide') : t('team.datasets.review')}
               </button>
-              <button type="button" className={`btn btn-small${d.certified ? ' btn-ghost' : ''}`} disabled={action.busy} onClick={() => certify(d.name, !d.certified)}>
+              <button type="button" className={`btn btn-small${d.certified ? ' btn-ghost' : ''}`} disabled={action.busy} onClick={() => void certify(d.name, !d.certified)}>
                 {d.certified ? t('team.datasets.uncertify') : t('team.datasets.certify')}
               </button>
               {d.used_by.length === 0 && (
@@ -136,7 +136,7 @@ export function Datasets({ team, data, reload }: { team: string; data: TeamAdmin
                   <button type="button" className="btn btn-small btn-ghost" disabled={action.busy} onClick={() => setRenaming({ name: d.name, next: d.name })}>
                     {t('team.datasets.rename')}
                   </button>
-                  <button type="button" className="btn btn-small btn-danger" disabled={action.busy} onClick={() => remove(d.name)}>
+                  <button type="button" className="btn btn-small btn-danger" disabled={action.busy} onClick={() => void remove(d.name)}>
                     {t('team.datasets.delete')}
                   </button>
                 </>

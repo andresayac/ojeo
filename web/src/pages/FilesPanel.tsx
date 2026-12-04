@@ -2,7 +2,7 @@ import { useRef, useState, type FormEvent } from 'react';
 import { files as filesApi, type FilesState, type ImportedTable } from '../api';
 import { currentLanguage, plural, t } from '../i18n';
 import { Link } from '../router';
-import { ErrorText, formatDate, Notice, useAction, useLoad } from '../ui';
+import { confirmAction, ErrorText, formatDate, Notice, useAction, useLoad } from '../ui';
 
 const ACCEPT = '.csv,.tsv,.txt,.xlsx,.json';
 
@@ -208,8 +208,8 @@ function TableList({ state, reload }: { state: FilesState; reload: () => Promise
                       type="button"
                       className="btn btn-small btn-ghost"
                       disabled={action.busy}
-                      onClick={() => {
-                        if (!confirm(t('files.confirmDelete', { name: x.name }))) return;
+                      onClick={async () => {
+                        if (!(await confirmAction(t('files.confirmDelete', { name: x.name }), { danger: true, confirm: t('common.delete') }))) return;
                         void action.run(async () => {
                           await filesApi.remove(x.name);
                           await reload();

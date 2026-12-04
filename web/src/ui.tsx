@@ -184,6 +184,82 @@ export function ErrorText({ children, small, action }: { children: ReactNode; sm
   );
 }
 
+/*
+ * Asking before doing something that cannot be taken back, in the app's own
+ * dialog instead of the browser's: it speaks the app's language, keeps the
+ * focus inside, and starts on Cancel.
+ */
+
+interface Question {
+  message: string;
+  /** The words of the button that goes ahead (the action itself: Delete, Revoke…). */
+  confirm?: string | undefined;
+  /** The action destroys something: its button is in the signal colour. */
+  danger?: boolean | undefined;
+  answer: (yes: boolean) => void;
+}
+
+let askHost: ((q: Question) => void) | null = null;
+
+/** Asks the person to confirm; true when they go ahead. Without the dialog on the page, the browser asks. */
+export function confirmAction(message: string, options: { confirm?: string; danger?: boolean } = {}): Promise<boolean> {
+  const host = askHost;
+  if (!host) return Promise.resolve(window.confirm(message));
+  return new Promise((answer) => host({ message, confirm: options.confirm, danger: options.danger, answer }));
+}
+
+/** Where confirmAction asks: once, at the root of the app. */
+export function ConfirmHost() {
+  const [question, setQuestion] = useState<Question | null>(null);
+  const box = useRef<HTMLDivElement>(null);
+  const id = useId();
+  useEffect(() => {
+    askHost = (q) =>
+      setQuestion((now) => {
+        // A question still open counts as answered no: only one is asked at a time.
+        now?.answer(false);
+        return q;
+      });
+    return () => {
+      askHost = null;
+    };
+  }, []);
+  useDialogFocus(box, question !== null);
+  const answer = (yes: boolean) => {
+    question?.answer(yes);
+    setQuestion(null);
+  };
+  useEffect(() => {
+    if (!question) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      e.stopPropagation();
+      question.answer(false);
+      setQuestion(null);
+    };
+    document.addEventListener('keydown', onKey, true);
+    return () => document.removeEventListener('keydown', onKey, true);
+  }, [question]);
+  if (!question) return null;
+  return (
+    <div className="modal-backdrop confirm-backdrop" onMouseDown={(e) => e.target === e.currentTarget && answer(false)}>
+      <div className="modal confirm-dialog" role="alertdialog" aria-modal="true" aria-describedby={id} ref={box}>
+        <p id={id} className="confirm-text">
+          {question.message}
+        </p>
+        <div className="row end">
+          <button type="button" className="btn" onClick={() => answer(false)} data-autofocus>
+            {t('common.cancel')}
+          </button>
+          <button type="button" className={`btn ${question.danger ? 'btn-danger' : 'btn-primary'}`} onClick={() => answer(true)}>
+            {question.confirm ?? t('common.confirm')}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 /** A status in the signal colour (an invitation expired, a connection failing): with its icon, never by colour alone. */
 export function WarnTag({ children }: { children: ReactNode }) {
   return (

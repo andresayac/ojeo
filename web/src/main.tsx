@@ -10,7 +10,7 @@ import { account, api } from './api';
 import { chooseLanguage, setLanguage } from './i18n';
 import { forgetStoredWork } from './shell';
 import { applyStoredTheme } from './theme';
-import { PageErrorBoundary } from './ui';
+import { ConfirmHost, PageErrorBoundary } from './ui';
 
 // The theme goes on the page before anything is drawn: a dark page never flashes white.
 applyStoredTheme();
@@ -32,6 +32,7 @@ function start(installationLocale: string | null) {
       {/* Anything a page does not catch ends here, with a way out, instead of a blank window. */}
       <PageErrorBoundary resetKey="app">
         <App first={firstMe} />
+        <ConfirmHost />
       </PageErrorBoundary>
     </StrictMode>,
   );

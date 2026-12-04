@@ -65,7 +65,7 @@ import { plural, relativeTime, t, type MessageKey } from '../i18n';
 import { Link, useLocation, useNavigate } from '../router';
 import { useTab, useTabActive, useTabTitle } from '../tabs';
 import { rememberDashboard, useShell } from '../shell';
-import { copyText, ErrorText, Icon, Popover, scrollToPoint, useDialogFocus } from '../ui';
+import { confirmAction, copyText, ErrorText, Icon, Popover, scrollToPoint, useDialogFocus } from '../ui';
 
 const PRESETS = ['today', 'yesterday', 'last_7_days', 'last_30_days', 'this_month', 'last_month', 'this_year', 'custom'] as const;
 
@@ -1144,8 +1144,8 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
       shell.refreshLibrary();
     });
 
-  const archive = () => {
-    if (!confirm(t('dash.archive.confirm', { title: dash.doc.title }))) return;
+  const archive = async () => {
+    if (!(await confirmAction(t('dash.archive.confirm', { title: dash.doc.title }), { confirm: t('dash.archive') }))) return;
     void housekeeping(async () => {
       await api.archive(name);
       setEditing(false);
@@ -1163,8 +1163,8 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
       shell.refreshLibrary();
     });
 
-  const deleteForGood = () => {
-    if (!confirm(t('dash.delete.confirm', { title: dash.doc.title }))) return;
+  const deleteForGood = async () => {
+    if (!(await confirmAction(t('dash.delete.confirm', { title: dash.doc.title }), { danger: true, confirm: t('dash.delete') }))) return;
     void housekeeping(async () => {
       await api.deleteDashboard(name);
       shell.refreshLibrary();
@@ -1280,7 +1280,7 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
             {t('dash.restore')}
           </button>
           {dash.can_delete && (
-            <button type="button" className="btn btn-danger" onClick={deleteForGood} disabled={moreBusy}>
+            <button type="button" className="btn btn-danger" onClick={() => void deleteForGood()} disabled={moreBusy}>
               {t('dash.delete')}
             </button>
           )}
@@ -1566,7 +1566,7 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
                             disabled={moreBusy}
                             onClick={() => {
                               close();
-                              archive();
+                              void archive();
                             }}
                           >
                             <Icon icon={Archive} />

@@ -3,7 +3,7 @@ import { BookOpen, Database, History, Plug, Puzzle, Shapes, Users, type LucideIc
 import { admin, type Delivery, type Invitation, type Me, type Role, type TeamAdmin } from '../api';
 import { currentLanguage, plural, relativeTime, t, type MessageKey } from '../i18n';
 import { Link, useLocation } from '../router';
-import { DeliveryNote, ErrorText, formatDate, Icon, Notice, useAction, useLoad, WarnTag } from '../ui';
+import { confirmAction, DeliveryNote, ErrorText, formatDate, Icon, Notice, useAction, useLoad, WarnTag } from '../ui';
 import { AssistantUsage } from './AdminAssistant';
 import { Guides } from './AdminGuides';
 import { Datasets } from './AdminDatasets';
@@ -334,13 +334,19 @@ function Members({ team, data, me, reload }: { team: string; data: TeamAdmin; me
                       aria-label={t('team.roleOf', { name: m.name })}
                       value={m.role}
                       disabled={action.busy}
-                      onChange={(e) => {
+                      onChange={async (e) => {
                         const next = e.target.value as Role;
                         const roleName = t(`role.${next}` as MessageKey).toLowerCase();
                         // Changing one's own role, or taking a lead's away, can lock people out: it is asked first.
                         // The select shows the saved role until then, so cancelling leaves it as it was.
-                        if (m.email === me.user.email && !confirm(t('team.role.confirmSelf', { role: roleName }))) return;
-                        if (m.email !== me.user.email && m.role === 'lead' && next !== 'lead' && !confirm(t('team.role.confirmLead', { name: m.name, team: data.name, role: roleName }))) return;
+                        if (m.email === me.user.email && !(await confirmAction(t('team.role.confirmSelf', { role: roleName }), { danger: true, confirm: t('team.role.change') }))) return;
+                        if (
+                          m.email !== me.user.email &&
+                          m.role === 'lead' &&
+                          next !== 'lead' &&
+                          !(await confirmAction(t('team.role.confirmLead', { name: m.name, team: data.name, role: roleName }), { danger: true, confirm: t('team.role.change') }))
+                        )
+                          return;
                         void action.run(async () => {
                           await admin.setRole(team, m.email, next);
                           await reload();
@@ -360,8 +366,8 @@ function Members({ team, data, me, reload }: { team: string; data: TeamAdmin; me
                       type="button"
                       className="btn btn-small btn-ghost"
                       disabled={action.busy}
-                      onClick={() => {
-                        if (!confirm(t('team.confirmRemove', { name: m.name, team: data.name }))) return;
+                      onClick={async () => {
+                        if (!(await confirmAction(t('team.confirmRemove', { name: m.name, team: data.name }), { danger: true, confirm: t('common.remove') }))) return;
                         void action.run(async () => {
                           await admin.removeMember(team, m.email);
                           await reload();
@@ -450,8 +456,8 @@ function Areas({ team, data, reload }: { team: string; data: TeamAdmin; reload: 
                       type="button"
                       className="btn btn-small btn-ghost"
                       disabled={action.busy}
-                      onClick={() => {
-                        if (!confirm(t('team.areas.confirmDelete', { name: area.name }))) return;
+                      onClick={async () => {
+                        if (!(await confirmAction(t('team.areas.confirmDelete', { name: area.name }), { danger: true, confirm: t('common.delete') }))) return;
                         void action.run(async () => {
                           await admin.deleteArea(team, area.id);
                           await reload();
@@ -728,8 +734,8 @@ function ConnectionCard({
             className="btn btn-small btn-ghost"
             disabled={action.busy || conn.datasets > 0}
             title={conn.datasets > 0 ? t('team.conn.inUse', { n: conn.datasets }) : undefined}
-            onClick={() => {
-              if (!confirm(t('team.conn.confirmDelete', { name: conn.name }))) return;
+            onClick={async () => {
+              if (!(await confirmAction(t('team.conn.confirmDelete', { name: conn.name }), { danger: true, confirm: t('common.delete') }))) return;
               void action.run(async () => {
                 await admin.deleteConnection(team, conn.name);
                 await reload();
