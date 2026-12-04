@@ -210,6 +210,7 @@ details[open] > summary { margin-bottom: 8px; }
 /* Edit mode: typing over texts and arranging blocks */
 .pt-editing .pt-block { outline: 1px dashed transparent; outline-offset: 4px; border-radius: 10px; }
 .pt-editing .pt-block:hover { outline-color: var(--line); }
+.pt-editing .pt-block.pt-picked { outline: 2px solid var(--accent); outline-offset: 4px; }
 .pt-edit-text { cursor: text; border-radius: 4px; }
 .pt-editing .pt-edit-text:hover { box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 35%, transparent); }
 .pt-edit-text[contenteditable='plaintext-only'], .pt-edit-text[contenteditable='true'] { outline: 2px solid var(--accent); outline-offset: 2px; background: var(--surface); }

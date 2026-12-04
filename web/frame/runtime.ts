@@ -724,6 +724,19 @@ let barBlock: HTMLElement | null = null;
 let dropLine: HTMLDivElement | null = null;
 let dragging: { block: HTMLElement; target: HTMLElement | null; place: 'before' | 'after' } | null = null;
 let pendingRender: RenderMessage | null = null;
+/** The block picked in edit mode: the parent shows its properties. */
+let picked: string | null = null;
+
+/** Marks the picked block; with scroll, the parent scrolls it into view. */
+function markPicked(scroll: boolean) {
+  let found: HTMLElement | null = null;
+  for (const block of blocks()) {
+    const on = editing && picked !== null && block.getAttribute('data-block') === picked;
+    block.classList.toggle('pt-picked', on);
+    if (on && !found) found = block;
+  }
+  if (scroll && found) toParent({ type: 'focus', top: found.getBoundingClientRect().top + window.scrollY });
+}
 
 function sendEdit(edit: Record<string, unknown>) {
   toParent({ type: 'edit', edit });
@@ -947,7 +960,12 @@ document.addEventListener(
     else finishTyping(true);
     // On touch screens there is no hover: a tap shows the block's bar.
     const block = target.closest<HTMLElement>('.pt-block');
-    if (block) showBar(block);
+    if (block) {
+      showBar(block);
+      picked = block.getAttribute('data-block');
+      markPicked(false);
+      toParent({ type: 'edit-pick', block: picked });
+    }
   },
   true,
 );
@@ -1059,6 +1077,7 @@ function render(msg: RenderMessage) {
   const theme = readTheme(msg.theme === 'dark' ? 'dark' : 'light');
   for (const el of pending) drawComponent(el, theme);
   if (editing) markTypeable();
+  markPicked(false);
   reportHeight();
   // The parent scrolls the first changed block into view.
   const changed = page.querySelector<HTMLElement>('.pt-changed');
@@ -1085,6 +1104,13 @@ window.addEventListener('message', (event: MessageEvent) => {
   }
   if (control?.type === 'edit-mode') {
     setEditing(control.on === true);
+    markPicked(false);
+    return;
+  }
+  if (control?.type === 'edit-pick') {
+    const block = (control as { block?: unknown }).block;
+    picked = typeof block === 'string' ? block : null;
+    markPicked(true);
     return;
   }
   if (control?.type === 'select-clear') {

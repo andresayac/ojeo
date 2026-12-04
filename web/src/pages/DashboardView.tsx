@@ -1,7 +1,17 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
+  ArrowDown,
+  ArrowUp,
+  ChartColumn,
+  ChartLine,
   Check,
   ChevronRight,
+  Copy,
+  Hash,
+  Table2,
+  Trash2,
+  Type,
+  type LucideIcon,
   CircleCheck,
   Download,
   Ellipsis,
@@ -11,7 +21,6 @@ import {
   History,
   Link as LinkIcon,
   MousePointerClick,
-  Palette,
   PanelRightClose,
   Pencil,
   Redo2,
@@ -39,7 +48,7 @@ import {
 } from '../api';
 import { ChatPanel } from './ChatPanel';
 import { LookPicker } from './LookPicker';
-import { SelectionCard, selectionLabel } from './SelectionCard';
+import { kindOf, SelectionCard, selectionLabel } from './SelectionCard';
 import { HistoryPanel } from './HistoryPanel';
 import { relativeTime, t, type MessageKey } from '../i18n';
 import { Link, navigate, useLocation } from '../router';
@@ -154,6 +163,8 @@ interface SelectionEvents {
   edit(edit: TouchEdit): void;
   /** Ctrl+Z or Ctrl+Y pressed inside the frame. */
   key(key: 'undo' | 'redo'): void;
+  /** A block picked by clicking it, in edit mode. */
+  pick(block: string): void;
 }
 
 function DashboardFrame({
@@ -207,6 +218,10 @@ function DashboardFrame({
       if (msg?.type === 'edit') {
         const edit = frameEdit((msg as { edit?: unknown }).edit);
         if (edit) events.current.edit(edit);
+      }
+      if (msg?.type === 'edit-pick') {
+        const block = clip((msg as { block?: unknown }).block, 60);
+        if (block) events.current.pick(block);
       }
       if (msg?.type === 'edit-key') {
         const key = (msg as { key?: unknown }).key;
@@ -415,7 +430,50 @@ function toParams(values: FilterValues): URLSearchParams {
   return params;
 }
 
-type Panel = 'assistant' | 'selection' | 'versions' | 'assumptions';
+type Panel = 'block' | 'look' | 'assistant' | 'selection' | 'versions' | 'assumptions';
+
+const WIDTHS = ['full', 'two-thirds', 'half', 'third', 'quarter'] as const;
+type Width = (typeof WIDTHS)[number];
+
+/** A block of the page as the outline lists it. */
+interface OutlineBlock {
+  name: string;
+  label: string;
+  kind: string;
+  width: Width;
+  tab: string | null;
+}
+
+/** The blocks of a page, in order, read from its markup without running anything in it. */
+function outlineOf(html: string): OutlineBlock[] {
+  const doc = new DOMParser().parseFromString(`<body>${html}</body>`, 'text/html');
+  const out: OutlineBlock[] = [];
+  for (const el of Array.from(doc.body.children)) {
+    const name = el.getAttribute('data-block');
+    if (el.tagName.toLowerCase() !== 'section' || !name) continue;
+    const heading = el.querySelector('h1, h2, h3, h4')?.textContent?.replace(/\s+/g, ' ').trim();
+    const custom = Array.from(el.querySelectorAll('*')).find((x) => x.tagName.includes('-'))?.tagName.toLowerCase();
+    const plain = el.querySelector('table') ? 'table' : el.querySelector('ul, ol') ? 'ul' : 'p';
+    const width = el.getAttribute('data-width');
+    out.push({
+      name,
+      label: heading || name,
+      kind: kindOf(custom ?? plain),
+      width: (WIDTHS as readonly string[]).includes(width ?? '') ? (width as Width) : 'full',
+      tab: el.getAttribute('data-tab'),
+    });
+  }
+  return out;
+}
+
+/** What the palette offers: each one starts a request to the assistant. */
+const ELEMENTS: { id: string; icon: LucideIcon; label: MessageKey; prompt: MessageKey }[] = [
+  { id: 'kpi', icon: Hash, label: 'studio.el.kpi', prompt: 'studio.el.kpi.prompt' },
+  { id: 'bar', icon: ChartColumn, label: 'studio.el.bar', prompt: 'studio.el.bar.prompt' },
+  { id: 'line', icon: ChartLine, label: 'studio.el.line', prompt: 'studio.el.line.prompt' },
+  { id: 'table', icon: Table2, label: 'studio.el.table', prompt: 'studio.el.table.prompt' },
+  { id: 'text', icon: Type, label: 'studio.el.text', prompt: 'studio.el.text.prompt' },
+];
 
 export function DashboardView(props: { name: string; me: Me; team: Me['teams'][number]; theme: 'light' | 'dark' }) {
   const { name, team, theme } = props;
@@ -459,6 +517,9 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
   const editBusy = useRef(false);
   const [dashReload, setDashReload] = useState(0);
   const [copied, setCopied] = useState(false);
+  // The studio: the block picked to change, and a request prepared for the assistant.
+  const [picked, setPicked] = useState<string | null>(null);
+  const [draft, setDraft] = useState<{ seq: number; text: string } | null>(null);
   /** Reload the document without clearing the page (after the assistant saved a draft). */
   const quiet = useRef(false);
   const focusPending = useRef(false);
@@ -689,8 +750,34 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
     const on = !editing;
     setSelecting(false);
     setEditing(on);
+    setPicked(null);
+    setPanel(on ? 'block' : (p) => (p === 'block' || p === 'look' ? null : p));
     // Editing is always on the latest draft.
     if (on && version !== 'draft') reloadDraft();
+  };
+
+  // While editing, the navigation folds to make room for the studio.
+  const { setCompact } = shell;
+  useEffect(() => {
+    setCompact(editing);
+    return () => setCompact(false);
+  }, [editing, setCompact]);
+
+  const outline = useMemo(() => (dash && dash !== 'missing' ? outlineOf(dash.doc.html) : []), [dash]);
+
+  const pick = (block: string, scroll: boolean) => {
+    setPicked(block);
+    setPanel('block');
+    if (scroll) {
+      focusPending.current = true;
+      tellFrame({ type: 'edit-pick', block });
+    }
+  };
+
+  /** Opens the assistant with a request ready to finish and send. */
+  const prepare = (text: string) => {
+    setPanel('assistant');
+    setDraft((d) => ({ seq: (d?.seq ?? 0) + 1, text }));
   };
 
   if (dash === null) return <p className="muted page">{t('app.loading')}</p>;
@@ -776,9 +863,19 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
   };
 
   const assumptions = dash.version.kind === 'draft' && dash.can_edit ? (dash.doc.assumptions ?? []) : [];
+  const studio = editing && dash.version.kind === 'draft';
+  // The outline lists the blocks of the tab on screen.
+  const pageBlocks = outline.filter((b) => !tabs.length || !b.tab || b.tab === activeTab);
+  const pickedBlock = picked ? (pageBlocks.find((b) => b.name === picked) ?? null) : null;
   const panels: { id: Panel; label: string; count?: number }[] = [
+    ...(studio
+      ? [
+          { id: 'block' as const, label: t('studio.props') },
+          { id: 'look' as const, label: t('look.button') },
+        ]
+      : []),
     ...(aiUsage?.enabled ? [{ id: 'assistant' as const, label: t('chat.title') }] : []),
-    { id: 'selection', label: t('sel.title') },
+    ...(studio ? [] : [{ id: 'selection' as const, label: t('sel.title') }]),
     ...(dash.can_edit ? [{ id: 'versions' as const, label: t('hist.title') }] : []),
     ...(assumptions.length ? [{ id: 'assumptions' as const, label: t('insp.assumptions'), count: assumptions.length }] : []),
   ];
@@ -860,7 +957,41 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
   const filters = (dash.doc.filters ?? []).filter((f) => !f.tabs || !activeTab || f.tabs.includes(activeTab));
 
   return (
-    <div className={`dash${shown ? ' has-inspector' : ''}${editing ? ' is-editing' : ''}`}>
+    <div className={`dash${shown ? ' has-inspector' : ''}${studio ? ' is-editing' : ''}`}>
+      {studio && (
+        <aside className="studio-outline" aria-label={t('studio.outline')}>
+          <div className="studio-section">
+            <p className="nav-label">{t('studio.outline')}</p>
+            <ol className="outline-list">
+              {pageBlocks.map((b, i) => (
+                <li key={`${b.name}-${i}`}>
+                  <button type="button" className="outline-item" aria-current={picked === b.name ? 'true' : undefined} onClick={() => pick(b.name, true)}>
+                    <span className="outline-kind">{b.kind}</span>
+                    <span className="outline-label ellipsis">{b.label}</span>
+                    <span className="outline-width" title={t('studio.width')}>
+                      {t(`studio.width.${b.width}` as MessageKey)}
+                    </span>
+                  </button>
+                </li>
+              ))}
+            </ol>
+          </div>
+          {aiUsage?.enabled && (
+            <div className="studio-section">
+              <p className="nav-label">{t('studio.elements')}</p>
+              <div className="palette-grid">
+                {ELEMENTS.map((el) => (
+                  <button key={el.id} type="button" className="palette-tile" onClick={() => prepare(t(el.prompt))}>
+                    <Icon icon={el.icon} />
+                    <span>{t(el.label)}</span>
+                  </button>
+                ))}
+              </div>
+              <p className="muted small">{t('studio.elementsHint')}</p>
+            </div>
+          )}
+        </aside>
+      )}
       <div className="dash-main">
         <header className="dash-top">
           <nav className="crumbs" aria-label={t('dash.crumbs')}>
@@ -886,25 +1017,6 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
                   <Icon icon={Redo2} />
                 </button>
               </div>
-            )}
-            {editing && dash.version.kind === 'draft' && (
-              <Popover
-                role="dialog"
-                panelClass="form look-panel"
-                label={
-                  <>
-                    <Icon icon={Palette} />
-                    <span className="btn-label">{t('look.button')}</span>
-                  </>
-                }
-              >
-                {() => (
-                  <>
-                    <strong>{t('look.title')}</strong>
-                    <LookPicker look={dash.doc.look ?? {}} onChange={(look) => applyEdit({ op: 'look', look })} theme={theme} preview={false} disabled={editBusy.current} />
-                  </>
-                )}
-              </Popover>
             )}
             {dash.can_edit && (
               <button type="button" className="btn" aria-pressed={editing} title={t('edit.modeHint')} onClick={toggleEditing}>
@@ -1156,6 +1268,9 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
                 key: (k) => {
                   if (dash.can_edit && keys.current.active) (k === 'undo' ? undo : redo)();
                 },
+                pick: (block) => {
+                  if (studio && outline.some((b) => b.name === block)) pick(block, false);
+                },
               }}
             />
           </div>
@@ -1199,6 +1314,7 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
             <div className="inspector-body chat-body" role="tabpanel" id="insp-assistant" aria-labelledby="insp-tab-assistant" hidden={shown !== 'assistant'}>
               <ChatPanel
                 embedded
+                draft={draft}
                 dashboard={name}
                 conversation={chatId}
                 usage={aiUsage}
@@ -1241,6 +1357,33 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
               <HistoryPanel name={name} shown={dash.version.number} reloadKey={dash.draft_version} busy={editBusy.current} onView={viewVersion} onRestore={restore} />
             </div>
           )}
+          {shown === 'block' && (
+            <div className="inspector-body" role="tabpanel" id="insp-block" aria-labelledby="insp-tab-block">
+              {pickedBlock ? (
+                <BlockProperties
+                  block={pickedBlock}
+                  index={pageBlocks.indexOf(pickedBlock)}
+                  blocks={pageBlocks}
+                  busy={editBusy.current}
+                  canAsk={Boolean(aiUsage?.enabled)}
+                  onEdit={applyEdit}
+                  onAsk={() => prepare(t('studio.askPrefix', { block: pickedBlock.label }))}
+                />
+              ) : (
+                <div className="inspector-empty">
+                  <Icon icon={MousePointerClick} />
+                  <p>{t('studio.none')}</p>
+                  <p className="small">{t('studio.textHint')}</p>
+                </div>
+              )}
+            </div>
+          )}
+          {shown === 'look' && (
+            <div className="inspector-body" role="tabpanel" id="insp-look" aria-labelledby="insp-tab-look">
+              <p className="muted small">{t('look.title')}</p>
+              <LookPicker look={dash.doc.look ?? {}} onChange={(look) => applyEdit({ op: 'look', look })} theme={theme} preview={false} disabled={editBusy.current} />
+            </div>
+          )}
           {shown === 'assumptions' && (
             <div className="inspector-body" role="tabpanel" id="insp-assumptions" aria-labelledby="insp-tab-assumptions">
               <p className="muted small">{t('assume.intro')}</p>
@@ -1264,6 +1407,90 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
           )}
         </aside>
       )}
+    </div>
+  );
+}
+
+/** The picked block in the studio: its width, its place, a copy, removing it, or asking for more. */
+function BlockProperties(props: {
+  block: OutlineBlock;
+  index: number;
+  blocks: OutlineBlock[];
+  busy: boolean;
+  canAsk: boolean;
+  onEdit: (edit: TouchEdit) => void;
+  onAsk: () => void;
+}) {
+  const { block, index, blocks, busy } = props;
+  const before = blocks[index - 1];
+  const after = blocks[index + 1];
+  return (
+    <div className="block-props stack">
+      <div className="stack-tight">
+        <span className="muted small">{block.kind}</span>
+        <strong className="block-props-title">{block.label}</strong>
+        <code className="muted small">{block.name}</code>
+      </div>
+      <div className="prop">
+        <span className="prop-label">{t('studio.width')}</span>
+        <div className="seg prop-widths" role="radiogroup" aria-label={t('studio.width')}>
+          {WIDTHS.map((w) => (
+            <button
+              key={w}
+              type="button"
+              role="radio"
+              aria-checked={block.width === w}
+              disabled={busy}
+              onClick={() => block.width !== w && props.onEdit({ op: 'width', block: block.name, width: w })}
+            >
+              {t(`studio.width.${w}` as MessageKey)}
+            </button>
+          ))}
+        </div>
+      </div>
+      <div className="prop">
+        <span className="prop-label">{t('studio.position')}</span>
+        <div className="row">
+          <button
+            type="button"
+            className="btn btn-small"
+            disabled={busy || !before}
+            onClick={() => before && props.onEdit({ op: 'move', block: block.name, target: before.name, place: 'before' })}
+          >
+            <Icon icon={ArrowUp} />
+            {t('studio.up')}
+          </button>
+          <button
+            type="button"
+            className="btn btn-small"
+            disabled={busy || !after}
+            onClick={() => after && props.onEdit({ op: 'move', block: block.name, target: after.name, place: 'after' })}
+          >
+            <Icon icon={ArrowDown} />
+            {t('studio.down')}
+          </button>
+        </div>
+      </div>
+      <div className="prop">
+        <span className="prop-label">{t('studio.block')}</span>
+        <div className="row">
+          <button type="button" className="btn btn-small" disabled={busy} onClick={() => props.onEdit({ op: 'duplicate', block: block.name })}>
+            <Icon icon={Copy} />
+            {t('studio.duplicate')}
+          </button>
+          <button type="button" className="btn btn-small btn-danger" disabled={busy} onClick={() => props.onEdit({ op: 'remove', block: block.name })}>
+            <Icon icon={Trash2} />
+            {t('studio.remove')}
+          </button>
+        </div>
+      </div>
+      {props.canAsk && (
+        <button type="button" className="btn btn-ai" onClick={props.onAsk}>
+          <Icon icon={Sparkles} />
+          {t('studio.ask')}
+        </button>
+      )}
+      <p className="muted small">{t('studio.textHint')}</p>
     </div>
   );
 }

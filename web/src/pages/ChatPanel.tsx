@@ -46,6 +46,8 @@ export interface ChatPanelProps {
   hideHistory?: boolean | undefined;
   /** A conversation was started, or a turn of it ended. */
   onConversation?: ((id: string) => void) | undefined;
+  /** A request prepared elsewhere (the studio's palette), put in the box to finish and send; once per seq. */
+  draft?: { seq: number; text: string } | null | undefined;
 }
 
 type ToolItem = Extract<LiveItem, { kind: 'tool' }>;
@@ -275,6 +277,18 @@ export function ChatPanel(props: ChatPanelProps) {
   }, [props.dashboard]);
 
   useEffect(() => setUsage(props.usage), [props.usage]);
+
+  useEffect(() => {
+    if (!props.draft) return;
+    setText(props.draft.text);
+    requestAnimationFrame(() => {
+      const el = input.current;
+      if (!el) return;
+      el.focus();
+      el.setSelectionRange(el.value.length, el.value.length);
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [props.draft?.seq]);
 
   // Selecting something is the start of a question about it.
   useEffect(() => {
