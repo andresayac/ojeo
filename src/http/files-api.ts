@@ -116,7 +116,7 @@ export function filesRoutes(app: ApiApp, services: McpServices) {
       if (users.length) {
         const names = users.slice(0, 5).map((d) => d.name).join(', ') + (users.length > 5 ? '…' : '');
         throw new UserError(
-          `${users.length} dataset(s) read this table (${names}). Delete or change them first, or replace the table with a new file.`,
+          `${users.length} dataset(s) read this table (${names}). Delete or change them first, or replace the table with a new file (a published dashboard can still read an earlier version of a dataset: publishing it again moves it to the latest).`,
           'invalid',
           'import.in_use',
           { p1: users.length, p2: names },

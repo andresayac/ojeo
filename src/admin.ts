@@ -519,7 +519,7 @@ export async function deleteConnection(db: Db, input: { team: string; name: stri
   if (used.length) {
     throw new UserError(
       `${used.length} dataset(s) use this connection (${used.slice(0, 5).map((d) => d.name).join(', ')}${used.length > 5 ? '…' : ''}). ` +
-        'Change its credential instead, or delete those datasets first.',
+        'Change its credential instead, or delete those datasets first (a published dashboard can still read an earlier version of a dataset: publishing it again moves it to the latest).',
       'invalid',
       'connection.in_use',
       { p1: used.length, p2: used.slice(0, 5).map((d) => d.name).join(', ') + (used.length > 5 ? '…' : '') },
