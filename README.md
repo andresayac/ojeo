@@ -25,9 +25,10 @@ Delivery 1 done: the three phases, administration, password recovery and the Doc
 - **Certified datasets.** In **Administration › Datasets**, leads see every dataset with the dashboards that use it, who changed it, its parameters and its query, and certify the ones whose rules they checked. The assistant and Claude get certified datasets first (`certified: true`) and are told to prefer them over new SQL. Changing the query of a certified dataset removes the certification until a lead checks it again. The selection card says when a figure comes from a certified dataset.
 - **Connection health.** Each connection in **Administration › Connections** shows whether its last query worked, when the last good one ran, how many queries ran and failed in the last day, their usual time and the last error.
 - **Versions over MCP.** Saving a page identical to the latest draft adds no version. `list_dashboard_versions` lists who saved each version, how and what it changed, and `get_dashboard` reads an earlier version by number (editors only).
+- **Activity (audit log).** Organization admins see their organization's activity, team leads their team's (**Activity** tab): administration changes (people, roles, areas, connections, plugins, guides, certifications, assistant settings and budgets, invitations) with what was sent minus secrets, dashboards published, tokens for Claude created and revoked, and every question to the assistant with the tools it used and what it cost.
 - **Limits.** Requests over 1 MB (8 MB on `/mcp`) are refused before being read. A person runs at most two assistant answers at once and a team six, so the monthly limit cannot be outrun in parallel; what a stopped or broken-off answer already used is counted.
 
-**Left for delivery 2:** the step-by-step creation wizard (CRE-1 to CRE-5; today a dashboard starts by describing it), value rules asked in words (CRE-12), design systems and the visual analysis format (TAB-16, TAB-17), file import (FUE-14), custom components and the plugin kit (CMP-7, CMP-8), the dashboard screenshot for the assistant (IA-9), a configurable result cache and datasets based on others (CON-3, CON-4), and the audit log (ORG-4, ANA-11).
+**Left for delivery 2:** the step-by-step creation wizard (CRE-1 to CRE-5; today a dashboard starts by describing it), value rules asked in words (CRE-12), design systems and the visual analysis format (TAB-16, TAB-17), file import (FUE-14), custom components and the plugin kit (CMP-7, CMP-8), the dashboard screenshot for the assistant (IA-9), and a configurable result cache and datasets based on others (CON-3, CON-4).
 
 **Phase 1, MCP server and data**
 
@@ -199,6 +200,7 @@ CLICKHOUSE_TEST_URL=http://127.0.0.1:18123 CLICKHOUSE_TEST_USER=admin CLICKHOUSE
 | `src/dashboards/` | Dashboard format, validation, drafts, publishing and data |
 | `src/ai/` | The assistant: settings and spending, conversations, the agent loop and its instructions |
 | `src/guides.ts`, `src/shared/skill.ts` | Team guides for the assistant and the `SKILL.md` format |
+| `src/audit.ts` | The audit log |
 | `src/catalog.ts` | The team's datasets as leads review them: where each is used, certification |
 | `src/shared/template.ts` | Template language shared by the server and the frame |
 | `src/http/` | Web API (including the assistant's streamed chat), static files and the sandboxed frame |
