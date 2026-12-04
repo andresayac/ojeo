@@ -1,8 +1,10 @@
 import type { Db } from './db.js';
+import { sweepStaleTurns } from './turns.js';
 
 /**
- * Tables that only grow are trimmed once an hour: sessions past their end,
- * password links and invitations long closed, and the query log beyond what
+ * Tables that only grow are trimmed at start and once an hour: sessions past
+ * their end, password links and invitations long closed, assistant turns
+ * whose process stopped without saying so, and the query log beyond what
  * connection health and the people who look at it use.
  */
 
@@ -20,6 +22,7 @@ export async function sweep(db: Db): Promise<Record<string, number>> {
           AND GREATEST(created_at, expires_at, COALESCE(accepted_at, created_at), COALESCE(revoked_at, created_at)) < now() - interval '90 days'`,
     ),
     query_log: await run(`DELETE FROM query_log WHERE created_at < now() - interval '${QUERY_LOG_DAYS} days'`),
+    running_turns: await sweepStaleTurns(db),
   };
 }
 

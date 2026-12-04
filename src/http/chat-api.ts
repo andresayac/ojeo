@@ -16,6 +16,7 @@ import { STARTER_NAMES, STARTS, WIZARD_PHASES, wizardLines, type Starter, type W
 import { MAX_FILES_PER_MESSAGE, readUpload } from '../files.js';
 import { cleanLook, DATE_PRESETS, isIsoDate, todayIn } from '../shared/template.js';
 import { teamRegion, Workspace } from '../workspace.js';
+import { claimTurn, isTurnRunning, type RunningTurn } from '../turns.js';
 
 /**
  * The assistant next to the dashboard. A turn streams to the browser as
@@ -41,18 +42,6 @@ export const KEEP_ALIVE_MS = 15_000;
 /** Longest message a person can send. */
 export const MAX_MESSAGE_CHARS = 20_000;
 const LANGUAGE = /^[a-z]{2}$/;
-
-/** Conversations with a turn running in this process. One turn at a time per conversation. */
-const running = new Set<string>();
-/** Turns running now, per person and per team: each one may spend before the monthly limit is checked again. */
-const runningBy = new Map<string, number>();
-export const MAX_TURNS_PER_PERSON = 2;
-export const MAX_TURNS_PER_TEAM = 6;
-const bump = (key: string, by: number) => {
-  const n = (runningBy.get(key) ?? 0) + by;
-  if (n > 0) runningBy.set(key, n);
-  else runningBy.delete(key);
-};
 
 /** A row of values from the browser: plain values only, short, few. */
 function rowFrom(value: unknown): Record<string, unknown> | undefined {
@@ -304,7 +293,7 @@ export function chatRoutes(app: ApiApp, services: McpServices, options: ChatApiO
         title: conv.title,
         mode: conv.mode,
         dashboard: slug,
-        running: running.has(conv.id),
+        running: await isTurnRunning(db, conv.id),
         items: await conversations.transcript(conv.id),
       });
     } catch (err) {
@@ -345,9 +334,9 @@ export function chatRoutes(app: ApiApp, services: McpServices, options: ChatApiO
     if (ctx instanceof Response) return ctx;
     try {
       const conversations = new Conversations(db, ctx.who);
-      // The running set holds the conversation's own id, whatever case the address used.
+      // Running turns are kept by the conversation's own id, whatever case the address used.
       const conv = await conversations.get(c.req.param('id'));
-      if (running.has(conv.id)) throw new UserError('Wait until the assistant finishes, or stop it first.', 'invalid', 'chat.busy');
+      if (await isTurnRunning(db, conv.id)) throw new UserError('Wait until the assistant finishes, or stop it first.', 'invalid', 'chat.busy');
       await conversations.remove(conv.id);
       return c.json({ ok: true });
     } catch (err) {
@@ -362,7 +351,7 @@ export function chatRoutes(app: ApiApp, services: McpServices, options: ChatApiO
     try {
       const conversations = new Conversations(db, ctx.who);
       const conv = await conversations.get(c.req.param('id'));
-      if (running.has(conv.id)) throw new UserError('Wait until the assistant finishes, or stop it first.', 'invalid', 'chat.busy');
+      if (await isTurnRunning(db, conv.id)) throw new UserError('Wait until the assistant finishes, or stop it first.', 'invalid', 'chat.busy');
       const b = await body(c);
       const turn = Number(b['turn']);
       const name = str(b, 'dashboard') ?? '';
@@ -395,13 +384,12 @@ export function chatRoutes(app: ApiApp, services: McpServices, options: ChatApiO
     let selection: string | undefined;
     let wizard: WizardContext | undefined;
     let files: string[] = [];
-    let claimed: string | null = null;
-    const release = () => {
-      if (!claimed) return;
-      running.delete(claimed);
-      bump(`u:${ctx.who.userId}`, -1);
-      bump(`t:${ctx.who.teamId}`, -1);
+    /** The turn's row among the running ones, shared by every server process. */
+    let claimed: RunningTurn | null = null;
+    const release = async () => {
+      const turn = claimed;
       claimed = null;
+      await turn?.release();
     };
     const b = await body(c);
     const text = (str(b, 'text') ?? '').trim();
@@ -411,15 +399,13 @@ export function chatRoutes(app: ApiApp, services: McpServices, options: ChatApiO
       if (text.length > MAX_MESSAGE_CHARS) {
         throw new UserError(`The message is too long (at most ${MAX_MESSAGE_CHARS} characters).`, 'invalid', 'chat.too_long', { max: MAX_MESSAGE_CHARS });
       }
-      if (running.has(conv.id)) throw new UserError('The assistant is still answering in this conversation.', 'invalid', 'chat.busy');
-      if ((runningBy.get(`u:${ctx.who.userId}`) ?? 0) >= MAX_TURNS_PER_PERSON || (runningBy.get(`t:${ctx.who.teamId}`) ?? 0) >= MAX_TURNS_PER_TEAM) {
+      // Claimed before any other wait, so the same conversation cannot run twice.
+      const turn = await claimTurn(db, { conversationId: conv.id, userId: ctx.who.userId, teamId: ctx.who.teamId });
+      if (turn === 'busy') throw new UserError('The assistant is still answering in this conversation.', 'invalid', 'chat.busy');
+      if (turn === 'too_many') {
         throw new UserError('The assistant is already answering several questions at once. Wait for one to finish.', 'invalid', 'chat.too_many');
       }
-      // Claimed before any wait, so the same conversation cannot run twice.
-      running.add(conv.id);
-      claimed = conv.id;
-      bump(`u:${ctx.who.userId}`, 1);
-      bump(`t:${ctx.who.teamId}`, 1);
+      claimed = turn;
       const creds = await aiCredentials(db, services.pool.box, ctx.who.organizationId);
       if (!creds) throw new UserError('The assistant is not set up for this organization.', 'invalid', 'ai.not_configured');
       model = (options.model ?? anthropicModel)(creds.apiKey);
@@ -438,7 +424,7 @@ export function chatRoutes(app: ApiApp, services: McpServices, options: ChatApiO
         files = ids;
       }
     } catch (err) {
-      release();
+      await release();
       return fail(c, err);
     }
 
@@ -472,7 +458,7 @@ export function chatRoutes(app: ApiApp, services: McpServices, options: ChatApiO
         emit({ type: 'error', code: 'ai.failed', message: 'The assistant stopped because of an unexpected error.' });
       } finally {
         clearInterval(keepAlive);
-        release();
+        await release();
         await queue;
       }
     });

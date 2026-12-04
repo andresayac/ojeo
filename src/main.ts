@@ -5,6 +5,7 @@ import { openRuntime } from './runtime.js';
 import { createSmtpMailer } from './mail.js';
 import { ensureInstallationAdmin } from './bootstrap.js';
 import { startHousekeeping } from './housekeeping.js';
+import { releaseProcessTurns } from './turns.js';
 
 loadDotEnv();
 const config = loadConfig();
@@ -45,7 +46,8 @@ const server = serve({ fetch: app.fetch, hostname: config.host, port: config.por
   for (const line of startup) console.log(line);
 });
 
-// Old sessions, used links and old query logs are deleted once an hour.
+// Old sessions, used links, assistant turns a stopped process left behind and
+// old query logs are deleted now and once an hour.
 const sweep = startHousekeeping(runtime.db);
 
 let stopping = false;
@@ -69,6 +71,9 @@ async function shutdown() {
     });
   });
   try {
+    // Answers still running stop with the process: their conversations are free at once,
+    // on every other process too, instead of when their heartbeat expires.
+    await releaseProcessTurns(runtime.db).catch((err: unknown) => console.error('Could not free the running answers:', err));
     await close();
     await runtime.close();
   } catch (err) {
