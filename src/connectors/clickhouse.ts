@@ -45,9 +45,8 @@ function translate(err: unknown): Error {
 
 /** An error the server wrote into the body after the result had started, instead of a row. */
 function brokenResult(text: string): UserError {
-  return new UserError(`ClickHouse stopped while sending the result: ${cleanServerText(text) || text.slice(0, 600)}`, 'invalid', 'query.broken_result', {
-    p1: text.slice(0, 600),
-  });
+  const shown = cleanServerText(text) || text.slice(0, 600);
+  return new UserError(`ClickHouse stopped while sending the result: ${shown}`, 'invalid', 'query.broken_result', { p1: shown });
 }
 
 const SERVER_ERROR = /^Code: \d+\. DB::Exception: /;

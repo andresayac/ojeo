@@ -45,7 +45,7 @@ function entries(buf: Buffer): Map<string, Entry> {
   const count = buf.readUInt16LE(end + 10);
   const offset = buf.readUInt32LE(end + 16);
   if (count === 0xffff || offset === 0xffffffff) {
-    throw new UserError('This workbook uses a zip format (ZIP64) the platform does not read. Save it again from Excel, or as CSV.', 'invalid', 'import.bad_workbook');
+    throw new UserError('This workbook uses a zip format (ZIP64) the platform does not read. Save it again from Excel, or as CSV.', 'invalid', 'import.workbook_zip64');
   }
   if (count > MAX_ENTRIES) throw damaged();
   const out = new Map<string, Entry>();
