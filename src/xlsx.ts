@@ -2,14 +2,15 @@ import { inflateRawSync } from 'node:zlib';
 import { UserError } from './errors.js';
 
 /**
- * The first sheet of an Excel workbook (.xlsx) as rows of text cells, for
- * files imported as tables. It trusts nothing the file declares: it counts
- * the bytes it really unpacks against a budget, reads a bounded number of
- * zip entries, unpacks only the entries it needs (the workbook, its links,
- * the first sheet, the shared strings and the styles) and scans the XML in
- * one pass with indexOf, so a damaged or hostile file costs at most the
- * budget. Dates come out as ISO text (2026-11-30, 2026-11-30 14:05:00) from
- * the number formats in the styles; numbers in exponent notation as decimals.
+ * Excel workbooks (.xlsx) as rows of text cells: the first sheet for files
+ * imported as tables, the first few sheets for files attached for the
+ * assistant. It trusts nothing the file declares: it counts the bytes it
+ * really unpacks against a budget, reads a bounded number of zip entries,
+ * unpacks only the entries it needs (the workbook, its links, the sheets
+ * asked for, the shared strings and the styles) and scans the XML in one pass
+ * with indexOf, so a damaged or hostile file costs at most the budget. Dates
+ * come out as ISO text (2026-11-30, 2026-11-30 14:05:00) from the number
+ * formats in the styles; numbers in exponent notation as decimals.
  */
 
 /** Bytes unpacked at most from one workbook: a 25 MB file of 200,000 rows unpacks to about this much. */
@@ -332,39 +333,80 @@ function resolveTarget(target: string): string {
   return parts.join('/');
 }
 
-/** The first sheet of a workbook. Rows past maxRows are counted, not kept; columns past maxColumns only widen `width`. */
-export function readFirstSheet(file: Buffer, maxRows: number, maxColumns: number, maxUnpacked = MAX_XLSX_UNPACKED): Sheet {
+/** A workbook opened for reading: its first sheets (up to the number asked for), where each one is, and where its strings and styles are. */
+interface Workbook {
+  zip: Unpacker;
+  sheets: { name: string; path: string }[];
+  date1904: boolean;
+  stringsPath: string;
+  stylesPath: string;
+}
+
+/** Reads the workbook's list of sheets and its links, unpacking only those two entries. */
+function openWorkbook(file: Buffer, maxSheets: number, maxUnpacked: number): Workbook {
   const zip = new Unpacker(file, maxUnpacked);
   const workbook = zip.get('xl/workbook.xml');
   if (!workbook) throw new UserError('The file is not an Excel workbook (.xlsx). Import a CSV, an Excel workbook or a JSON file.', 'invalid', 'import.not_workbook');
-  let first: { name: string; rel: string } | undefined;
+  const listed: { name: string; rel: string }[] = [];
   let date1904 = false;
   for (const tag of tags(workbook)) {
     if (tag.name === 'workbookPr' && !tag.closing) date1904 = ['1', 'true'].includes(attribute(tag, 'date1904') ?? '');
-    if (tag.name === 'sheet' && !tag.closing && !first) first = { name: attribute(tag, 'name') ?? 'Sheet', rel: attribute(tag, 'id') ?? '' };
+    if (tag.name === 'sheet' && !tag.closing && listed.length < maxSheets) listed.push({ name: attribute(tag, 'name') ?? 'Sheet', rel: attribute(tag, 'id') ?? '' });
   }
-  if (!first) throw new UserError('The file could not be read: the workbook has no sheets.', 'invalid', 'import.empty_sheet');
-  let sheetPath: string | undefined;
+  if (!listed.length) throw new UserError('The file could not be read: the workbook has no sheets.', 'invalid', 'import.empty_sheet');
+  const paths = new Map<string, string>();
   let stringsPath = 'xl/sharedStrings.xml';
   let stylesPath = 'xl/styles.xml';
   const rels = zip.get('xl/_rels/workbook.xml.rels');
   if (rels) {
+    const wanted = new Set(listed.map((s) => s.rel));
     for (const tag of tags(rels)) {
       if (tag.name !== 'Relationship' || tag.closing) continue;
       const target = attribute(tag, 'Target');
       const type = attribute(tag, 'Type') ?? '';
+      const id = attribute(tag, 'Id') ?? '';
       if (!target) continue;
-      if (attribute(tag, 'Id') === first.rel) sheetPath = resolveTarget(target);
-      else if (type.endsWith('/sharedStrings')) stringsPath = resolveTarget(target);
+      if (wanted.has(id)) {
+        if (!paths.has(id)) paths.set(id, resolveTarget(target));
+      } else if (type.endsWith('/sharedStrings')) stringsPath = resolveTarget(target);
       else if (type.endsWith('/styles')) stylesPath = resolveTarget(target);
     }
   }
-  sheetPath ??= 'xl/worksheets/sheet1.xml';
-  const sheet = zip.get(sheetPath);
-  if (!sheet) throw damaged();
-  const strings = sharedStrings(zip.get(stringsPath));
-  const formats = cellFormats(zip.get(stylesPath));
+  // Without links, sheets are where Excel puts them.
+  const sheets = listed.map((s, i) => ({ name: s.name, path: paths.get(s.rel) ?? `xl/worksheets/sheet${i + 1}.xml` }));
+  return { zip, sheets, date1904, stringsPath, stylesPath };
+}
 
+/** The first sheet of a workbook. Rows past maxRows are counted, not kept; columns past maxColumns only widen `width`. */
+export function readFirstSheet(file: Buffer, maxRows: number, maxColumns: number, maxUnpacked = MAX_XLSX_UNPACKED): Sheet {
+  const book = openWorkbook(file, 1, maxUnpacked);
+  const first = book.sheets[0]!;
+  const sheet = book.zip.get(first.path);
+  if (!sheet) throw damaged();
+  const strings = sharedStrings(book.zip.get(book.stringsPath));
+  const formats = cellFormats(book.zip.get(book.stylesPath));
+  return { name: first.name, ...sheetRows(sheet, strings, formats, book.date1904, maxRows, maxColumns) };
+}
+
+/**
+ * The first sheets of a workbook, up to maxSheets, each read like the first
+ * one in readFirstSheet. All of them share one budget of unpacked bytes.
+ * A sheet the workbook lists but does not hold is left out.
+ */
+export function readSheets(file: Buffer, options: { maxSheets: number; maxRows: number; maxColumns: number; maxUnpacked?: number }): Sheet[] {
+  const book = openWorkbook(file, Math.max(1, options.maxSheets), options.maxUnpacked ?? MAX_XLSX_UNPACKED);
+  const strings = sharedStrings(book.zip.get(book.stringsPath));
+  const formats = cellFormats(book.zip.get(book.stylesPath));
+  const out: Sheet[] = [];
+  for (const s of book.sheets) {
+    const xml = book.zip.get(s.path);
+    if (xml) out.push({ name: s.name, ...sheetRows(xml, strings, formats, book.date1904, options.maxRows, options.maxColumns) });
+  }
+  return out;
+}
+
+/** The rows of one sheet's XML. */
+function sheetRows(sheet: Buffer, strings: string[], formats: CellFormat[], date1904: boolean, maxRows: number, maxColumns: number): Omit<Sheet, 'name'> {
   const rows: string[][] = [];
   let total = 0;
   let width = 0;
@@ -425,7 +467,7 @@ export function readFirstSheet(file: Buffer, maxRows: number, maxColumns: number
         break;
     }
   }
-  return { name: first.name, rows, total, width };
+  return { rows, total, width };
 }
 
 function cellValue(cell: { type: string; style: number; value?: string; inline: string[] }, strings: string[], formats: CellFormat[], date1904: boolean): string {
