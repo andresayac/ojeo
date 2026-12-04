@@ -250,11 +250,6 @@ input[type='checkbox'], input[type='radio'] { min-height: 0; accent-color: var(-
 .login-card h1 { font-size: 24px; }
 
 /* Dashboard list */
-.card-grid { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(280px, 100%), 1fr)); gap: 12px; }
-.dash-card { display: flex; flex-direction: column; gap: 10px; height: 100%; padding: 16px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-lg); text-decoration: none; }
-.dash-card:hover { border-color: var(--accent); }
-.dash-card-title { font-family: var(--display); font-weight: 600; font-size: 17px; line-height: 1.25; }
-.dash-card-chips { display: flex; flex-wrap: wrap; gap: 6px; }
 
 /* Connect */
 .steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 12px; counter-reset: step; }
@@ -339,7 +334,6 @@ input[type='checkbox'], input[type='radio'] { min-height: 0; accent-color: var(-
 
 /* Assistant: a column next to the dashboard, a sheet on narrow screens */
 .head-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.head-actions .search { min-width: 0; width: 300px; max-width: 100%; }
 .chat { position: sticky; top: 70px; height: calc(100vh - 82px); min-height: 420px; display: flex; flex-direction: column; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-lg); overflow: hidden; }
 .chat-page { max-width: 780px; }
 .chat-page .chat { position: static; height: calc(100vh - 140px); }
@@ -754,4 +748,46 @@ input[type='checkbox'], input[type='radio'] { min-height: 0; accent-color: var(-
   .dash-top { top: var(--topbar-height); padding: 0 var(--space-3); }
   .dash-body { padding: var(--space-4) var(--space-3) var(--space-8); }
   .inspector { position: fixed; left: 0; right: 0; bottom: 0; top: auto; z-index: 45; height: min(80vh, 640px); border-left: 0; border-radius: var(--radius-xl) var(--radius-xl) 0 0; box-shadow: var(--shadow-lg); }
+}
+
+/* Library: recent dashboards, then all of them by area */
+.library .page-head { align-items: center; }
+.library .head-actions .search-field { width: 260px; max-width: 100%; }
+.lib-bar { display: flex; align-items: flex-end; gap: var(--space-4); border-bottom: 1px solid var(--line); }
+.lib-bar .tabs { flex: 1; min-width: 0; border-bottom: 0; }
+.lib-bar .tabs .count { margin-left: 2px; }
+.lib-area { align-self: center; margin-bottom: 6px; }
+.lib-area svg.lucide { width: 14px; height: 14px; }
+.lib-section { display: flex; flex-direction: column; gap: var(--space-3); }
+.lib-groups { display: flex; flex-direction: column; gap: var(--space-6); }
+.lib-heading { display: flex; align-items: center; gap: 4px; margin: 0; font-family: var(--font); font-size: 12px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
+.lib-recent { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--space-3); }
+.lib-gallery { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(240px, 100%), 1fr)); gap: var(--space-3); }
+.lib-card { display: flex; flex-direction: column; gap: 8px; height: 100%; padding: 10px 10px 12px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-lg); color: var(--ink); text-decoration: none; transition: border-color 0.12s ease, box-shadow 0.12s ease; }
+.lib-card:hover { border-color: var(--line-strong); box-shadow: var(--shadow-sm); }
+.lib-card:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.lib-thumb { display: flex; flex-direction: column; gap: 6px; height: 92px; padding: 10px; border-radius: var(--radius-md); background: color-mix(in srgb, var(--area) 8%, var(--sunken)); overflow: hidden; }
+.lib-thumb-kpis { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+.lib-thumb-kpis i { height: 14px; border-radius: 4px; background: var(--surface); }
+.lib-thumb-bars { flex: 1; display: flex; align-items: flex-end; gap: 4px; padding: 6px 6px 0; border-radius: 4px; background: var(--surface); }
+.lib-thumb-bars i { flex: 1; border-radius: 2px 2px 0 0; background: color-mix(in srgb, var(--area) 70%, transparent); }
+.lib-card-title { padding: 0 2px; font-size: 14px; font-weight: 600; line-height: 1.3; }
+.lib-card-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; padding: 0 2px; min-width: 0; }
+.lib-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.lib-table thead th { text-align: left; font-size: 12px; font-weight: 500; color: var(--muted); padding: 8px 10px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+.lib-table .group-row th { padding: 14px 10px 6px; text-align: left; font-size: 12px; font-weight: 600; color: var(--muted); border-bottom: 1px solid var(--line); }
+.lib-table .group-row .area-dot { display: inline-block; margin: 0 8px 0 0; vertical-align: 0; }
+.lib-table td { padding: 10px; border-bottom: 1px solid var(--line); vertical-align: middle; }
+.lib-row { cursor: pointer; }
+.lib-row:hover td { background: var(--surface); }
+.lib-name { display: inline-flex; align-items: center; gap: 10px; color: var(--ink); font-weight: 500; text-decoration: none; }
+.lib-name svg.lucide { color: var(--muted); }
+.lib-name:hover span { text-decoration: underline; text-underline-offset: 3px; }
+.lib-owner { display: inline-flex; align-items: center; gap: 8px; max-width: 220px; }
+.nowrap { white-space: nowrap; }
+@media (max-width: 1100px) { .lib-recent { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 760px) {
+  .lib-table thead th:nth-child(4), .lib-table td:nth-child(4), .lib-table thead th:nth-child(3), .lib-table td:nth-child(3) { display: none; }
+  .library .head-actions { width: 100%; }
+  .library .head-actions .search-field { flex: 1; width: auto; }
 }
