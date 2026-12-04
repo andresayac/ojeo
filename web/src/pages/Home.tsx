@@ -204,7 +204,8 @@ export function Home({ team }: { team: Me['teams'][number] }) {
     .map((r) => all.find((d) => d.name === r.name))
     .filter((d): d is Entry => Boolean(d))
     .slice(0, 4);
-  const showRecent = scope === 'all' && !area && !words.length && recent.length > 0;
+  // With a short library the recent ones would only repeat it: they earn a row once there are many.
+  const showRecent = scope === 'all' && !area && !words.length && recent.length > 0 && all.length > 8;
   const myDrafts = all.filter((d) => d.mine && hasDraft(d)).length;
 
   return (
@@ -332,7 +333,7 @@ export function Home({ team }: { team: Me['teams'][number] }) {
                   >
                     <td>
                       <span className="lib-name-cell">
-                        <Link href={href(d)} className="lib-name">
+                        <Link href={href(d)} className="lib-name" style={{ ['--area' as string]: colorOf(d.area?.id) }}>
                           <Icon icon={LayoutDashboard} />
                           <span>{d.title}</span>
                         </Link>
@@ -387,23 +388,14 @@ export function Home({ team }: { team: Me['teams'][number] }) {
   );
 }
 
-/** A dashboard as a card: a sketch in its area's color, its title and state. */
+/** A dashboard as a card: its icon in its area's color, its title and state. */
 function Card({ d, color }: { d: Entry; color: string }) {
   const navigate = useNavigate();
   return (
     <div className="lib-card-wrap">
-    <Link className="lib-card" href={href(d)}>
-      <span className="lib-thumb" style={{ ['--area' as string]: color }} aria-hidden="true">
-        <span className="lib-thumb-kpis">
-          <i />
-          <i />
-          <i />
-        </span>
-        <span className="lib-thumb-bars">
-          {[42, 68, 55, 80, 62, 90, 74].map((h, i) => (
-            <i key={i} style={{ height: `${h}%` }} />
-          ))}
-        </span>
+    <Link className="lib-card" href={href(d)} style={{ ['--area' as string]: color }}>
+      <span className="lib-card-ico" aria-hidden="true">
+        <Icon icon={LayoutDashboard} />
       </span>
       <span className="lib-card-title">{d.title}</span>
       <span className="lib-card-meta">

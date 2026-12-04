@@ -4,9 +4,10 @@ import { AnalysisAnswer, EvidenceBody, EvidenceChip, EvidenceDialog } from './An
 import { PlanCard, ProposalList } from './PlanCard';
 import { currentLanguage, relativeTime, t, translateError, type MessageKey } from '../i18n';
 import { Link, useNavigate } from '../router';
+import { hueStyle } from '../shell';
 import { useTabActive, useTabBusy, useTabTitle } from '../tabs';
 import { parseInline, parseMarkdown, type MdBlock } from '../markdown';
-import { ArrowUp, ChevronRight, Eye, History, Plus, Square, X } from 'lucide-react';
+import { ArrowUp, ChevronRight, Eye, History, Plus, ScanSearch, Sparkles, Square, X } from 'lucide-react';
 import { formatUsd, Icon, Popover } from '../ui';
 
 /**
@@ -494,19 +495,28 @@ export function ChatPanel(props: ChatPanelProps) {
         {loading && <p className="muted small">{t('app.loading')}</p>}
         {!loading && items.length === 0 && (
           <div className="chat-empty">
+            {analysis && (
+              <>
+                <span className="chat-empty-ico" style={hueStyle('var(--hue-analysis)')} aria-hidden="true">
+                  <Icon icon={ScanSearch} />
+                </span>
+                <h2 className="chat-empty-title">{t('ana.empty.title')}</h2>
+              </>
+            )}
             <p>{t(analysis ? 'ana.empty' : props.dashboard ? 'chat.empty.dashboard' : 'chat.empty.new')}</p>
             <div className="stack">
               {suggestions.map((key) => (
                 <button
                   key={key}
                   type="button"
-                  className="chip-btn chat-suggest"
+                  className="chat-suggest"
                   onClick={() => {
                     setText(t(key));
                     input.current?.focus();
                   }}
                 >
-                  {t(key)}
+                  <Icon icon={Sparkles} />
+                  <span>{t(key)}</span>
                 </button>
               ))}
             </div>

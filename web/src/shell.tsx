@@ -1,9 +1,9 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
 import {
   ChevronsUpDown,
   Clock,
   Database,
-  FileUp,
+  FileSpreadsheet,
   House,
   LayoutDashboard,
   LogOut,
@@ -13,13 +13,14 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   Plug,
-  Plus,
   ScanSearch,
   Search,
   Settings,
   Sparkles,
   Sun,
+  WandSparkles,
   X,
+  type LucideIcon,
 } from 'lucide-react';
 import { api, chat, type DashboardSummary, type Me } from './api';
 import { currentLanguage, LANGUAGES, pickLanguage, t, type Language, type MessageKey } from './i18n';
@@ -37,6 +38,35 @@ interface ShellApi {
 
 const ShellContext = createContext<ShellApi>({ setCompact: () => undefined, refreshLibrary: () => undefined });
 export const useShell = () => useContext(ShellContext);
+
+/** The top bar, for the workspace tabs: where they draw, and the search they open a new tab from. */
+export interface TopBar {
+  slot: HTMLElement | null;
+  /** Opens the search; with newTab, what is picked opens in a tab of its own. */
+  search(newTab: boolean): void;
+}
+export const TopBarContext = createContext<TopBar>({ slot: null, search: () => undefined });
+
+/** How a part of the app looks in the navigation and on its tabs: its icon and its colour. */
+export interface ModuleLook {
+  icon: LucideIcon;
+  hue: string;
+}
+
+export function moduleOf(path: string): ModuleLook {
+  if (path.startsWith('/d/')) return { icon: LayoutDashboard, hue: 'var(--hue-dashboard)' };
+  if (path === '/new') return { icon: WandSparkles, hue: 'var(--hue-create)' };
+  if (path === '/assistant') return { icon: Sparkles, hue: 'var(--hue-create)' };
+  if (path === '/analysis') return { icon: ScanSearch, hue: 'var(--hue-analysis)' };
+  if (path === '/files') return { icon: FileSpreadsheet, hue: 'var(--hue-files)' };
+  if (path === '/connect') return { icon: Plug, hue: 'var(--hue-connect)' };
+  if (path === '/data') return { icon: Database, hue: 'var(--hue-data)' };
+  if (path.startsWith('/admin')) return { icon: Settings, hue: 'var(--hue-settings)' };
+  return { icon: House, hue: 'var(--hue-home)' };
+}
+
+/** An icon in its colour: the style carries the hue for the CSS. */
+export const hueStyle = (hue: string) => ({ '--hue': hue }) as CSSProperties;
 
 /* Dashboards opened lately, per team, kept in this browser. */
 
@@ -138,7 +168,9 @@ export function Shell(props: {
   });
   const [compact, setCompact] = useState(false);
   const [drawer, setDrawer] = useState(false);
-  const [palette, setPalette] = useState(false);
+  /** The search: closed, to go somewhere, or to open what is picked in a new tab. */
+  const [palette, setPalette] = useState<false | 'go' | 'tab'>(false);
+  const [slot, setSlot] = useState<HTMLElement | null>(null);
   const [library, setLibrary] = useState<DashboardSummary[]>([]);
   const [libraryKey, setLibraryKey] = useState(0);
   const [assistant, setAssistant] = useState(false);
@@ -169,7 +201,7 @@ export function Shell(props: {
     const onKey = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
-        setPalette((v) => !v);
+        setPalette((v) => (v ? false : 'go'));
       }
     };
     window.addEventListener('keydown', onKey);
@@ -186,6 +218,7 @@ export function Shell(props: {
   }, [drawer]);
 
   const shellApi = useMemo<ShellApi>(() => ({ setCompact, refreshLibrary: () => setLibraryKey((n) => n + 1) }), []);
+  const topBar = useMemo<TopBar>(() => ({ slot, search: (newTab) => setPalette(newTab ? 'tab' : 'go') }), [slot]);
   const rail = folded || compact;
   const fold = () => {
     const next = !folded;
@@ -272,21 +305,13 @@ export function Shell(props: {
       </div>
 
       {team && (
-        <button type="button" className="nav-search" onClick={() => setPalette(true)} title={rail ? t('nav.search') : undefined}>
-          <Icon icon={Search} />
-          <span className="nav-text">{t('nav.search')}</span>
-          <span className="kbd nav-text">Ctrl K</span>
-        </button>
-      )}
-
-      {team && (
         <div className="nav-group">
-          <NavLink href="/" icon={House} label={t('nav.home')} current={section === 'home' && onHome && !props.area} rail={rail} />
-          {assistant && <NavLink href="/new" icon={Plus} label={t('nav.new')} current={section === 'new'} rail={rail} />}
-          <NavLink href="/analysis" icon={ScanSearch} label={t('nav.analysis')} current={section === 'analysis'} rail={rail} />
-          <NavLink href="/files" icon={FileUp} label={t('nav.files')} current={section === 'files'} rail={rail} />
+          <NavLink href="/" look={moduleOf('/')} label={t('nav.home')} current={section === 'home' && onHome && !props.area} rail={rail} />
+          {assistant && <NavLink href="/new" look={moduleOf('/new')} label={t('nav.new')} current={section === 'new'} rail={rail} />}
+          <NavLink href="/analysis" look={moduleOf('/analysis')} label={t('nav.analysis')} current={section === 'analysis'} rail={rail} />
+          <NavLink href="/files" look={moduleOf('/files')} label={t('nav.files')} current={section === 'files'} rail={rail} />
           {canAdmin && team.role === 'lead' && (
-            <NavLink href={`/admin/t/${team.id}?tab=datasets`} icon={Database} label={t('nav.data')} current={false} rail={rail} />
+            <NavLink href={`/admin/t/${team.id}?tab=datasets`} look={moduleOf('/data')} label={t('nav.data')} current={false} rail={rail} />
           )}
         </div>
       )}
@@ -311,7 +336,9 @@ export function Shell(props: {
             const href = `/d/${encodeURIComponent(r.name)}`;
             return (
               <Link key={r.name} href={href} className="nav-item sub" aria-current={path === href ? 'page' : undefined}>
-                <Icon icon={LayoutDashboard} />
+                <span className="nav-ico" aria-hidden="true">
+                  <Icon icon={LayoutDashboard} />
+                </span>
                 <span className="nav-text ellipsis">{r.title}</span>
               </Link>
             );
@@ -320,7 +347,7 @@ export function Shell(props: {
       )}
 
       <div className="sidebar-foot">
-        {canAdmin && <NavLink href="/admin" icon={Settings} label={t('nav.settings')} current={section === 'admin'} rail={rail} />}
+        {canAdmin && <NavLink href="/admin" look={moduleOf('/admin')} label={t('nav.settings')} current={section === 'admin'} rail={rail} />}
         <Popover
           className="person"
           side="above"
@@ -398,36 +425,48 @@ export function Shell(props: {
 
   return (
     <ShellContext.Provider value={shellApi}>
-      <div className="shell" data-nav={rail ? 'rail' : 'full'} data-drawer={drawer ? 'open' : undefined}>
-        <a className="skip-link" href="#main">
-          {t('nav.skip')}
-        </a>
-        <header className="mobile-bar">
-          <button type="button" className="btn btn-ghost btn-icon" onClick={() => setDrawer(true)} aria-label={t('nav.menu')}>
-            <Icon icon={MenuIcon} />
-          </button>
-          <span className="mobile-title ellipsis">{team ? team.name : t('app.name')}</span>
-          {team && (
-            <button type="button" className="btn btn-ghost btn-icon" onClick={() => setPalette(true)} aria-label={t('nav.search')}>
-              <Icon icon={Search} />
-            </button>
+      <TopBarContext.Provider value={topBar}>
+        <div className="shell" data-nav={rail ? 'rail' : 'full'} data-drawer={drawer ? 'open' : undefined}>
+          <a className="skip-link" href="#main">
+            {t('nav.skip')}
+          </a>
+          {nav}
+          {drawer && <div className="drawer-scrim" onClick={() => setDrawer(false)} aria-hidden="true" />}
+          <div className="shell-body">
+            <header className="topbar">
+              <button type="button" className="btn btn-ghost btn-icon topbar-menu" onClick={() => setDrawer(true)} aria-label={t('nav.menu')}>
+                <Icon icon={MenuIcon} />
+              </button>
+              <div className="topbar-tabs" ref={setSlot}>
+                {!team && <span className="topbar-title ellipsis">{t('app.name')}</span>}
+              </div>
+              {team && (
+                <button type="button" className="topbar-search" onClick={() => setPalette('go')} title={`${t('nav.search')} (Ctrl K)`}>
+                  <Icon icon={Search} />
+                  <span className="topbar-search-text">{t('nav.search')}</span>
+                  <span className="kbd topbar-search-text">Ctrl K</span>
+                </button>
+              )}
+            </header>
+            <main className="content" id="main" tabIndex={-1}>
+              {props.children}
+            </main>
+          </div>
+          {palette && team && (
+            <CommandPalette library={library} assistant={assistant} canAdmin={canAdmin} team={team} newTab={palette === 'tab'} onClose={() => setPalette(false)} />
           )}
-        </header>
-        {nav}
-        {drawer && <div className="drawer-scrim" onClick={() => setDrawer(false)} aria-hidden="true" />}
-        <main className="content" id="main" tabIndex={-1}>
-          {props.children}
-        </main>
-        {palette && team && <CommandPalette library={library} assistant={assistant} canAdmin={canAdmin} team={team} onClose={() => setPalette(false)} />}
-      </div>
+        </div>
+      </TopBarContext.Provider>
     </ShellContext.Provider>
   );
 }
 
-function NavLink(props: { href: string; icon: typeof House; label: string; current: boolean; rail: boolean }) {
+function NavLink(props: { href: string; look: ModuleLook; label: string; current: boolean; rail: boolean }) {
   return (
-    <Link href={props.href} className="nav-item" aria-current={props.current ? 'page' : undefined} title={props.rail ? props.label : undefined}>
-      <Icon icon={props.icon} />
+    <Link href={props.href} className="nav-item" style={hueStyle(props.look.hue)} aria-current={props.current ? 'page' : undefined} title={props.rail ? props.label : undefined}>
+      <span className="nav-ico" aria-hidden="true">
+        <Icon icon={props.look.icon} />
+      </span>
       <span className="nav-text">{props.label}</span>
     </Link>
   );
@@ -437,12 +476,13 @@ interface PaletteItem {
   key: string;
   label: string;
   hint?: string;
-  icon: typeof House;
+  icon: LucideIcon;
+  hue: string;
   href: string;
 }
 
 /** Ctrl+K: jump to a dashboard or a page by typing part of its name. */
-function CommandPalette(props: { library: DashboardSummary[]; assistant: boolean; canAdmin: boolean; team: Me['teams'][number]; onClose: () => void }) {
+function CommandPalette(props: { library: DashboardSummary[]; assistant: boolean; canAdmin: boolean; team: Me['teams'][number]; newTab: boolean; onClose: () => void }) {
   const [q, setQ] = useState('');
   const [at, setAt] = useState(0);
   const input = useRef<HTMLInputElement>(null);
@@ -458,14 +498,15 @@ function CommandPalette(props: { library: DashboardSummary[]; assistant: boolean
   const norm = (s: string) => s.normalize('NFD').replace(/\p{Diacritic}/gu, '').toLowerCase();
   const needle = norm(q.trim());
 
+  const page = (key: string, label: string, href: string, look = moduleOf(href)): PaletteItem => ({ key, label, icon: look.icon, hue: look.hue, href });
   const pages: PaletteItem[] = [
-    { key: 'home', label: t('nav.home'), icon: House, href: '/' },
-    ...(props.assistant ? [{ key: 'new', label: t('nav.new'), icon: Plus, href: '/new' }] : []),
-    { key: 'analysis', label: t('nav.analysis'), icon: ScanSearch, href: '/analysis' },
-    ...(props.assistant ? [{ key: 'ask', label: t('palette.ask'), icon: Sparkles, href: '/analysis' }] : []),
-    ...(props.canAdmin ? [{ key: 'settings', label: t('nav.settings'), icon: Settings, href: '/admin' }] : []),
-    { key: 'files', label: t('nav.files'), icon: FileUp, href: '/files' },
-    { key: 'connect', label: t('nav.connect'), icon: Plug, href: '/connect' },
+    page('home', t('nav.home'), '/'),
+    ...(props.assistant ? [page('new', t('nav.new'), '/new')] : []),
+    page('analysis', t('nav.analysis'), '/analysis'),
+    ...(props.assistant ? [page('ask', t('palette.ask'), '/analysis', { icon: Sparkles, hue: 'var(--hue-create)' })] : []),
+    ...(props.canAdmin ? [page('settings', t('nav.settings'), '/admin')] : []),
+    page('files', t('nav.files'), '/files'),
+    page('connect', t('nav.connect'), '/connect'),
   ];
   const recent = recentDashboards(props.team.id);
   const dashboards: PaletteItem[] = props.library
@@ -482,6 +523,7 @@ function CommandPalette(props: { library: DashboardSummary[]; assistant: boolean
       label: d.title,
       hint: [d.area?.name, d.published ? null : t('home.card.draft')].filter(Boolean).join(' · '),
       icon: LayoutDashboard,
+      hue: 'var(--hue-dashboard)',
       href: `/d/${encodeURIComponent(d.name)}${d.published ? '' : '?version=draft'}`,
     }));
   const shownPages = pages.filter((p) => !needle || norm(p.label).includes(needle));
@@ -492,9 +534,9 @@ function CommandPalette(props: { library: DashboardSummary[]; assistant: boolean
     (item: PaletteItem | undefined) => {
       if (!item) return;
       onClose();
-      navigate(item.href);
+      navigate(item.href, props.newTab ? { tab: 'focus' } : undefined);
     },
-    [onClose],
+    [onClose, props.newTab],
   );
 
   useEffect(() => {
@@ -520,7 +562,9 @@ function CommandPalette(props: { library: DashboardSummary[]; assistant: boolean
       onMouseMove={() => setAt(index)}
       onClick={() => go(item)}
     >
-      <Icon icon={item.icon} />
+      <span className="palette-ico" style={hueStyle(item.hue)} aria-hidden="true">
+        <Icon icon={item.icon} />
+      </span>
       <span className="ellipsis">{item.label}</span>
       {item.hint && <span className="palette-hint ellipsis">{item.hint}</span>}
     </li>
@@ -538,8 +582,8 @@ function CommandPalette(props: { library: DashboardSummary[]; assistant: boolean
               setQ(e.target.value);
               setAt(0);
             }}
-            placeholder={t('palette.placeholder')}
-            aria-label={t('palette.placeholder')}
+            placeholder={props.newTab ? t('palette.placeholderTab') : t('palette.placeholder')}
+            aria-label={props.newTab ? t('palette.placeholderTab') : t('palette.placeholder')}
             role="combobox"
             aria-expanded="true"
             aria-controls="palette-list"

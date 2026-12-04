@@ -1,11 +1,11 @@
 /* Dashboard page theme. Light by default; the parent page sets data-theme. */
 :root {
-  --bg: #f6f5f2;
+  --bg: #ffffff;
   --surface: #ffffff;
-  --sunken: #eeede8;
+  --sunken: #f3f2ee;
   --ink: #1c1c1a;
   --muted: #5c5b55;
-  --line: #e3e1db;
+  --line: #e7e5df;
   --accent: #2b50d4;
   --accent-soft: #e8ecfb;
   --good: #1f7a4d;
@@ -22,12 +22,12 @@
   color-scheme: light;
 }
 :root[data-theme='dark'] {
-  --bg: #161614;
+  --bg: #191917;
   --surface: #1f1f1c;
-  --sunken: #2a2a26;
+  --sunken: #262622;
   --ink: #ecebe6;
   --muted: #a9a79f;
-  --line: #35352f;
+  --line: #31312b;
   --accent: #8fa6ff;
   --accent-soft: #252c4c;
   --good: #6ccb95;
@@ -73,7 +73,7 @@ h4 { font-size: 13px; font-weight: 600; color: var(--muted); }
 ul, ol { margin: 0; padding-left: 20px; }
 
 /* Layout helpers */
-.card { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 16px; min-width: 0; overflow-x: auto; }
+.card { background: var(--surface); border: 1px solid var(--line); border-radius: 14px; padding: 16px; min-width: 0; overflow-x: auto; }
 .stack { display: flex; flex-direction: column; gap: 10px; }
 .row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
 .grid-2, .grid-3, .grid-4 { display: grid; gap: 12px; }
@@ -101,7 +101,7 @@ ul, ol { margin: 0; padding-left: 20px; }
 
 /* Figures */
 .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(170px, 100%), 1fr)); gap: 12px; }
-.kpi { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.kpi { background: var(--surface); border: 1px solid var(--line); border-radius: 14px; padding: 14px 16px; display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .kpi-label { color: var(--muted); font-size: 13px; }
 .kpi-value { font-family: var(--display); font-size: 28px; line-height: 1.15; font-weight: 600; font-variant-numeric: tabular-nums; }
 .kpi-note { color: var(--muted); font-size: 12px; }

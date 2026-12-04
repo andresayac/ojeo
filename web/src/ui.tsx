@@ -162,6 +162,23 @@ export function Icon({ icon: Glyph, className }: { icon: LucideIcon; className?:
 }
 
 /** Initials for an avatar: first letters of the first two words. */
+/** The box that scrolls el: the page sheet inside the app, the window elsewhere (a shared dashboard). */
+export function scrollParent(el: Element): HTMLElement | null {
+  for (let p = el.parentElement; p; p = p.parentElement) {
+    const y = getComputedStyle(p).overflowY;
+    if (y === 'auto' || y === 'scroll') return p;
+  }
+  return null;
+}
+
+/** Scrolls what holds el so that a point now at y (from the top of the window) comes to the top. */
+export function scrollToPoint(el: Element, y: number) {
+  const behavior: ScrollBehavior = matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth';
+  const box = scrollParent(el);
+  if (box) box.scrollTo({ top: Math.max(box.scrollTop + y - box.getBoundingClientRect().top, 0), behavior });
+  else window.scrollTo({ top: Math.max(window.scrollY + y, 0), behavior });
+}
+
 export function initials(name: string): string {
   const words = name.trim().split(/\s+/).filter(Boolean);
   return ((words[0]?.[0] ?? '') + (words[1]?.[0] ?? '')).toUpperCase() || '?';

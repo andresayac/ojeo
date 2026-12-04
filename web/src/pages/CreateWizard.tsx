@@ -320,7 +320,7 @@ export function CreateWizard({
       } catch {
         // ignore
       }
-      navigate(`/d/${encodeURIComponent(got.change.dashboard)}?version=draft&chat=${encodeURIComponent(conv)}`);
+      navigate(`/d/${encodeURIComponent(got.change.dashboard)}?version=draft&chat=${encodeURIComponent(conv)}`, { replace: true });
     }
   };
 

@@ -7,47 +7,47 @@ import {
   useMemo,
   useRef,
   useState,
+  type DragEvent as ReactDragEvent,
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
 } from 'react';
-import {
-  ChevronDown,
-  FileUp,
-  House,
-  LayoutDashboard,
-  LoaderCircle,
-  Plug,
-  Plus,
-  RotateCcw,
-  ScanSearch,
-  Settings,
-  Sparkles,
-  X,
-  type LucideIcon,
-} from 'lucide-react';
+import { createPortal } from 'react-dom';
+import { ArrowRightToLine, ChevronDown, Copy, LoaderCircle, Pin, PinOff, Plus, RotateCcw, Search, X } from 'lucide-react';
 import { t } from './i18n';
 import { ScopeContext, setAddress, setNavigationHost, type Location, type Navigate, type NavigateOptions } from './router';
-import { recentDashboards } from './shell';
+import { hueStyle, moduleOf, recentDashboards, TopBarContext } from './shell';
 import { Icon, PageErrorBoundary, Popover } from './ui';
 
 /**
- * Tabs of the workspace: several dashboards, creations and analyses open at
- * once. Each tab keeps its own address and its page stays alive while it is
- * behind (up to a few), so a draft the assistant is building goes on while
- * the person looks at something else, and the tab says when it is done.
+ * Tabs of the workspace, in the top bar: each part of the app (the library,
+ * creating, analysis, files, settings) and each dashboard opens in a tab of
+ * its own, so several dashboards, a draft being built and an analysis stay
+ * open at once and a click goes back to any of them as it was left.
  *
- * A tab is one document: going somewhere from the sidebar brings forward the
- * tab that already shows it; otherwise the tab in front goes there, unless
- * the assistant is working in it, and then a new tab opens.
+ * Going to another part brings its tab forward, or opens it at the end; going
+ * further inside a part moves its tab. A tab where the assistant is at work is
+ * never moved away: what it is asked to show opens in another tab. Its page
+ * stays alive while it is behind (with a few others), and the tab says when
+ * the work is done.
  */
 
-const MAX_TABS = 10;
+const MAX_TABS = 12;
 /** Tabs kept alive behind the one in front, besides those at work. */
 const KEEP_ALIVE = 4;
-const CLOSED_MAX = 10;
+const CLOSED_MAX = 20;
+/** Widest a tab gets (the CSS max-width of .wtab); a longer title ends in an ellipsis. */
+const TAB_MAX = 220;
+/** A tab's width besides its title: padding, icon, gaps, close button and border. */
+const TAB_CHROME = 70;
+const PINNED_WIDTH = 36;
+const GAP = 2;
+/** Room for the buttons after the tabs: all the tabs (or "+N") and a new tab. */
+const CONTROLS = 104;
 
 interface Tab {
   id: string;
+  /** What the tab is for: a part of the app (home, new, analysis…) or one dashboard (d:name). */
+  key: string;
   /** Where the tab is: the address bar shows it while the tab is in front. */
   url: string;
   /** The address its page was drawn for. A silent change (filters, a new conversation) moves only url. */
@@ -58,12 +58,20 @@ interface Tab {
   attention: boolean;
   /** When it was last in front; 0 for a tab opened behind and not seen yet. */
   used: number;
+  /** Kept first, as an icon, and out of "close the others". */
+  pinned: boolean;
+}
+
+interface Closed {
+  url: string;
+  title: string;
+  pinned: boolean;
 }
 
 interface State {
   tabs: Tab[];
   active: string;
-  closed: { url: string; title: string }[];
+  closed: Closed[];
 }
 
 const here = () => location.pathname + location.search;
@@ -73,8 +81,27 @@ const searchOf = (url: string) => {
   const i = url.indexOf('?');
   return i < 0 ? '' : url.slice(i + 1);
 };
+const scroller = () => document.getElementById('main');
 
-/** What a tab shows, to find it again: the conversation for the assistant's pages, the page otherwise. */
+/** How wide a tab is with its whole title, to show only the tabs that fit whole. */
+let ruler: CanvasRenderingContext2D | null = null;
+function tabWidth(title: string, on: boolean): number {
+  ruler ??= document.createElement('canvas').getContext('2d');
+  if (!ruler) return 160;
+  ruler.font = `${on ? 650 : 500} 13px ${getComputedStyle(document.body).fontFamily}`;
+  return Math.min(TAB_MAX, Math.ceil(ruler.measureText(title).width) + TAB_CHROME);
+}
+
+/** The part of the app an address belongs to: one tab each, and one per dashboard. */
+export function tabKey(url: string): string {
+  const path = pathOf(url);
+  if (path.startsWith('/d/')) return `d:${decodeURIComponent(path.slice(3))}`;
+  if (path.startsWith('/admin')) return 'admin';
+  if (path === '/new' || path === '/assistant' || path === '/analysis' || path === '/files' || path === '/connect') return path.slice(1);
+  return 'home';
+}
+
+/** What a tab shows: the conversation for the assistant's pages, the page otherwise. */
 function identity(url: string): string {
   const path = pathOf(url);
   if (path === '/new' || path === '/analysis' || path === '/assistant') return `${path}#${new URLSearchParams(searchOf(url)).get('chat') ?? ''}`;
@@ -97,48 +124,67 @@ function defaultTitle(url: string, team: string): string {
   return t('home.title');
 }
 
-function iconOf(url: string): LucideIcon {
-  const path = pathOf(url);
-  if (path.startsWith('/d/')) return LayoutDashboard;
-  if (path === '/new') return Plus;
-  if (path === '/assistant') return Sparkles;
-  if (path === '/analysis') return ScanSearch;
-  if (path === '/files') return FileUp;
-  if (path === '/connect') return Plug;
-  if (path.startsWith('/admin')) return Settings;
-  return House;
-}
+/** Pinned tabs first, each group in its order. */
+const ordered = (tabs: Tab[]) => [...tabs.filter((x) => x.pinned), ...tabs.filter((x) => !x.pinned)];
 
-const fresh = (url: string, used: number, team: string): Tab => ({ id: newId(), url, view: url, title: defaultTitle(url, team), busy: false, attention: false, used });
+const fresh = (url: string, used: number, team: string): Tab => ({
+  id: newId(),
+  key: tabKey(url),
+  url,
+  view: url,
+  title: defaultTitle(url, team),
+  busy: false,
+  attention: false,
+  used,
+  pinned: false,
+});
+
+/** The tab of a part or a dashboard seen last, if one is open. */
+const lastOf = (tabs: Tab[], key: string, idle = false) =>
+  tabs.filter((x) => x.key === key && (!idle || !x.busy)).sort((a, b) => b.used - a.used)[0];
+
+const storeKey = (team: string) => `workspace-tabs:${team}`;
 
 /** The tabs saved for the team, with the address the page opened at in front. */
-function restore(key: string, team: string): State {
+function restore(team: string): State {
   const url = here();
   const now = Date.now();
-  let saved: { tabs?: { id?: unknown; url?: unknown; title?: unknown }[]; active?: unknown; closed?: { url?: unknown; title?: unknown }[] } = {};
+  let saved: {
+    tabs?: { id?: unknown; url?: unknown; title?: unknown; pinned?: unknown }[];
+    active?: unknown;
+    closed?: { url?: unknown; title?: unknown; pinned?: unknown }[];
+  } = {};
   try {
-    saved = JSON.parse(localStorage.getItem(key) ?? '{}') as typeof saved;
+    saved = JSON.parse(localStorage.getItem(storeKey(team)) ?? '{}') as typeof saved;
   } catch {
     saved = {};
   }
   const tabs: Tab[] = (Array.isArray(saved.tabs) ? saved.tabs : [])
     .filter((x) => typeof x.id === 'string' && typeof x.url === 'string' && x.url.startsWith('/'))
     .slice(0, MAX_TABS)
-    .map((x) => ({ ...fresh(x.url as string, 0, team), id: x.id as string, title: typeof x.title === 'string' && x.title ? x.title : defaultTitle(x.url as string, team) }));
-  const closed = (Array.isArray(saved.closed) ? saved.closed : [])
+    .map((x) => ({
+      ...fresh(x.url as string, 0, team),
+      id: x.id as string,
+      title: typeof x.title === 'string' && x.title ? x.title : defaultTitle(x.url as string, team),
+      pinned: x.pinned === true,
+    }));
+  const closed: Closed[] = (Array.isArray(saved.closed) ? saved.closed : [])
     .filter((x) => typeof x.url === 'string' && typeof x.title === 'string')
-    .slice(0, CLOSED_MAX) as State['closed'];
-  let front = tabs.find((x) => x.url === url) ?? tabs.find((x) => x.id === saved.active && identity(x.url) === identity(url));
+    .slice(0, CLOSED_MAX)
+    .map((x) => ({ url: x.url as string, title: x.title as string, pinned: x.pinned === true }));
+  const key = tabKey(url);
+  let front = tabs.find((x) => x.url === url) ?? tabs.find((x) => x.id === saved.active && x.key === key) ?? tabs.find((x) => x.key === key);
   if (front) {
+    if (identity(front.url) !== identity(url)) front.title = defaultTitle(url, team);
     front.url = url;
     front.view = url;
   } else {
     front = fresh(url, now, team);
     tabs.push(front);
-    if (tabs.length > MAX_TABS) tabs.shift();
+    if (tabs.length > MAX_TABS) tabs.splice(tabs.findIndex((x) => !x.pinned), 1);
   }
   front.used = now;
-  return { tabs, active: front.id, closed };
+  return { tabs: ordered(tabs), active: front.id, closed };
 }
 
 /** What a page can tell its tab, and ask of it. */
@@ -149,8 +195,10 @@ export interface TabApi {
   setTitle(title: string): void;
   setBusy(busy: boolean): void;
   open(url: string, focus: boolean): void;
-  /** Brings forward the tab that shows url, or opens one in front: this tab stays as it is. */
+  /** Brings forward the tab of that part of the app, or opens one: this tab stays as it is. */
   show(url: string): void;
+  /** Closes this tab, without keeping it among the closed ones (what it showed is gone). */
+  close(): void;
 }
 const TabContext = createContext<TabApi | null>(null);
 
@@ -183,22 +231,29 @@ export function useTabBusy(busy: boolean) {
 interface Actions {
   activate(id: string): void;
   move(id: string, url: string, options: NavigateOptions): void;
-  open(url: string, focus: boolean): void;
+  open(url: string, focus: boolean, after?: string): void;
+  /** Where a navigation goes, from the tab with id (null: from outside the pages). */
+  go(from: string | null, url: string, options: NavigateOptions): void;
   show(url: string): void;
-  close(id: string): void;
-  closeOthers(): void;
-  reopen(index: number): void;
+  close(id: string, remember?: boolean): void;
+  closeOthers(id: string): void;
+  closeRight(id: string): void;
+  reopen(): void;
+  duplicate(id: string): void;
+  pin(id: string, on: boolean): void;
+  /** Moves a tab to an index of the list without it, kept among the pinned or the others. */
+  reorder(id: string, to: number): void;
   setTitle(id: string, title: string): void;
   setBusy(id: string, busy: boolean): void;
   host: Navigate;
 }
 
 export function TabHost({ team, render }: { team: string; render: (loc: Location) => ReactNode }) {
-  const key = `tabs:${team}`;
-  const [state, setState] = useState<State>(() => restore(key, team));
+  const [state, setState] = useState<State>(() => restore(team));
   const ref = useRef(state);
   ref.current = state;
   const scrolls = useRef(new Map<string, number>());
+  const bar = useContext(TopBarContext);
 
   const actions = useMemo<Actions>(() => {
     const commit = (next: State, address?: { url: string; mode: 'push' | 'replace' | 'silent' }) => {
@@ -206,8 +261,43 @@ export function TabHost({ team, render }: { team: string; render: (loc: Location
       setState(next);
       if (address) setAddress(address.url, address.mode);
     };
-    const leave = () => scrolls.current.set(ref.current.active, window.scrollY);
-    const front = (s: State, id: string) => s.tabs.map((x) => (x.id === id ? { ...x, used: Date.now(), attention: false } : x));
+    const leave = () => {
+      const box = scroller();
+      if (box) scrolls.current.set(ref.current.active, box.scrollTop);
+    };
+    const seen = (tabs: Tab[], id: string) => tabs.map((x) => (x.id === id ? { ...x, used: Date.now(), attention: false } : x));
+    const remembered = (gone: Tab[], closed: Closed[]) => [...gone.map((x) => ({ url: x.url, title: x.title, pinned: x.pinned })), ...closed].slice(0, CLOSED_MAX);
+
+    /** A new tab in the list: at the end, or after another. Makes room by closing the one seen longest ago. */
+    const insert = (s: State, url: string, used: number, after?: string, title?: string): { tabs: Tab[]; closed: Closed[]; tab: Tab } | null => {
+      let tabs = s.tabs;
+      let closed = s.closed;
+      if (tabs.length >= MAX_TABS) {
+        const victim = tabs.filter((x) => x.id !== s.active && !x.busy && !x.pinned).sort((x, y) => x.used - y.used)[0];
+        if (!victim) return null;
+        tabs = tabs.filter((x) => x.id !== victim.id);
+        closed = remembered([victim], closed);
+      }
+      const tab = { ...fresh(url, used, team), ...(title ? { title } : {}) };
+      const at = after ? tabs.findIndex((x) => x.id === after) + 1 || tabs.length : tabs.length;
+      return { tabs: ordered([...tabs.slice(0, at), tab, ...tabs.slice(at)]), closed, tab };
+    };
+
+    /** Closes several tabs at once, leaving the pinned ones and those at work; focus comes forward if the one in front went. */
+    const closeWhere = (keep: (x: Tab, i: number) => boolean, focus: string) => {
+      const s = ref.current;
+      const gone = s.tabs.filter((x, i) => !keep(x, i) && !x.busy && !x.pinned);
+      if (!gone.length) return;
+      const tabs = s.tabs.filter((x) => !gone.includes(x));
+      const closed = remembered(gone, s.closed);
+      for (const x of gone) scrolls.current.delete(x.id);
+      if (!gone.some((x) => x.id === s.active)) {
+        commit({ ...s, tabs, closed });
+        return;
+      }
+      const next = tabs.find((x) => x.id === focus) ?? (tabs[0] as Tab);
+      commit({ tabs: seen(tabs, next.id), active: next.id, closed }, { url: next.url, mode: 'push' });
+    };
 
     const a: Actions = {
       activate(id) {
@@ -215,7 +305,7 @@ export function TabHost({ team, render }: { team: string; render: (loc: Location
         const tab = s.tabs.find((x) => x.id === id);
         if (!tab || s.active === id) return;
         leave();
-        commit({ ...s, tabs: front(s, id), active: id }, { url: tab.url, mode: 'push' });
+        commit({ ...s, tabs: seen(s.tabs, id), active: id }, { url: tab.url, mode: 'push' });
       },
       move(id, url, options) {
         const s = ref.current;
@@ -227,6 +317,7 @@ export function TabHost({ team, render }: { team: string; render: (loc: Location
         const samePage = identity(url) === identity(tab.view);
         const next: Tab = {
           ...tab,
+          key: tabKey(url),
           url,
           view: silent ? tab.view : url,
           title: silent || samePage ? tab.title : defaultTitle(url, team),
@@ -234,37 +325,60 @@ export function TabHost({ team, render }: { team: string; render: (loc: Location
         };
         commit({ ...s, tabs: s.tabs.map((x) => (x.id === id ? next : x)) }, isFront ? { url, mode: silent ? 'silent' : options.replace ? 'replace' : 'push' } : undefined);
       },
-      open(url, focus) {
+      open(url, focus, after) {
         const s = ref.current;
-        let tabs = s.tabs;
-        let closed = s.closed;
-        if (tabs.length >= MAX_TABS) {
-          // The tab longest unseen makes room, unless it is at work.
-          const victim = tabs.filter((x) => x.id !== s.active && !x.busy).sort((x, y) => x.used - y.used)[0];
-          if (!victim) return;
-          tabs = tabs.filter((x) => x.id !== victim.id);
-          closed = [{ url: victim.url, title: victim.title }, ...closed].slice(0, CLOSED_MAX);
-        }
-        const tab = fresh(url, focus ? Date.now() : 0, team);
-        const at = tabs.findIndex((x) => x.id === s.active) + 1;
-        tabs = [...tabs.slice(0, at), tab, ...tabs.slice(at)];
+        const made = insert(s, url, focus ? Date.now() : 0, after);
+        if (!made) return;
         if (focus) {
           leave();
-          commit({ tabs, active: tab.id, closed }, { url, mode: 'push' });
-        } else commit({ ...s, tabs, closed });
+          commit({ tabs: made.tabs, active: made.tab.id, closed: made.closed }, { url, mode: 'push' });
+        } else commit({ ...s, tabs: made.tabs, closed: made.closed });
+      },
+      go(fromId, url, options) {
+        const s = ref.current;
+        const from = s.tabs.find((x) => x.id === (fromId ?? s.active));
+        if (options.tab || !from) {
+          a.open(url, !from || options.tab !== 'background');
+          return;
+        }
+        if (options.silent || options.replace) {
+          a.move(from.id, url, options);
+          return;
+        }
+        const key = tabKey(url);
+        // A page left behind that goes somewhere (a draft finished) does not take the screen: its tab says so.
+        const focus = from.id === s.active;
+        if (from.key === key) {
+          if (from.busy && identity(url) !== identity(from.url)) a.open(url, focus);
+          else a.move(from.id, url, options);
+          return;
+        }
+        const same = lastOf(s.tabs, key);
+        if (!same) {
+          a.open(url, focus);
+          return;
+        }
+        const otherPage = identity(url) !== identity(same.url);
+        if (same.busy && otherPage) {
+          a.open(url, focus);
+          return;
+        }
+        if (focus) a.activate(same.id);
+        // A link with its own filters (an area of the library, a draft) moves the tab there; a plain one finds it as it was left.
+        if (otherPage || (searchOf(url) && url !== same.url)) a.move(same.id, url, { replace: true });
       },
       show(url) {
-        const same = ref.current.tabs.find((x) => identity(x.url) === identity(url));
+        const same = lastOf(ref.current.tabs, tabKey(url));
         if (same) a.activate(same.id);
         else a.open(url, true);
       },
-      close(id) {
+      close(id, remember = true) {
         const s = ref.current;
         const i = s.tabs.findIndex((x) => x.id === id);
         const tab = s.tabs[i];
         if (!tab) return;
-        if (tab.busy && !confirm(t('tabs.closeBusy', { title: tab.title }))) return;
-        const closed = [{ url: tab.url, title: tab.title }, ...s.closed].slice(0, CLOSED_MAX);
+        if (remember && tab.busy && !confirm(t('tabs.closeBusy', { title: tab.title }))) return;
+        const closed = remember ? remembered([tab], s.closed) : s.closed;
         const tabs = s.tabs.filter((x) => x.id !== id);
         scrolls.current.delete(id);
         if (!tabs.length) {
@@ -276,25 +390,55 @@ export function TabHost({ team, render }: { team: string; render: (loc: Location
           commit({ ...s, tabs, closed });
           return;
         }
-        const next = tabs[Math.min(i, tabs.length - 1)] as Tab;
-        commit({ tabs: front({ ...s, tabs }, next.id), active: next.id, closed }, { url: next.url, mode: 'push' });
+        // The one to its right comes forward, or the one to its left at the end of the row.
+        const next = (tabs[i] ?? tabs[i - 1]) as Tab;
+        commit({ tabs: seen(tabs, next.id), active: next.id, closed }, { url: next.url, mode: 'push' });
       },
-      closeOthers() {
-        const s = ref.current;
-        const gone = s.tabs.filter((x) => x.id !== s.active && !x.busy);
-        if (!gone.length) return;
-        commit({
-          ...s,
-          tabs: s.tabs.filter((x) => x.id === s.active || x.busy),
-          closed: [...gone.map((x) => ({ url: x.url, title: x.title })), ...s.closed].slice(0, CLOSED_MAX),
-        });
+      closeOthers(id) {
+        closeWhere((x) => x.id === id, id);
       },
-      reopen(index) {
+      closeRight(id) {
+        const at = ref.current.tabs.findIndex((x) => x.id === id);
+        if (at >= 0) closeWhere((_x, i) => i <= at, id);
+      },
+      reopen() {
         const s = ref.current;
-        const item = s.closed[index];
+        const [item, ...rest] = s.closed;
         if (!item) return;
-        commit({ ...s, closed: s.closed.filter((_x, j) => j !== index) });
-        a.open(item.url, true);
+        const made = insert({ ...s, closed: rest }, item.url, Date.now(), undefined, item.title);
+        if (!made) return;
+        const tab = { ...made.tab, pinned: item.pinned };
+        leave();
+        commit({ tabs: ordered(made.tabs.map((x) => (x.id === tab.id ? tab : x))), active: tab.id, closed: made.closed }, { url: tab.url, mode: 'push' });
+      },
+      duplicate(id) {
+        const s = ref.current;
+        const tab = s.tabs.find((x) => x.id === id);
+        if (!tab) return;
+        const made = insert(s, tab.url, Date.now(), id, tab.title);
+        if (!made) return;
+        leave();
+        commit({ tabs: made.tabs, active: made.tab.id, closed: made.closed }, { url: tab.url, mode: 'push' });
+      },
+      pin(id, on) {
+        const s = ref.current;
+        const tab = s.tabs.find((x) => x.id === id);
+        if (!tab || tab.pinned === on) return;
+        const rest = s.tabs.filter((x) => x.id !== id);
+        // Pinned, it goes last among the pinned; unpinned, first among the others: next to where it was.
+        commit({ ...s, tabs: [...rest.filter((x) => x.pinned), { ...tab, pinned: on }, ...rest.filter((x) => !x.pinned)] });
+      },
+      reorder(id, to) {
+        const s = ref.current;
+        const tab = s.tabs.find((x) => x.id === id);
+        if (!tab) return;
+        const rest = s.tabs.filter((x) => x.id !== id);
+        const pinned = rest.filter((x) => x.pinned).length;
+        let at = Math.max(0, Math.min(to, rest.length));
+        at = tab.pinned ? Math.min(at, pinned) : Math.max(at, pinned);
+        const tabs = [...rest.slice(0, at), tab, ...rest.slice(at)];
+        if (tabs.every((x, i) => x === s.tabs[i])) return;
+        commit({ ...s, tabs });
       },
       setTitle(id, title) {
         const s = ref.current;
@@ -309,27 +453,9 @@ export function TabHost({ team, render }: { team: string; render: (loc: Location
         const attention = !busy && s.active !== id ? true : tab.attention;
         commit({ ...s, tabs: s.tabs.map((x) => (x.id === id ? { ...x, busy, attention } : x)) });
       },
-      // Going somewhere from outside the pages: the sidebar, the search, the browser's back button.
+      // Going somewhere from outside the pages: the sidebar, the search.
       host(url, options = {}) {
-        const s = ref.current;
-        if (options.tab) {
-          a.open(url, options.tab === 'focus');
-          return;
-        }
-        const current = s.tabs.find((x) => x.id === s.active);
-        if (!current) return;
-        if (options.silent || options.replace) {
-          a.move(current.id, url, options);
-          return;
-        }
-        const same = s.tabs.find((x) => identity(x.url) === identity(url));
-        if (same && same.id === current.id) a.move(current.id, url, options);
-        else if (same) {
-          a.activate(same.id);
-          // A link with its own filters (an area of the library) moves the tab there; a plain one keeps it as it was.
-          if (searchOf(url)) a.move(same.id, url, { replace: true });
-        } else if (current.busy) a.open(url, true);
-        else a.move(current.id, url, options);
+        a.go(null, url, options);
       },
     };
     return a;
@@ -340,21 +466,35 @@ export function TabHost({ team, render }: { team: string; render: (loc: Location
     return () => setNavigationHost(null);
   }, [actions]);
 
-  // The browser's back and forward buttons: the tab that was at that address comes forward, or the one in front goes there.
+  // The browser's back and forward buttons: the tab that was at that address comes forward, or the tab of
+  // that part of the app goes there, or a new one opens for it.
   useEffect(() => {
     const onPop = () => {
       const url = here();
       const s = ref.current;
-      const match = s.tabs.find((x) => x.url === url);
-      if (match) {
-        if (match.id !== s.active) {
-          scrolls.current.set(s.active, window.scrollY);
-          ref.current = { ...s, active: match.id, tabs: s.tabs.map((x) => (x.id === match.id ? { ...x, used: Date.now(), attention: false } : x)) };
-          setState(ref.current);
+      const box = scroller();
+      if (box) scrolls.current.set(s.active, box.scrollTop);
+      const exact = s.tabs.find((x) => x.url === url);
+      const target = exact ?? lastOf(s.tabs, tabKey(url), true);
+      let tabs: Tab[];
+      let id: string;
+      if (target) {
+        id = target.id;
+        tabs = s.tabs.map((x) =>
+          x.id === id
+            ? { ...x, used: Date.now(), attention: false, ...(exact ? {} : { url, view: url, title: identity(url) === identity(x.view) ? x.title : defaultTitle(url, team) }) }
+            : x,
+        );
+      } else {
+        const tab = fresh(url, Date.now(), team);
+        id = tab.id;
+        tabs = [...s.tabs, tab];
+        if (tabs.length > MAX_TABS) {
+          const victim = tabs.filter((x) => x.id !== s.active && x.id !== id && !x.busy && !x.pinned).sort((x, y) => x.used - y.used)[0];
+          if (victim) tabs = tabs.filter((x) => x !== victim);
         }
-        return;
       }
-      ref.current = { ...s, tabs: s.tabs.map((x) => (x.id === s.active ? { ...x, url, view: url, title: identity(url) === identity(x.view) ? x.title : defaultTitle(url, team) } : x)) };
+      ref.current = { ...s, tabs, active: id };
       setState(ref.current);
     };
     window.addEventListener('popstate', onPop);
@@ -364,13 +504,13 @@ export function TabHost({ team, render }: { team: string; render: (loc: Location
   useEffect(() => {
     try {
       localStorage.setItem(
-        key,
-        JSON.stringify({ tabs: state.tabs.map((x) => ({ id: x.id, url: x.url, title: x.title })), active: state.active, closed: state.closed }),
+        storeKey(team),
+        JSON.stringify({ tabs: state.tabs.map((x) => ({ id: x.id, url: x.url, title: x.title, pinned: x.pinned })), active: state.active, closed: state.closed }),
       );
     } catch {
       // Storage blocked: the tabs last for this visit.
     }
-  }, [key, state]);
+  }, [team, state]);
 
   const activeTab = state.tabs.find((x) => x.id === state.active);
   useEffect(() => {
@@ -378,10 +518,15 @@ export function TabHost({ team, render }: { team: string; render: (loc: Location
     document.title = title && pathOf(activeTab.url) !== '/' ? `${title} · ${t('app.name')}` : t('app.name');
   }, [activeTab?.title, activeTab?.url]);
 
-  // Each tab comes back where it was scrolled to.
+  // Each tab comes back where it was scrolled to; another page in the same tab starts at the top.
+  const shown = useRef({ id: '', view: '' });
   useLayoutEffect(() => {
-    window.scrollTo(0, scrolls.current.get(state.active) ?? 0);
-  }, [state.active]);
+    const box = scroller();
+    const view = activeTab?.view ?? '';
+    if (box && shown.current.id !== state.active) box.scrollTop = scrolls.current.get(state.active) ?? 0;
+    else if (box && identity(shown.current.view) !== identity(view)) box.scrollTop = 0;
+    shown.current = { id: state.active, view };
+  }, [state.active, activeTab?.view]);
 
   // A page per tab, made once per address, so a page does not draw again when another tab changes.
   const locations = useRef(new Map<string, Location>());
@@ -400,8 +545,8 @@ export function TabHost({ team, render }: { team: string; render: (loc: Location
   for (const x of [...state.tabs].filter((y) => y.used > 0 && y.id !== state.active).sort((p, q) => q.used - p.used).slice(0, KEEP_ALIVE)) alive.add(x.id);
 
   return (
-    <div className="tab-host" data-strip={state.tabs.length > 1 ? '' : undefined}>
-      {state.tabs.length > 1 && <TabStrip state={state} actions={actions} />}
+    <div className="tab-host">
+      {bar.slot && createPortal(<TabBar state={state} actions={actions} onNew={() => bar.search(true)} />, bar.slot)}
       {state.tabs
         .filter((x) => alive.has(x.id))
         .map((x) => (
@@ -413,22 +558,16 @@ export function TabHost({ team, render }: { team: string; render: (loc: Location
 
 const TabPage = memo(function TabPage(props: { id: string; active: boolean; loc: Location; view: string; actions: Actions; render: (loc: Location) => ReactNode }) {
   const { id, active, loc, actions } = props;
-  const go = useMemo<Navigate>(
-    () =>
-      (url, options = {}) => {
-        if (options.tab) actions.open(url, options.tab === 'focus');
-        else actions.move(id, url, options);
-      },
-    [id, actions],
-  );
+  const go = useMemo<Navigate>(() => (url, options = {}) => actions.go(id, url, options), [id, actions]);
   const scope = useMemo(() => ({ loc, go }), [loc, go]);
   // Stable whether the tab is in front or behind, so a page's effects do not run again when it moves.
   const calls = useMemo(
     () => ({
       setTitle: (title: string) => actions.setTitle(id, title),
       setBusy: (busy: boolean) => actions.setBusy(id, busy),
-      open: actions.open,
+      open: (url: string, focus: boolean) => actions.open(url, focus),
       show: actions.show,
+      close: () => actions.close(id, false),
     }),
     [id, actions],
   );
@@ -444,39 +583,157 @@ const TabPage = memo(function TabPage(props: { id: string; active: boolean; loc:
   );
 });
 
-function TabStrip({ state, actions }: { state: State; actions: Actions }) {
-  const list = useRef<HTMLDivElement>(null);
+const statusOf = (tab: Tab) => (tab.busy ? t('tabs.busy') : tab.attention ? t('tabs.attention') : '');
 
-  // The tab in front stays in view when the strip scrolls.
+/** A tab's icon: its part of the app in its colour, or the spinner while the assistant works in it. */
+function TabIcon({ tab }: { tab: Tab }) {
+  const look = moduleOf(pathOf(tab.url));
+  return (
+    <span className="wtab-ico" style={hueStyle(look.hue)} aria-hidden="true">
+      <Icon icon={tab.busy ? LoaderCircle : look.icon} className={tab.busy ? 'spin' : undefined} />
+    </span>
+  );
+}
+
+function TabBar({ state, actions, onNew }: { state: State; actions: Actions; onNew: () => void }) {
+  const box = useRef<HTMLDivElement>(null);
+  const more = useRef<HTMLDivElement>(null);
+  const [width, setWidth] = useState(0);
+  /** The list of all tabs opens to the left of its button when there is no room for it on the right. */
+  const [openLeft, setOpenLeft] = useState(false);
+  const [menu, setMenu] = useState<{ id: string; x: number; y: number } | null>(null);
+  const [drag, setDrag] = useState<string | null>(null);
+  const [drop, setDrop] = useState<{ id: string; side: 'before' | 'after' } | null>(null);
+
+  useLayoutEffect(() => {
+    const el = box.current;
+    if (!el) return;
+    const measure = () => setWidth(el.clientWidth);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+
+  // Titles are measured in the app's font: once it has loaded, measure again.
+  const [, refit] = useState(0);
   useEffect(() => {
-    list.current?.querySelector<HTMLElement>('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-  }, [state.active]);
+    let live = true;
+    void document.fonts?.ready.then(() => live && refit((n) => n + 1));
+    return () => {
+      live = false;
+    };
+  }, []);
 
-  const onKey = (e: ReactKeyboardEvent, i: number) => {
-    const step = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0;
-    if (e.key === 'Delete') {
+  useLayoutEffect(() => {
+    const r = more.current?.getBoundingClientRect();
+    const left = Boolean(r && r.width && r.left + 340 > window.innerWidth);
+    if (left !== openLeft) setOpenLeft(left);
+  });
+
+  // The tabs that fit whole, in order; the rest wait in "+N", with the one in front always in view.
+  const pinned = state.tabs.filter((x) => x.pinned);
+  const loose = state.tabs.filter((x) => !x.pinned);
+  const room = width - CONTROLS - pinned.length * (PINNED_WIDTH + GAP);
+  let shown = loose;
+  if (width) {
+    const widths = new Map(loose.map((x) => [x.id, tabWidth(x.title, x.id === state.active)]));
+    const sum = (list: Tab[]) => list.reduce((n, x) => n + (widths.get(x.id) ?? 0) + GAP, 0);
+    shown = [];
+    for (const x of loose) {
+      if (sum([...shown, x]) > room) break;
+      shown.push(x);
+    }
+    const front = loose.find((x) => x.id === state.active);
+    if (front && !shown.includes(front)) {
+      while (shown.length && sum([...shown, front]) > room) shown.pop();
+      shown.push(front);
+    }
+  }
+  const hidden = loose.filter((x) => !shown.includes(x));
+  const visible = [...pinned, ...shown];
+
+  const focusTab = (id: string) => requestAnimationFrame(() => document.getElementById(`tab-${id}`)?.focus());
+
+  const onKey = (e: ReactKeyboardEvent<HTMLButtonElement>, tab: Tab) => {
+    if (e.altKey && e.shiftKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
       e.preventDefault();
-      actions.close(state.tabs[i]?.id ?? '');
+      const at = state.tabs.findIndex((x) => x.id === tab.id);
+      actions.reorder(tab.id, at + (e.key === 'ArrowRight' ? 1 : -1));
+      focusTab(tab.id);
       return;
     }
-    if (!step) return;
+    if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) {
+      e.preventDefault();
+      const r = e.currentTarget.getBoundingClientRect();
+      setMenu({ id: tab.id, x: r.left, y: r.bottom + 6 });
+      return;
+    }
+    if (e.key === 'Delete') {
+      e.preventDefault();
+      actions.close(tab.id);
+      return;
+    }
+    const i = visible.indexOf(tab);
+    const j = e.key === 'ArrowRight' ? i + 1 : e.key === 'ArrowLeft' ? i - 1 : e.key === 'Home' ? 0 : e.key === 'End' ? visible.length - 1 : null;
+    if (j === null) return;
     e.preventDefault();
-    const next = state.tabs[(i + step + state.tabs.length) % state.tabs.length];
+    const next = visible[(j + visible.length) % visible.length];
     if (!next) return;
     actions.activate(next.id);
-    requestAnimationFrame(() => document.getElementById(`tab-${next.id}`)?.focus());
+    focusTab(next.id);
   };
 
+  const onDragOver = (e: ReactDragEvent<HTMLDivElement>, tab: Tab) => {
+    if (!drag || drag === tab.id) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'move';
+    const r = e.currentTarget.getBoundingClientRect();
+    const side = e.clientX < r.left + r.width / 2 ? 'before' : 'after';
+    if (drop?.id !== tab.id || drop.side !== side) setDrop({ id: tab.id, side });
+  };
+  const onDrop = (e: ReactDragEvent<HTMLDivElement>, tab: Tab) => {
+    e.preventDefault();
+    if (drag && drop && drag !== tab.id) {
+      const rest = state.tabs.filter((x) => x.id !== drag);
+      actions.reorder(drag, rest.findIndex((x) => x.id === tab.id) + (drop.side === 'after' ? 1 : 0));
+    }
+    setDrag(null);
+    setDrop(null);
+  };
+
+  const front = state.tabs.find((x) => x.id === state.active);
+
   return (
-    <div className="tabstrip">
-      <div className="tabstrip-list" role="tablist" aria-label={t('tabs.label')} ref={list}>
-        {state.tabs.map((tab, i) => {
+    <div className="tabbar" ref={box}>
+      <div className="tabbar-list" role="tablist" aria-label={t('tabs.label')}>
+        {visible.map((tab) => {
           const on = tab.id === state.active;
-          const status = tab.busy ? t('tabs.busy') : tab.attention ? t('tabs.attention') : '';
+          const status = statusOf(tab);
+          const label = status ? `${tab.title} · ${status}` : tab.title;
           return (
             <div
               key={tab.id}
-              className={`tabstrip-tab${on ? ' on' : ''}`}
+              className="wtab"
+              data-on={on ? '' : undefined}
+              data-pinned={tab.pinned ? '' : undefined}
+              data-drop={drop?.id === tab.id ? drop.side : undefined}
+              data-dragging={drag === tab.id ? '' : undefined}
+              draggable
+              onDragStart={(e) => {
+                setDrag(tab.id);
+                e.dataTransfer.effectAllowed = 'move';
+                e.dataTransfer.setData('text/plain', tab.title);
+              }}
+              onDragOver={(e) => onDragOver(e, tab)}
+              onDragLeave={(e) => {
+                if (!e.currentTarget.contains(e.relatedTarget as Node | null) && drop?.id === tab.id) setDrop(null);
+              }}
+              onDrop={(e) => onDrop(e, tab)}
+              onDragEnd={() => {
+                setDrag(null);
+                setDrop(null);
+              }}
               onAuxClick={(e) => {
                 if (e.button !== 1) return;
                 e.preventDefault();
@@ -489,86 +746,245 @@ function TabStrip({ state, actions }: { state: State; actions: Actions }) {
                 id={`tab-${tab.id}`}
                 aria-selected={on}
                 aria-controls={`tabpanel-${tab.id}`}
+                aria-label={tab.pinned ? label : undefined}
                 tabIndex={on ? 0 : -1}
-                className="tabstrip-main"
-                title={status ? `${tab.title} · ${status}` : tab.title}
+                className="wtab-main"
+                title={label}
                 onClick={() => actions.activate(tab.id)}
-                onKeyDown={(e) => onKey(e, i)}
+                onKeyDown={(e) => onKey(e, tab)}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  setMenu({ id: tab.id, x: e.clientX, y: e.clientY });
+                }}
               >
-                <Icon icon={tab.busy ? LoaderCircle : iconOf(tab.url)} className={tab.busy ? 'spin' : undefined} />
-                <span className="tabstrip-title">{tab.title}</span>
-                {status && <span className="sr-only">{`, ${status}`}</span>}
-                {tab.attention && !tab.busy && <span className="tabstrip-dot" aria-hidden="true" />}
+                <TabIcon tab={tab} />
+                {!tab.pinned && <span className="wtab-title">{tab.title}</span>}
+                {status && !tab.pinned && <span className="sr-only">{`, ${status}`}</span>}
+                {tab.attention && !tab.busy && <span className="wtab-dot" aria-hidden="true" />}
               </button>
-              <button type="button" className="tabstrip-close" tabIndex={-1} aria-label={t('tabs.close', { title: tab.title })} title={t('tabs.close', { title: tab.title })} onClick={() => actions.close(tab.id)}>
-                <Icon icon={X} />
-              </button>
+              {!tab.pinned && (
+                <button type="button" className="wtab-close" tabIndex={-1} aria-label={t('tabs.close', { title: tab.title })} title={t('tabs.close', { title: tab.title })} onClick={() => actions.close(tab.id)}>
+                  <Icon icon={X} />
+                </button>
+              )}
             </div>
           );
         })}
       </div>
-      <button type="button" className="btn btn-icon btn-ghost tabstrip-new" title={t('tabs.new')} aria-label={t('tabs.new')} onClick={() => actions.open('/', true)}>
+      <div className="tabbar-more-wrap" ref={more}>
+        <Popover
+          className={`tabbar-btn${hidden.length ? ' tabbar-more' : ''}`}
+          title={hidden.length ? t('tabs.hidden', { count: hidden.length }) : t('tabs.more')}
+          label={
+            <>
+              {hidden.length > 0 && <span className="tnum">+{hidden.length}</span>}
+              <Icon icon={ChevronDown} />
+            </>
+          }
+          role="dialog"
+          panelClass="menu tabs-menu"
+          align={openLeft ? 'end' : 'start'}
+        >
+          {(close) => <AllTabs state={state} actions={actions} hidden={hidden} close={close} />}
+        </Popover>
+      </div>
+      <button type="button" className="tabbar-btn" title={t('tabs.newHint')} aria-label={t('tabs.new')} onClick={onNew}>
         <Icon icon={Plus} />
       </button>
-      <Popover className="btn btn-icon btn-ghost" title={t('tabs.more')} label={<Icon icon={ChevronDown} />} role="menu" panelClass="menu tabs-menu" align="end">
-        {(close) => (
-          <>
-            <p className="menu-label">{t('tabs.open')}</p>
-            {state.tabs.map((tab) => (
-              <button
-                key={tab.id}
-                type="button"
-                role="menuitemradio"
-                aria-checked={tab.id === state.active}
-                className="menu-item"
-                onClick={() => {
-                  close();
-                  actions.activate(tab.id);
-                }}
-              >
-                <Icon icon={tab.busy ? LoaderCircle : iconOf(tab.url)} className={tab.busy ? 'spin' : undefined} />
-                <span className="ellipsis">{tab.title}</span>
-                {tab.attention && !tab.busy && <span className="tabstrip-dot" aria-hidden="true" />}
-              </button>
-            ))}
-            {state.closed.length > 0 && (
-              <>
-                <hr className="menu-sep" />
-                <p className="menu-label">{t('tabs.closed')}</p>
-                {state.closed.slice(0, 5).map((c, i) => (
-                  <button
-                    key={`${c.url}-${i}`}
-                    type="button"
-                    role="menuitem"
-                    className="menu-item"
-                    onClick={() => {
-                      close();
-                      actions.reopen(i);
-                    }}
-                  >
-                    <Icon icon={RotateCcw} />
-                    <span className="ellipsis">{c.title}</span>
-                  </button>
-                ))}
-              </>
-            )}
-            <hr className="menu-sep" />
+
+      {front && (
+        <Popover
+          className="tab-switch"
+          role="dialog"
+          panelClass="menu tabs-menu tab-switch-panel"
+          align="start"
+          label={
+            <>
+              <TabIcon tab={front} />
+              <span className="wtab-title">{front.title}</span>
+              <span className="tab-switch-count tnum" aria-label={t('tabs.switch', { count: state.tabs.length })}>
+                {state.tabs.length}
+              </span>
+              <Icon icon={ChevronDown} />
+            </>
+          }
+        >
+          {(close) => <AllTabs state={state} actions={actions} hidden={[]} close={close} phone onNew={onNew} />}
+        </Popover>
+      )}
+
+      {menu && <TabMenu state={state} actions={actions} at={menu} onClose={() => setMenu(null)} />}
+    </div>
+  );
+}
+
+/** Every open tab, to find one by its name (and those that did not fit), then the ones closed lately. */
+function AllTabs(props: { state: State; actions: Actions; hidden: Tab[]; close: () => void; phone?: boolean; onNew?: () => void }) {
+  const { state, actions, close } = props;
+  const [q, setQ] = useState('');
+  const norm = (s: string) => s.normalize('NFD').replace(/\p{Diacritic}/gu, '').toLowerCase();
+  const needle = norm(q.trim());
+  // The ones out of sight first: those are why the list was opened.
+  const list = [...props.hidden, ...state.tabs.filter((x) => !props.hidden.includes(x))].filter((x) => !needle || norm(x.title).includes(needle));
+  const others = state.tabs.some((x) => x.id !== state.active && !x.pinned && !x.busy);
+  return (
+    <>
+      {state.tabs.length > 5 && (
+        <div className="search-field tabs-menu-search">
+          <Icon icon={Search} />
+          <input value={q} onChange={(e) => setQ(e.target.value)} placeholder={t('tabs.search')} aria-label={t('tabs.search')} />
+        </div>
+      )}
+      <p className="menu-label">{t('tabs.open')}</p>
+      <ul className="tabs-menu-list">
+        {list.map((tab) => (
+          <li key={tab.id} className="tabs-menu-row" data-on={tab.id === state.active ? '' : undefined}>
             <button
               type="button"
-              role="menuitem"
               className="menu-item"
-              disabled={state.tabs.length < 2}
+              aria-current={tab.id === state.active ? 'true' : undefined}
               onClick={() => {
                 close();
-                actions.closeOthers();
+                actions.activate(tab.id);
               }}
             >
-              <Icon icon={X} />
-              <span>{t('tabs.closeOthers')}</span>
+              <TabIcon tab={tab} />
+              <span className="ellipsis">{tab.title}</span>
+              {tab.pinned && <Icon icon={Pin} className="tabs-menu-pin" />}
+              {tab.attention && !tab.busy && <span className="wtab-dot" aria-hidden="true" />}
             </button>
-          </>
-        )}
-      </Popover>
-    </div>
+            {(props.phone || !tab.pinned) && (
+              <button type="button" className="btn btn-icon btn-ghost btn-small" aria-label={t('tabs.close', { title: tab.title })} title={t('tabs.close', { title: tab.title })} onClick={() => actions.close(tab.id)}>
+                <Icon icon={X} />
+              </button>
+            )}
+          </li>
+        ))}
+        {list.length === 0 && <li className="menu-note">{t('tabs.none')}</li>}
+      </ul>
+      {!needle && state.closed.length > 0 && (
+        <>
+          <hr className="menu-sep" />
+          <button
+            type="button"
+            className="menu-item"
+            onClick={() => {
+              close();
+              actions.reopen();
+            }}
+          >
+            <Icon icon={RotateCcw} />
+            <span className="ellipsis">{t('tabs.reopenNamed', { title: state.closed[0]?.title ?? '' })}</span>
+          </button>
+        </>
+      )}
+      <hr className="menu-sep" />
+      {props.onNew && (
+        <button
+          type="button"
+          className="menu-item"
+          onClick={() => {
+            close();
+            props.onNew?.();
+          }}
+        >
+          <Icon icon={Plus} />
+          <span>{t('tabs.new')}</span>
+        </button>
+      )}
+      <button
+        type="button"
+        className="menu-item"
+        disabled={!others}
+        onClick={() => {
+          close();
+          actions.closeOthers(state.active);
+        }}
+      >
+        <Icon icon={X} />
+        <span>{t('tabs.closeOthers')}</span>
+      </button>
+    </>
+  );
+}
+
+/** What can be done with one tab: right click, the menu key or Shift+F10 on it. */
+function TabMenu({ state, actions, at, onClose }: { state: State; actions: Actions; at: { id: string; x: number; y: number }; onClose: () => void }) {
+  const panel = useRef<HTMLDivElement>(null);
+  const [place, setPlace] = useState({ left: at.x, top: at.y });
+  const tab = state.tabs.find((x) => x.id === at.id);
+  const index = state.tabs.findIndex((x) => x.id === at.id);
+
+  // Inside the window, and the keyboard on its first item.
+  useLayoutEffect(() => {
+    const el = panel.current;
+    if (!el) return;
+    const r = el.getBoundingClientRect();
+    setPlace({ left: Math.max(8, Math.min(at.x, window.innerWidth - r.width - 8)), top: Math.max(8, Math.min(at.y, window.innerHeight - r.height - 8)) });
+    el.querySelector<HTMLElement>('[role="menuitem"]:not(:disabled)')?.focus();
+  }, [at.x, at.y]);
+
+  useEffect(() => {
+    const back = () => document.getElementById(`tab-${at.id}`)?.focus();
+    const onDown = (e: PointerEvent) => {
+      if (!panel.current?.contains(e.target as Node)) onClose();
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' || e.key === 'Tab') {
+        e.preventDefault();
+        onClose();
+        back();
+      }
+    };
+    const away = () => onClose();
+    document.addEventListener('pointerdown', onDown, true);
+    document.addEventListener('keydown', onKey);
+    window.addEventListener('blur', away);
+    window.addEventListener('resize', away);
+    return () => {
+      document.removeEventListener('pointerdown', onDown, true);
+      document.removeEventListener('keydown', onKey);
+      window.removeEventListener('blur', away);
+      window.removeEventListener('resize', away);
+    };
+  }, [at.id, onClose]);
+
+  if (!tab) return null;
+  const closable = (x: Tab) => !x.pinned && !x.busy;
+  const item = (label: string, icon: typeof X, run: () => void, disabled = false) => (
+    <button
+      type="button"
+      role="menuitem"
+      className="menu-item"
+      disabled={disabled}
+      onClick={() => {
+        onClose();
+        run();
+      }}
+    >
+      <Icon icon={icon} />
+      <span>{label}</span>
+    </button>
+  );
+  const onKey = (e: ReactKeyboardEvent) => {
+    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+    e.preventDefault();
+    const items = Array.from(panel.current?.querySelectorAll<HTMLElement>('[role="menuitem"]:not(:disabled)') ?? []);
+    const i = items.indexOf(document.activeElement as HTMLElement);
+    items[(i + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length]?.focus();
+  };
+
+  return createPortal(
+    <div ref={panel} className="menu tab-menu" role="menu" aria-label={t('tabs.menu', { title: tab.title })} style={place} onKeyDown={onKey}>
+      {item(tab.pinned ? t('tabs.unpin') : t('tabs.pin'), tab.pinned ? PinOff : Pin, () => actions.pin(tab.id, !tab.pinned))}
+      {item(t('tabs.duplicate'), Copy, () => actions.duplicate(tab.id), state.tabs.length >= MAX_TABS)}
+      <hr className="menu-sep" />
+      {item(t('tabs.closeTab'), X, () => actions.close(tab.id))}
+      {item(t('tabs.closeOthers'), X, () => actions.closeOthers(tab.id), !state.tabs.some((x) => x.id !== tab.id && closable(x)))}
+      {item(t('tabs.closeRight'), ArrowRightToLine, () => actions.closeRight(tab.id), !state.tabs.slice(index + 1).some(closable))}
+      <hr className="menu-sep" />
+      {item(t('tabs.reopen'), RotateCcw, () => actions.reopen(), state.closed.length === 0)}
+    </div>,
+    document.body,
   );
 }

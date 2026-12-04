@@ -58,9 +58,9 @@ import { kindOf, SelectionCard, selectionLabel } from './SelectionCard';
 import { HistoryPanel } from './HistoryPanel';
 import { relativeTime, t, type MessageKey } from '../i18n';
 import { Link, useLocation, useNavigate } from '../router';
-import { useTabActive, useTabTitle } from '../tabs';
+import { useTab, useTabActive, useTabTitle } from '../tabs';
 import { rememberDashboard, useShell } from '../shell';
-import { Icon, Popover } from '../ui';
+import { Icon, Popover, scrollToPoint } from '../ui';
 
 const PRESETS = ['today', 'yesterday', 'last_7_days', 'last_30_days', 'this_month', 'last_month', 'this_year', 'custom'] as const;
 
@@ -190,8 +190,8 @@ export function DashboardFrame({
   /** The frame drew the page as a PNG (a data URL), or could not. */
   onSnapshot?: ((url: string | null) => void) | undefined;
   onRequest: (r: FrameRequest) => void;
-  /** The frame drew a marked block at this height of the page. */
-  onFocus?: (pageTop: number) => void;
+  /** The frame drew a marked block this far from the top of the window; frame is the iframe. */
+  onFocus?: (viewportTop: number, frame: HTMLElement) => void;
   /** Selection mode: a click selects instead of acting. */
   selecting: boolean;
   /** Edit mode: texts can be typed over and blocks arranged. */
@@ -220,7 +220,7 @@ export function DashboardFrame({
       if (msg?.type === 'height' && typeof msg.height === 'number') setHeight(Math.min(Math.max(msg.height, 120), 30_000));
       const top = (msg as { top?: unknown } | null)?.top;
       if (msg?.type === 'focus' && typeof top === 'number' && Number.isFinite(top)) {
-        focus.current?.(ref.current.getBoundingClientRect().top + window.scrollY + top);
+        focus.current?.(ref.current.getBoundingClientRect().top + top, ref.current);
       }
       if (msg?.type === 'select') {
         const s = frameSelection((msg as { selection?: unknown }).selection);
@@ -496,6 +496,7 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
   const { query } = useLocation();
   const navigate = useNavigate();
   /** In front: a page left behind in a tab neither scrolls the window nor answers keys. */
+  const workspaceTab = useTab();
   const active = useTabActive();
   const shell = useShell();
   // draft, an earlier version by number (editors), or by default the published one.
@@ -691,10 +692,10 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
     } else setDashReload((n) => n + 1);
   };
 
-  const scrollToChange = (pageTop: number) => {
+  const scrollToChange = (viewportTop: number, frame: HTMLElement) => {
     if (!focusPending.current || !active) return;
     focusPending.current = false;
-    window.scrollTo({ top: Math.max(pageTop - 110, 0), behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+    scrollToPoint(frame, viewportTop - 110);
   };
 
   const chatContext = (): ChatContext => ({
@@ -878,6 +879,8 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
       await api.deleteDashboard(name);
       shell.refreshLibrary();
       navigate('/?scope=archived');
+      // The dashboard is gone: its tab goes with it.
+      workspaceTab?.close();
     });
   };
   const showSwitch = dash.published && dash.can_edit && (dash.unpublished_changes || dash.version.kind === 'history');
