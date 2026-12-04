@@ -157,7 +157,7 @@ input[type='date'] { padding: 0 8px; }
 
 /* Administration */
 .row.spread { justify-content: space-between; }
-.page > .seg { align-self: flex-start; max-width: 100%; overflow-x: auto; }
+.page > .seg { align-self: flex-start; max-width: 100%; flex-wrap: wrap; }
 .full { flex-basis: 100%; }
 .field-button { align-self: flex-end; }
 .subhead { font-size: 13px; font-weight: 600; color: var(--muted); margin: 4px 0 0; }
