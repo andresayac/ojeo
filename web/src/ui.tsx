@@ -345,9 +345,8 @@ export function Popover(props: {
   /** Accessible name, when it should differ from the tooltip (or there is none). */
   ariaLabel?: string;
   className?: string;
-  /** Where the panel opens, relative to the button. */
+  /** Where the panel opens, below the button: from its start or its end. */
   align?: 'start' | 'end';
-  side?: 'below' | 'above' | 'right';
   panelClass?: string;
   role?: 'menu' | 'dialog';
   disabled?: boolean;
@@ -423,7 +422,7 @@ export function Popover(props: {
       {open && (
         <div
           id={id}
-          className={`pop-panel ${props.panelClass ?? 'menu'} align-${props.align ?? 'end'} side-${props.side ?? 'below'}`}
+          className={`pop-panel ${props.panelClass ?? 'menu'} align-${props.align ?? 'end'} side-below`}
           role={props.role ?? 'menu'}
           onKeyDown={onPanelKey}
         >
