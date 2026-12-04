@@ -1,6 +1,6 @@
 {
   "name": "core",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "title": "Core components",
   "description": "Key figures, bar and line charts, tables and hierarchical breakdowns. Built in and available to every team.",
   "entry": "index.js",
@@ -318,6 +318,19 @@
           "type": "condition",
           "of": "data",
           "description": "Rows that match are totals: shown at the bottom in bold, never sorted or searched, e.g. is_total == 1."
+        },
+        "totals": {
+          "type": "columns",
+          "of": "data",
+          "description": "Adds a total row: these columns are added up over the rows shown (after search). Include hidden columns that compare or ratios need, e.g. spend_prev."
+        },
+        "ratios": {
+          "type": "string",
+          "description": "Total row cells computed from the sums, e.g. \"ctr=clicks/impressions*100, cpc=spend/clicks\". Each name is a column."
+        },
+        "totals-label": {
+          "type": "string",
+          "description": "Text of the total row's first cell; {n} is the number of rows, e.g. \"Total ({n} campaigns)\"."
         }
       },
       "example": "<pt-table data=\"by_campaign\" columns=\"brand,source,campaign,leads,sales,rate\" headers=\"Brand,Source,Campaign,Leads,Sales,Conversion\" formats=\"leads:num,sales:num,rate:pct\" details=\"campaign:campaign_id\" chips=\"source\" highlight=\"leads == 0\" search=\"true\"></pt-table>"

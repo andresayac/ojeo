@@ -6,3 +6,5 @@ coverage/
 *.log
 .playwright-mcp/
 deploy/.env
+examples/*/out/
+__pycache__/

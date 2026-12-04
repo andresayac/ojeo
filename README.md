@@ -31,7 +31,7 @@ Delivery 1 done: the three phases, administration, password recovery and the Doc
 - Detail lists: clicking a figure opens the rows behind it (up to 1,000, most recent first) in a dialog, with a CSV download. Pages declare them in `drill`; components and HTML elements open them.
 - CSV downloads of every data source with the current filters: semicolon and decimal comma where the locale uses them, so Excel opens them right.
 - Comparison with the previous period (same length, same starting weekday): `{{filters.period.previous_from}}` / `previous_to` for datasets, and ▲/▼ changes colored by whether higher is better in key figures and tables.
-- Components speak the dashboard's language (English and Spanish today) and offer a measure switch in line charts, totals rows and row filters in tables.
+- Components speak the dashboard's language (English and Spanish today) and offer a measure switch in line charts, and in tables total rows (sums and ratios over the rows shown) and row filters.
 
 **Administration**
 

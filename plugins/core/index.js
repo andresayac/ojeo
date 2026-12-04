@@ -497,6 +497,24 @@
       var visible = where ? table.rows.filter(function (r) { return ctx.test(where, r); }) : table.rows;
       var totals = totalRow ? visible.filter(function (r) { return ctx.test(totalRow, r); }) : [];
       var bodyRows = totalRow ? visible.filter(function (r) { return !ctx.test(totalRow, r); }) : visible;
+      // totals: columns added up in a total row over the rows shown (after search); ratios: derived from those sums.
+      var sumCols = ctx.list('totals');
+      var ratioDefs = ctx.list('ratios').map(function (item) {
+        var m = /^([A-Za-z_]\w*)\s*=\s*([A-Za-z_]\w*)\s*\/\s*([A-Za-z_]\w*)(?:\s*\*\s*([0-9.]+))?$/.exec(item);
+        return m ? { name: m[1], num: m[2], den: m[3], factor: m[4] ? Number(m[4]) : 1 } : null;
+      }).filter(Boolean);
+      function totalOf(rows) {
+        var t = {};
+        sumCols.forEach(function (c) {
+          t[c] = rows.reduce(function (acc, r) { return acc + (toNumber(r[c]) || 0); }, 0);
+        });
+        ratioDefs.forEach(function (d) {
+          var den = toNumber(t[d.den]);
+          t[d.name] = den ? (toNumber(t[d.num]) || 0) / den * d.factor : null;
+        });
+        t[columns[0]] = (ctx.attr('totals-label') || ctx.t('table.total')).replace('{n}', ctx.format(rows.length, 'int'));
+        return t;
+      }
       // compare="spend:spend_prev:none, cpc:cpc_prev:down": change against the previous period.
       var compares = {};
       ctx.list('compare').forEach(function (item) {
@@ -607,19 +625,28 @@
           tr.classList.add('pt-total');
           tfoot.appendChild(tr);
         });
-        function rowOf(r) {
+        if (sumCols.length && rows.length) {
+          var sum = rowOf(totalOf(rows), true);
+          sum.classList.add('pt-total');
+          tfoot.appendChild(sum);
+        }
+        function rowOf(r, computed) {
           var tr = document.createElement('tr');
           if (highlight && ctx.test(highlight, r)) tr.className = 'pt-highlight';
           columns.forEach(function (col, ci) {
             var td = document.createElement('td');
             if (numeric[col]) td.className = 'num';
-            var text = ctx.format(r[col], formats[col]);
+            if (computed && !(col in r)) {
+              tr.appendChild(td);
+              return;
+            }
+            var text = ci === 0 && computed ? String(r[col]) : ctx.format(r[col], formats[col]);
             if (chips[col] && r[col] !== null && r[col] !== undefined && r[col] !== '') {
               var chip = document.createElement('span');
               chip.className = 'chip';
               chip.textContent = text;
               td.appendChild(chip);
-            } else if (drill && col in drillCells && toNumber(r[col])) {
+            } else if (drill && !computed && col in drillCells && toNumber(r[col])) {
               var link = document.createElement('span');
               link.textContent = text;
               var inputs = {};
