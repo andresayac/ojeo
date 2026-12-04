@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { account, api } from '../api';
 import { t } from '../i18n';
 import { Link } from '../router';
+import { LanguageSelect } from '../ui';
 
 export function Login({ onSignedIn }: { onSignedIn: () => Promise<void> }) {
   const [email, setEmail] = useState('');
@@ -59,6 +60,7 @@ export function Login({ onSignedIn }: { onSignedIn: () => Promise<void> }) {
           </Link>
         )}
         {mail === false && <p className="muted small">{t('login.forgot')}</p>}
+        <LanguageSelect className="language-corner" />
       </form>
     </div>
   );

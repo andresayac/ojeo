@@ -1,7 +1,7 @@
 import type { Db } from './db.js';
 import { createUser } from './admin.js';
 import { createPasswordReset } from './access.js';
-import { resetMail, trySend, type Mailer } from './mail.js';
+import { resetMail, trySend, type Mailer, type MailLocale } from './mail.js';
 
 /**
  * First start of an installation: creates the installation admin named by
@@ -14,7 +14,13 @@ export const BOOTSTRAP_LINK_HOURS = 24;
 
 export async function ensureInstallationAdmin(
   db: Db,
-  options: { admin?: { email: string; name?: string } | undefined; publicUrl: string; mailer?: Mailer | undefined },
+  options: {
+    admin?: { email: string; name?: string } | undefined;
+    publicUrl: string;
+    mailer?: Mailer | undefined;
+    /** Language and time zone of the email with the link. */
+    mail?: MailLocale | undefined;
+  },
 ): Promise<string[]> {
   const admins = await db.query<{ email: string }>('SELECT email FROM users WHERE is_admin ORDER BY email');
   if (!options.admin) {
@@ -46,7 +52,10 @@ export async function ensureInstallationAdmin(
     const reset = await createPasswordReset(db, email, BOOTSTRAP_LINK_HOURS * 60);
     if (reset) {
       const url = `${options.publicUrl}/reset/${reset.token}`;
-      const mailed = await trySend(options.mailer, resetMail({ to: email, url, expiresAt: reset.expiresAt }));
+      const mailed = await trySend(
+        options.mailer,
+        resetMail({ to: email, url, expiresAt: reset.expiresAt }, options.mail ?? { locale: 'en-US', timeZone: 'UTC' }),
+      );
       lines.push(
         `Open this link to choose the password of ${email} (valid ${BOOTSTRAP_LINK_HOURS} h, once; restart for a new one):`,
         `  ${url}`,

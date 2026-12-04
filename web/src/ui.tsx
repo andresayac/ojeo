@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import type { Delivery } from './api';
-import { t } from './i18n';
+import { currentLanguage, LANGUAGES, pickLanguage, t, type Language } from './i18n';
 
 /** Small pieces shared by several pages. */
 
@@ -72,7 +72,23 @@ export function ErrorText({ children }: { children: ReactNode }) {
 }
 
 export function formatDate(iso: string): string {
-  return new Date(iso).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+  return new Date(iso).toLocaleString(currentLanguage(), { dateStyle: 'medium', timeStyle: 'short' });
+}
+
+/** Choice of interface language, remembered in this browser. */
+export function LanguageSelect({ className }: { className?: string }) {
+  return (
+    <label className={className ?? 'team-select'}>
+      <span className="sr-only">{t('nav.language')}</span>
+      <select value={currentLanguage()} onChange={(e) => pickLanguage(e.target.value as Language)}>
+        {(Object.keys(LANGUAGES) as Language[]).map((code) => (
+          <option key={code} value={code} lang={code}>
+            {LANGUAGES[code]}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
 }
 
 /** The result of an invitation: sent by email, or a link to pass on. */

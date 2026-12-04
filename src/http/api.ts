@@ -59,7 +59,7 @@ export function apiRoutes(root: Hono, services: PlatformServices, options: ApiOp
   });
 
   /** Public: whether this installation sends email, so the sign-in page offers recovery. */
-  app.get('/api/auth/options', (c) => c.json({ mail: Boolean(options.mailer) }));
+  app.get('/api/auth/options', (c) => c.json({ mail: Boolean(options.mailer), locale: options.locale }));
 
   /** Always answers the same, so it does not reveal who has an account. */
   app.post('/api/auth/forgot', async (c) => {
@@ -71,7 +71,13 @@ export function apiRoutes(root: Hono, services: PlatformServices, options: ApiOp
         try {
           const reset = await createPasswordReset(db, email);
           if (reset) {
-            await trySend(options.mailer, resetMail({ to: reset.email, url: `${options.publicUrl}/reset/${reset.token}`, expiresAt: reset.expiresAt }));
+            await trySend(
+              options.mailer,
+              resetMail(
+                { to: reset.email, url: `${options.publicUrl}/reset/${reset.token}`, expiresAt: reset.expiresAt },
+                { locale: options.locale, timeZone: services.timeZone },
+              ),
+            );
           }
         } catch (err) {
           console.error('[auth] password reset', err);
@@ -332,5 +338,5 @@ export function apiRoutes(root: Hono, services: PlatformServices, options: ApiOp
     }
   });
 
-  adminRoutes(app, services, { publicUrl: options.publicUrl, mailer: options.mailer });
+  adminRoutes(app, services, { publicUrl: options.publicUrl, locale: options.locale, mailer: options.mailer });
 }

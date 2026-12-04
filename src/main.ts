@@ -9,7 +9,12 @@ loadDotEnv();
 const config = loadConfig();
 const runtime = await openRuntime(config);
 const mailer = config.mail ? createSmtpMailer(config.mail) : undefined;
-const startup = await ensureInstallationAdmin(runtime.db, { admin: config.admin, publicUrl: config.publicUrl, mailer });
+const startup = await ensureInstallationAdmin(runtime.db, {
+  admin: config.admin,
+  publicUrl: config.publicUrl,
+  mailer,
+  mail: { locale: config.locale, timeZone: config.timeZone },
+});
 const { app, close } = createApp(
   {
     db: runtime.db,

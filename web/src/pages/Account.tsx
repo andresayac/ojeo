@@ -2,7 +2,7 @@ import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
 import { account, api, type InvitationView } from '../api';
 import { t, type MessageKey } from '../i18n';
 import { Link, navigate } from '../router';
-import { ErrorText, formatDate, useAction } from '../ui';
+import { ErrorText, formatDate, LanguageSelect, useAction } from '../ui';
 
 /** Pages reached from links: forgotten password, new password, invitations. They work signed in or out. */
 
@@ -18,6 +18,7 @@ function Card({ title, children }: { title: string; children: ReactNode }) {
         </div>
         <h1>{title}</h1>
         {children}
+        <LanguageSelect className="language-corner" />
       </div>
     </div>
   );

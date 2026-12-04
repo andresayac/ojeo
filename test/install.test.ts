@@ -3,6 +3,7 @@ import { randomBytes } from 'node:crypto';
 import { loadConfig } from '../src/config.js';
 import { ensureInstallationAdmin } from '../src/bootstrap.js';
 import { readPasswordReset } from '../src/access.js';
+import { invitationMail, resetMail } from '../src/mail.js';
 import { buildWorld, type World } from './helpers.js';
 
 /** What a Docker installation relies on: configuration from the environment and the first admin. */
@@ -68,5 +69,27 @@ describe('first installation admin', () => {
     const lines = await ensureInstallationAdmin(world.db, { admin: { email: 'ana@demo.com' }, publicUrl: 'http://x' });
     expect(lines).toEqual(['ana@demo.com is now an installation admin.']);
     expect(await ensureInstallationAdmin(world.db, { admin: { email: 'ana@demo.com' }, publicUrl: 'http://x' })).toEqual([]);
+  });
+});
+
+describe('emails in the installation language', () => {
+  const expiresAt = new Date('2026-12-10T17:43:00Z');
+  it('writes invitations and password links in Spanish for a Spanish installation', () => {
+    const es = { locale: 'es-ES', timeZone: 'Europe/Madrid' };
+    const team = invitationMail({ to: 'a@b.com', url: 'https://x/invite/t', invitedBy: 'Ana', kind: 'team', team: 'España', organization: 'Acme', role: 'viewer', expiresAt }, es);
+    expect(team.subject).toBe('Ana te ha invitado a España (Acme)');
+    expect(team.text).toContain('al equipo España de Acme como lector.');
+    expect(team.text).toContain('hasta el 10 de diciembre de 2026 a las 18:43.');
+    const org = invitationMail({ to: 'a@b.com', url: 'https://x/invite/t', invitedBy: 'Ana', kind: 'organization', organization: 'Acme', expiresAt }, es);
+    expect(org.subject).toBe('Ana te ha invitado a administrar Acme');
+    expect(resetMail({ to: 'a@b.com', url: 'https://x/reset/t', expiresAt }, es).subject).toBe('Elige una contraseña nueva');
+  });
+
+  it('keeps English elsewhere', () => {
+    const en = { locale: 'en-US', timeZone: 'UTC' };
+    const mail = invitationMail({ to: 'a@b.com', url: 'u', invitedBy: 'Ana', kind: 'team', team: 'Sales', organization: 'Acme', role: 'lead', expiresAt }, en);
+    expect(mail.subject).toBe('Ana invited you to Sales (Acme)');
+    expect(mail.text).toContain('as lead.');
+    expect(resetMail({ to: 'a@b.com', url: 'u', expiresAt }, en).subject).toBe('Set a new password');
   });
 });

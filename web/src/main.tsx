@@ -5,12 +5,22 @@ import './styles.css';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { App } from './App';
-import { setLanguage } from './i18n';
+import { account } from './api';
+import { chooseLanguage, setLanguage } from './i18n';
 
-setLanguage(navigator.language || 'en');
+const root = createRoot(document.getElementById('root')!);
 
-createRoot(document.getElementById('root')!).render(
-  <StrictMode>
-    <App />
-  </StrictMode>,
+/** The installation's language decides the default, so it is read before the first paint. */
+function start(installationLocale: string | null) {
+  setLanguage(chooseLanguage(installationLocale));
+  root.render(
+    <StrictMode>
+      <App />
+    </StrictMode>,
+  );
+}
+
+account.options().then(
+  (o) => start(o.locale),
+  () => start(null),
 );

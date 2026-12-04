@@ -1,3 +1,5 @@
+import { translateError } from './i18n';
+
 /** Calls to the platform API. Session cookies travel automatically. */
 
 export class ApiError extends Error {
@@ -16,8 +18,9 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
     headers: body === undefined ? {} : { 'content-type': 'application/json' },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
-  const data = (await res.json().catch(() => ({}))) as { error?: string };
-  if (!res.ok) throw new ApiError(res.status, data.error ?? res.statusText);
+  const data = (await res.json().catch(() => ({}))) as { error?: string; code?: string; params?: Record<string, unknown> };
+  // Errors come in English with a code; people read them in their language.
+  if (!res.ok) throw new ApiError(res.status, translateError(data.error ?? res.statusText, data.code, data.params));
   return data as T;
 }
 
@@ -207,7 +210,7 @@ export const admin = {
 };
 
 export const account = {
-  options: () => request<{ mail: boolean }>('GET', '/api/auth/options'),
+  options: () => request<{ mail: boolean; locale: string }>('GET', '/api/auth/options'),
   forgot: (email: string) => request<{ ok: true; mail: boolean }>('POST', '/api/auth/forgot', { email }),
   reset: (token: string) => request<{ email: string }>('GET', `/api/auth/reset/${enc(token)}`),
   setPassword: (token: string, password: string) => request<{ ok: true; email: string }>('POST', '/api/auth/reset', { token, password }),

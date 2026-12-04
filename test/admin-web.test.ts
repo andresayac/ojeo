@@ -189,9 +189,12 @@ describe('invitations', () => {
 describe('members and areas', () => {
   it('keeps at least one lead', async () => {
     const ana = await signedIn('ana@demo.com');
-    expect((await ana.req('PATCH', '/api/admin/teams/demo/spain/members/ana@demo.com', { role: 'editor' })).json.error).toMatch(/at least one lead/);
+    const last = await ana.req('PATCH', '/api/admin/teams/demo/spain/members/ana@demo.com', { role: 'editor' });
+    expect(last.json).toMatchObject({ error: expect.stringMatching(/at least one lead/), code: 'team.last_lead', params: {} });
     expect((await ana.req('DELETE', '/api/admin/teams/demo/spain/members/ana@demo.com')).json.error).toMatch(/at least one lead/);
-    expect((await ana.req('PATCH', '/api/admin/teams/demo/spain/members/nobody@demo.com', { role: 'viewer' })).status).toBe(404);
+    const missing = await ana.req('PATCH', '/api/admin/teams/demo/spain/members/nobody@demo.com', { role: 'viewer' });
+    expect(missing.status).toBe(404);
+    expect(missing.json).toMatchObject({ code: 'member.not_in_team', params: { p1: 'nobody@demo.com' } });
   });
 
   it('changes roles and removes members', async () => {
@@ -323,7 +326,7 @@ describe('password recovery', () => {
 
   it('emails a one-time link that sets a new password and closes sessions', async () => {
     const old = await signedIn('forgetful@demo.com');
-    expect((await browser().req('GET', '/api/auth/options')).json).toEqual({ mail: true });
+    expect((await browser().req('GET', '/api/auth/options')).json).toEqual({ mail: true, locale: 'en-US' });
     expect((await browser().req('POST', '/api/auth/forgot', { email: 'forgetful@demo.com' })).json).toEqual({ ok: true, mail: true });
     const token = await eventually(() => {
       try {
@@ -347,7 +350,7 @@ describe('password recovery', () => {
     await new Promise((r) => setTimeout(r, 50));
     expect(outbox.length).toBe(before);
     expect((await browser(false).req('POST', '/api/auth/forgot', { email: 'forgetful@demo.com' })).json).toEqual({ ok: true, mail: false });
-    expect((await browser(false).req('GET', '/api/auth/options')).json).toEqual({ mail: false });
+    expect((await browser(false).req('GET', '/api/auth/options')).json).toEqual({ mail: false, locale: 'en-US' });
   });
 
   it('lets the installation admin create a reset link', async () => {

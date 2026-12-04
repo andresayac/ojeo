@@ -209,3 +209,7 @@ input[type='date'] { padding: 0 8px; }
 .drill-table { font-size: 13px; font-variant-numeric: tabular-nums; }
 .drill-table th { position: sticky; top: 0; background: var(--surface); }
 .drill-table td.num { text-align: right; }
+
+/* Language choice on the sign-in and link pages */
+.language-corner { align-self: flex-end; }
+.language-corner select { min-height: 30px; font-size: 13px; color: var(--muted); }

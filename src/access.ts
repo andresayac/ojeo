@@ -23,7 +23,7 @@ function newSecret() {
 
 function normalizeEmail(email: string): string {
   const e = email.trim().toLowerCase();
-  if (!EMAIL.test(e)) throw new UserError(`Invalid email: ${email}`);
+  if (!EMAIL.test(e)) throw new UserError(`Invalid email: ${email}`, 'invalid', 'email.invalid', { p1: email });
   return e;
 }
 
@@ -87,7 +87,7 @@ export async function canManageTeam(db: Db, userId: string, teamId: string): Pro
 
 export async function setInstallationAdmin(db: Db, input: { email: string; admin: boolean }) {
   const rows = await db.query('UPDATE users SET is_admin = $2 WHERE email = $1 RETURNING id', [normalizeEmail(input.email), input.admin]);
-  if (!rows.length) throw new UserError(`Nobody has the email ${input.email}.`);
+  if (!rows.length) throw new UserError(`Nobody has the email ${input.email}.`, 'invalid', 'person.not_found', { p1: input.email });
 }
 
 /** Emails of installation admins and of each organization's admins, for the command line. */
@@ -106,7 +106,7 @@ export async function listPeopleAdmins(db: Db) {
 
 async function organizationBySlug(db: Db, slug: string) {
   const rows = await db.query<{ id: string; slug: string; name: string }>('SELECT id, slug, name FROM organizations WHERE slug = $1', [slug]);
-  if (!rows[0]) throw new UserError(`Organization "${slug}" does not exist.`, 'not_found');
+  if (!rows[0]) throw new UserError(`Organization "${slug}" does not exist.`, 'not_found', 'org.not_found', { p1: slug });
   return rows[0];
 }
 
@@ -117,7 +117,7 @@ export async function findOrganization(db: Db, slug: string) {
 export async function addOrganizationAdmin(db: Db, input: { organization: string; email: string }) {
   const org = await organizationBySlug(db, input.organization);
   const user = await db.query<{ id: string }>('SELECT id FROM users WHERE email = $1', [normalizeEmail(input.email)]);
-  if (!user[0]) throw new UserError(`Nobody has the email ${input.email}.`);
+  if (!user[0]) throw new UserError(`Nobody has the email ${input.email}.`, 'invalid', 'person.not_found', { p1: input.email });
   await db.query('INSERT INTO organization_admins (organization_id, user_id) VALUES ($1, $2) ON CONFLICT DO NOTHING', [org.id, user[0].id]);
 }
 
@@ -128,8 +128,8 @@ export async function removeOrganizationAdmin(db: Db, input: { organization: str
     [org.id],
   );
   const email = normalizeEmail(input.email);
-  if (!admins.some((a) => a.email === email)) throw new UserError(`${email} is not an admin of "${org.slug}".`, 'not_found');
-  if (admins.length === 1) throw new UserError('An organization needs at least one admin. Add another one first.');
+  if (!admins.some((a) => a.email === email)) throw new UserError(`${email} is not an admin of "${org.slug}".`, 'not_found', 'org.admin_not_found', { p1: email, p2: org.slug });
+  if (admins.length === 1) throw new UserError('An organization needs at least one admin. Add another one first.', 'invalid', 'org.last_admin');
   await db.query('DELETE FROM organization_admins WHERE organization_id = $1 AND user_id = (SELECT id FROM users WHERE email = $2)', [
     org.id,
     email,
@@ -161,9 +161,9 @@ export async function createInvitation(db: Db, input: { email: string; invitedBy
   let teamId: string | null = null;
   let role: Role | null = null;
   if (target.kind === 'team') {
-    if (!ROLES.includes(target.role)) throw new UserError(`The role must be one of: ${ROLES.join(', ')}.`);
+    if (!ROLES.includes(target.role)) throw new UserError(`The role must be one of: ${ROLES.join(', ')}.`, 'invalid', 'role.invalid', { p1: ROLES.join(', ') });
     const team = await db.query<{ organization_id: string }>('SELECT organization_id FROM teams WHERE id = $1', [target.teamId]);
-    if (!team[0]) throw new UserError('That team does not exist.', 'not_found');
+    if (!team[0]) throw new UserError('That team does not exist.', 'not_found', 'team.gone');
     organizationId = team[0].organization_id;
     teamId = target.teamId;
     role = target.role;
@@ -226,7 +226,7 @@ async function pendingInvitation(db: Db, id: string, where: { teamId: string } |
         AND accepted_at IS NULL AND revoked_at IS NULL`,
     [id, byTeam ? where.teamId : where.organizationId],
   );
-  if (!rows[0]) throw new UserError('That invitation does not exist or was already used.', 'not_found');
+  if (!rows[0]) throw new UserError('That invitation does not exist or was already used.', 'not_found', 'invite.gone');
   return rows[0];
 }
 
@@ -311,20 +311,20 @@ export async function acceptInvitation(
   as: { userId: string; email: string } | { name: string; password: string },
 ): Promise<{ userId: string; teamId: string | null }> {
   const inv = token && token.length <= 100 ? await invitationByToken(db, token) : undefined;
-  if (!inv || inv.revoked_at) throw new UserError('This invitation does not exist or was withdrawn.', 'not_found');
-  if (inv.accepted_at) throw new UserError('This invitation was already used.');
-  if (new Date(inv.expires_at).getTime() <= Date.now()) throw new UserError('This invitation expired. Ask for a new one.');
+  if (!inv || inv.revoked_at) throw new UserError('This invitation does not exist or was withdrawn.', 'not_found', 'invite.not_found');
+  if (inv.accepted_at) throw new UserError('This invitation was already used.', 'invalid', 'invite.used');
+  if (new Date(inv.expires_at).getTime() <= Date.now()) throw new UserError('This invitation expired. Ask for a new one.', 'invalid', 'invite.expired');
 
   let userId: string;
   if ('userId' in as) {
     if (as.email.toLowerCase() !== inv.email) {
-      throw new UserError(`This invitation is for ${inv.email}. Sign out and sign in with that email to accept it.`, 'forbidden');
+      throw new UserError(`This invitation is for ${inv.email}. Sign out and sign in with that email to accept it.`, 'forbidden', 'invite.wrong_account', { p1: inv.email });
     }
     userId = as.userId;
   } else {
     const existing = await db.query('SELECT 1 FROM users WHERE email = $1', [inv.email]);
-    if (existing.length) throw new UserError(`There is already an account for ${inv.email}. Sign in to accept the invitation.`);
-    if (as.password.length < MIN_PASSWORD_LENGTH) throw new UserError(`The password needs at least ${MIN_PASSWORD_LENGTH} characters.`);
+    if (existing.length) throw new UserError(`There is already an account for ${inv.email}. Sign in to accept the invitation.`, 'invalid', 'invite.account_exists', { p1: inv.email });
+    if (as.password.length < MIN_PASSWORD_LENGTH) throw new UserError(`The password needs at least ${MIN_PASSWORD_LENGTH} characters.`, 'invalid', 'password.short', { p1: MIN_PASSWORD_LENGTH });
     // Hash before taking the invitation, so a slow hash never leaves it half used.
     const hash = await hashPassword(as.password);
     userId = (await createUser(db, { email: inv.email, name: as.name })).id;
@@ -333,7 +333,7 @@ export async function acceptInvitation(
 
   // Only one acceptance wins, even with two tabs.
   const taken = await db.query('UPDATE invitations SET accepted_at = now() WHERE id = $1 AND accepted_at IS NULL RETURNING id', [inv.id]);
-  if (!taken.length) throw new UserError('This invitation was already used.');
+  if (!taken.length) throw new UserError('This invitation was already used.', 'invalid', 'invite.used');
 
   if (inv.kind === 'team') {
     await db.query(
@@ -403,14 +403,14 @@ export async function readPasswordReset(db: Db, token: string): Promise<{ email:
 
 /** Sets the new password and closes the person's open sessions. */
 export async function resetPassword(db: Db, token: string, password: string): Promise<{ email: string }> {
-  if (password.length < MIN_PASSWORD_LENGTH) throw new UserError(`The password needs at least ${MIN_PASSWORD_LENGTH} characters.`);
+  if (password.length < MIN_PASSWORD_LENGTH) throw new UserError(`The password needs at least ${MIN_PASSWORD_LENGTH} characters.`, 'invalid', 'password.short', { p1: MIN_PASSWORD_LENGTH });
   const found = await readPasswordReset(db, token);
-  if (!found) throw new UserError('This link does not work anymore. Ask for a new one.');
+  if (!found) throw new UserError('This link does not work anymore. Ask for a new one.', 'invalid', 'reset.invalid');
   const taken = await db.query(
     'UPDATE password_resets SET used_at = now() WHERE token_hash = $1 AND used_at IS NULL AND expires_at > now() RETURNING id',
     [hashToken(token)],
   );
-  if (!taken.length) throw new UserError('This link does not work anymore. Ask for a new one.');
+  if (!taken.length) throw new UserError('This link does not work anymore. Ask for a new one.', 'invalid', 'reset.invalid');
   await setPassword(db, { email: found.email, password });
   return found;
 }

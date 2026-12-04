@@ -27,7 +27,10 @@ export function str(b: Record<string, unknown>, key: string): string | undefined
 
 export function fail(c: Ctx, err: unknown) {
   if (isUserError(err)) {
-    return c.json({ error: err.message }, err.kind === 'not_found' ? 404 : err.kind === 'forbidden' ? 403 : 400);
+    return c.json(
+      { error: err.message, ...(err.code ? { code: err.code, params: err.params ?? {} } : {}) },
+      err.kind === 'not_found' ? 404 : err.kind === 'forbidden' ? 403 : 400,
+    );
   }
   console.error('[api]', err);
   return c.json({ error: 'Unexpected server error.' }, 500);

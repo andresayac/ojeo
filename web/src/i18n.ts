@@ -1,284 +1,90 @@
+import { en, type MessageKey } from './locales/en';
+import { es, errorsEs } from './locales/es';
+
 /**
- * User interface text. English is the default catalog; other languages will
- * be added as catalogs with the same keys.
+ * Interface text. English is the reference catalog; every language has the
+ * same keys. Errors from the server come in English with a code, and are
+ * shown in the interface language when a translation exists.
  */
-const en = {
-  'app.name': 'Dashboards',
-  'app.loading': 'Loading…',
-  'app.error': 'Something went wrong. Try again.',
 
-  'login.title': 'Sign in',
-  'login.subtitle': 'Use the email and password your administrator gave you.',
-  'login.email': 'Email',
-  'login.password': 'Password',
-  'login.submit': 'Sign in',
-  'login.submitting': 'Signing in…',
-  'login.failed': 'Wrong email or password.',
-  'login.forgot': 'Forgot your password? Ask your administrator for a link to set a new one.',
-  'login.forgotLink': 'Forgot your password?',
+export type { MessageKey };
 
-  'nav.team': 'Team',
-  'nav.connect': 'Connect Claude',
-  'nav.admin': 'Admin',
-  'nav.signOut': 'Sign out',
-  'nav.theme.system': 'Theme: system',
-  'nav.theme.light': 'Theme: light',
-  'nav.theme.dark': 'Theme: dark',
-  'nav.noTeam': 'You are not in any team yet. Ask your administrator to add you.',
+/** Languages of the interface, each named in its own language. */
+export const LANGUAGES = { en: 'English', es: 'Español' } as const;
+export type Language = keyof typeof LANGUAGES;
 
-  'role.lead': 'Lead',
-  'role.editor': 'Editor',
-  'role.viewer': 'Viewer',
+const catalogs: Record<Language, Record<MessageKey, string>> = { en, es };
+const errorCatalogs: Partial<Record<Language, Record<string, string>>> = { es: errorsEs };
+const STORAGE_KEY = 'language';
+const CHANGE_EVENT = 'app-language';
 
-  'home.title': 'Dashboards',
-  'home.subtitle': '{team} · your role: {role}',
-  'home.search': 'Search dashboards',
-  'home.tab.mine': 'Mine',
-  'home.tab.team': 'Team',
-  'home.tab.shared': 'Shared with me',
-  'home.area.all': 'All areas',
-  'home.empty.mine.title': 'You have no dashboards yet',
-  'home.empty.mine.body': 'Ask Claude to build one. Connect Claude to this platform, then describe the dashboard you need.',
-  'home.empty.team.title': 'Nothing published for the team yet',
-  'home.empty.team.body': 'Dashboards appear here when someone publishes them for {team}.',
-  'home.empty.shared.title': 'Nothing shared with you yet',
-  'home.empty.shared.body': 'Dashboards that other teams share with you will appear here.',
-  'home.empty.search': 'No dashboards match “{query}”.',
-  'home.card.draft': 'Draft',
-  'home.card.changes': 'Unpublished changes',
-  'home.card.private': 'Only me',
-  'home.card.team': 'Team',
-  'home.card.meta': '{owner} · updated {when}',
+let current: Language = 'en';
 
-  'connect.title': 'Connect Claude',
-  'connect.intro':
-    'Claude builds dashboards through this platform. It works inside your active team, with your permissions: it can read the team’s data and save drafts, but only a person can publish.',
-  'connect.step1': 'Create a personal token for {team}',
-  'connect.tokenName': 'Token name',
-  'connect.create': 'Create token',
-  'connect.creating': 'Creating…',
-  'connect.copyNow': 'Copy it now: it is not shown again.',
-  'connect.step2': 'Add the platform to Claude Code',
-  'connect.step3': 'Ask Claude for a dashboard',
-  'connect.example': '“Build a dashboard of sales by campaign for the last 30 days, with a daily trend and a table.”',
-  'connect.copy': 'Copy',
-  'connect.copied': 'Copied',
-  'connect.tokens': 'Your tokens for {team}',
-  'connect.noTokens': 'No tokens yet.',
-  'connect.lastUsed': 'last used {when}',
-  'connect.neverUsed': 'never used',
-  'connect.revoke': 'Revoke',
-  'connect.revoked': 'Token revoked.',
+export function toLanguage(value: string | null | undefined): Language | null {
+  const code = (value ?? '').split('-')[0]?.toLowerCase() ?? '';
+  return code in LANGUAGES ? (code as Language) : null;
+}
 
-  'dash.back': 'Dashboards',
-  'dash.version.published': 'Published',
-  'dash.version.draft': 'Draft',
-  'dash.visibility.private': 'Only me',
-  'dash.visibility.team': 'Team',
-  'dash.publish': 'Publish',
-  'dash.publish.title': 'Publish this draft',
-  'dash.publish.private': 'Only me',
-  'dash.publish.team': 'Everyone in {team}',
-  'dash.publish.confirm': 'Publish',
-  'dash.publish.done': 'Published.',
-  'dash.publish.cancel': 'Cancel',
-  'dash.draftNotice': 'You are looking at a draft. Only people who can edit this dashboard see it until it is published.',
-  'dash.refresh': 'Refresh',
-  'dash.tabs': 'Dashboard sections',
-  'dash.download': 'Download data',
-  'dash.download.title': 'Download as CSV',
-  'drill.rows': '{n} rows',
-  'drill.truncated': 'The first {n} rows. The CSV has more.',
-  'drill.empty': 'No rows behind this figure.',
-  'drill.csv': 'Download CSV',
-  'drill.close': 'Close',
-  'dash.loading': 'Loading data…',
-  'dash.updated': 'Data as of {time}',
-  'dash.notFound': 'This dashboard does not exist or you cannot see it in this team.',
-  'dash.savedBy': 'Version {number} · {author} · {when}',
+/** The language this person picked in this browser, if any. */
+function savedLanguage(): Language | null {
+  try {
+    return toLanguage(localStorage.getItem(STORAGE_KEY));
+  } catch {
+    return null;
+  }
+}
 
-  'filter.today': 'Today',
-  'filter.yesterday': 'Yesterday',
-  'filter.last_7_days': 'Last 7 days',
-  'filter.last_30_days': 'Last 30 days',
-  'filter.this_month': 'This month',
-  'filter.last_month': 'Last month',
-  'filter.this_year': 'This year',
-  'filter.custom': 'Custom range',
-  'filter.from': 'From',
-  'filter.to': 'To',
-  'filter.range': '{from} – {to}',
-  'filter.all': 'All',
-  'filter.clear': 'Clear filters',
+/**
+ * The interface language: the person's choice; else the installation's
+ * language (LOCALE); else the browser's; else English.
+ */
+export function chooseLanguage(installationLocale?: string | null): Language {
+  return (
+    savedLanguage() ??
+    toLanguage(installationLocale) ??
+    (navigator.languages ?? []).map(toLanguage).find((l): l is Language => l !== null) ??
+    toLanguage(navigator.language) ??
+    'en'
+  );
+}
 
-  'common.save': 'Save',
-  'common.saving': 'Saving…',
-  'common.cancel': 'Cancel',
-  'common.create': 'Create',
-  'common.creating': 'Creating…',
-  'common.delete': 'Delete',
-  'common.remove': 'Remove',
-  'common.dismiss': 'Dismiss',
-  'common.actions': 'Actions',
-  'common.emailPlaceholder': 'name@company.com',
+export function setLanguage(language: Language) {
+  current = language;
+  document.documentElement.lang = language;
+}
 
-  'forgot.title': 'Set a new password',
-  'forgot.body': 'Enter your email. If it has an account, you get a link to choose a new password.',
-  'forgot.submit': 'Send link',
-  'forgot.sending': 'Sending…',
-  'forgot.sent': 'If {email} has an account, a link is on its way. It works for one hour.',
-  'forgot.noMail': 'This installation does not send email. Ask your administrator for a link to set a new password.',
-  'forgot.back': 'Back to sign in',
+export function currentLanguage(): Language {
+  return current;
+}
 
-  'reset.title': 'Choose a new password',
-  'reset.for': 'For {email}.',
-  'reset.password': 'New password',
-  'reset.repeat': 'Repeat the password',
-  'reset.hint': 'At least {n} characters.',
-  'reset.mismatch': 'The passwords do not match.',
-  'reset.submit': 'Set password',
-  'reset.done': 'Your password is set. Sessions open on other devices were closed.',
-  'reset.invalid': 'This link does not work anymore: it was used, it expired or a newer one replaced it.',
-  'reset.again': 'Ask for a new link',
+/** Changes the language, remembers it in this browser and tells the app to draw again. */
+export function pickLanguage(language: Language) {
+  try {
+    localStorage.setItem(STORAGE_KEY, language);
+  } catch {
+    // Private browsing: the choice lasts until the page closes.
+  }
+  setLanguage(language);
+  window.dispatchEvent(new Event(CHANGE_EVENT));
+}
 
-  'invite.title.team': 'Join {team}',
-  'invite.title.org': 'Administer {organization}',
-  'invite.body.team': '{inviter} invited {email} to the {team} team of {organization}, as {role}.',
-  'invite.body.org': '{inviter} invited {email} to administer {organization}: create its teams and appoint their leads.',
-  'invite.someone': 'Someone',
-  'invite.expires': 'The invitation works until {date}.',
-  'invite.accept': 'Accept invitation',
-  'invite.accepting': 'Joining…',
-  'invite.newAccount': 'Create the account for {email}.',
-  'invite.name': 'Your name',
-  'invite.create': 'Create account and join',
-  'invite.signInFirst': 'You already have an account. Sign in to accept.',
-  'invite.wrongAccount': 'You are signed in as {current}, but this invitation is for {email}. Sign out, then open the link again.',
-  'invite.used': 'This invitation was already used.',
-  'invite.expired': 'This invitation expired. Ask {inviter} for a new one.',
-  'invite.invalid.title': 'Invitation not found',
-  'invite.invalid': 'This invitation does not exist or was withdrawn.',
-  'invite.home': 'Go to the platform',
-  'invite.send': 'Send invitation',
-  'invite.createLink': 'Create invitation link',
-  'invite.delivery.sent': 'Invitation sent to {email}.',
-  'invite.delivery.link': 'Send this link to {email}. It works until {date}.',
-  'invite.pending': 'Pending invitations',
-  'invite.pendingMeta': 'by {inviter} · until {date}',
-  'invite.expiredTag': 'Expired',
-  'invite.resend': 'Send again',
-  'invite.newLink': 'New link',
-  'invite.withdraw': 'Withdraw',
+export function onLanguageChange(callback: () => void): () => void {
+  window.addEventListener(CHANGE_EVENT, callback);
+  return () => window.removeEventListener(CHANGE_EVENT, callback);
+}
 
-  'admin.title': 'Administration',
-  'admin.subtitle': 'What you manage on this platform.',
-  'admin.nothing': 'There is nothing for you to manage here.',
-  'admin.organizations': 'Organizations',
-  'admin.teams': 'Teams you manage',
-  'admin.mailOff': 'Email is off: invitation and password links appear here for you to send.',
-  'admin.newOrg': 'New organization',
-  'admin.optionalId': 'Id (optional)',
-  'admin.orgMeta': 'Teams: {teams} · admins: {admins}',
-  'admin.noAdmins': 'none yet',
-  'admin.people': 'People',
-  'admin.people.person': 'Person',
-  'admin.people.access': 'Access',
-  'admin.people.installationAdmin': 'Installation admin',
-  'admin.people.adminOf': 'Admin of {org}',
-  'admin.people.noPassword': 'No password yet',
-  'admin.resetLink': 'Password link',
-  'admin.resetLink.done': 'Send this link to {email}. It sets a new password once, until {date}.',
-
-  'org.subtitle': 'Organization. Its admins create teams and appoint their leads.',
-  'org.teams': 'Teams',
-  'org.noTeams': 'No teams yet.',
-  'org.teamMeta': 'Members: {members} · leads: {leads}',
-  'org.noLeads': 'none yet',
-  'org.rename': 'Rename',
-  'org.teamName': 'Team name',
-  'org.teamId': 'Id',
-  'org.teamIdHint': 'The id is how the command line and links name the team. Changing it does not move any data.',
-  'org.newTeam': 'New team',
-  'org.leadsHint': 'Open a team to invite its first lead.',
-  'org.admins': 'Admins',
-  'org.inviteAdmin': 'Invite an admin',
-  'org.confirmRemoveAdmin': 'Remove {name} as admin of {organization}?',
-
-  'team.subtitle': 'Team of {organization}',
-  'team.sections': 'Team sections',
-  'team.tab.members': 'Members',
-  'team.tab.areas': 'Areas',
-  'team.tab.connections': 'Connections',
-  'team.tab.plugins': 'Plugins',
-  'team.invite.title': 'Invite someone',
-  'team.role': 'Role',
-  'team.roleOf': 'Role of {name}',
-  'team.rolesHint': 'Lead: manages the team. Editor: builds dashboards. Viewer: sees what is published for the team.',
-  'team.members.title': 'Members ({n})',
-  'team.you': 'you',
-  'team.confirmRemove': 'Remove {name} from {team}? They lose access to its dashboards and data, and their tokens for it stop working.',
-  'team.areas.intro': 'Areas group people and dashboards. They do not limit data: everyone in the team uses the same connections.',
-  'team.areas.empty': 'No areas yet.',
-  'team.areas.meta': 'People: {people} · dashboards: {dashboards}',
-  'team.areas.name': 'Area name',
-  'team.areas.new': 'New area',
-  'team.areas.add': 'Add',
-  'team.areas.addTo': 'Person to add to {area}',
-  'team.areas.removePerson': 'Remove {name} from {area}',
-  'team.areas.confirmDelete': 'Delete the area {name}? Its dashboards stay in the team, without an area.',
-  'team.conn.intro':
-    'The team’s data comes from these connections. The credential decides what the team and its AI can reach: use a read-only database user that only sees the team’s databases.',
-  'team.conn.empty': 'No connections yet. Add one so the team can build dashboards.',
-  'team.conn.new': 'New connection',
-  'team.conn.name': 'Name',
-  'team.conn.nameHint': 'Lowercase letters, digits, hyphens and underscores. Datasets refer to the connection by this name.',
-  'team.conn.url': 'Address',
-  'team.conn.user': 'Database user',
-  'team.conn.password': 'Password',
-  'team.conn.check': 'Check credential',
-  'team.conn.checking': 'Checking…',
-  'team.conn.reaches': 'Databases the credential reaches: {n}. Choose the ones the team uses.',
-  'team.conn.choose': 'Databases the team uses',
-  'team.conn.extraWarn':
-    'The credential also reaches {dbs}. The platform only uses the chosen databases, but real isolation depends on the credential.',
-  'team.conn.timeout': 'Time limit per query (seconds)',
-  'team.conn.rows': 'Row limit per query',
-  'team.conn.save': 'Save connection',
-  'team.conn.saved': 'Connection saved.',
-  'team.conn.meta': '{user} at {url}',
-  'team.conn.limits': '{timeout} s and {rows} rows per query',
-  'team.conn.datasets': 'datasets using it: {n}',
-  'team.conn.test': 'Test',
-  'team.conn.testOk': 'It works and reaches every chosen database.',
-  'team.conn.testMissing': 'It works, but no longer reaches: {dbs}.',
-  'team.conn.editDatabases': 'Change databases',
-  'team.conn.editCredential': 'Change credential',
-  'team.conn.credentialHint': 'The new credential is checked before saving: it must reach the databases the team uses.',
-  'team.conn.inUse': 'Datasets use this connection ({n}), so it cannot be deleted.',
-  'team.conn.confirmDelete': 'Delete the connection {name}?',
-  'team.plugins.intro': 'Plugins add components to the team’s dashboards. Claude only uses the components of plugins that are on.',
-  'team.plugins.builtin': 'Built in',
-  'team.plugins.on': 'On',
-  'team.plugins.off': 'Off',
-  'team.plugins.components': 'Components: {list}',
-
-  'time.justNow': 'just now',
-  'time.minutes': '{n} min ago',
-  'time.hours': '{n} h ago',
-  'time.days': '{n} d ago',
-} as const;
-
-export type MessageKey = keyof typeof en;
-
-const catalogs: Record<string, Record<MessageKey, string>> = { en };
-let active: Record<MessageKey, string> = en;
-
-export function setLanguage(language: string) {
-  active = catalogs[language.split('-')[0] ?? 'en'] ?? en;
+function fill(template: string, vars: Record<string, unknown>): string {
+  return template.replace(/\{(\w+)\}/g, (_m, name: string) => String(vars[name] ?? `{${name}}`));
 }
 
 export function t(key: MessageKey, vars: Record<string, string | number> = {}): string {
-  return active[key].replace(/\{(\w+)\}/g, (_m, name: string) => String(vars[name] ?? `{${name}}`));
+  return fill(catalogs[current][key], vars);
+}
+
+/** A server error in the interface language, when there is a translation for its code. */
+export function translateError(message: string, code?: string, params?: Record<string, unknown>): string {
+  const template = code ? errorCatalogs[current]?.[code] : undefined;
+  return template ? fill(template, params ?? {}) : message;
 }
 
 export function relativeTime(iso: string): string {

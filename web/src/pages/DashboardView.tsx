@@ -64,7 +64,7 @@ function DashboardFrame({ plugins, payload, onRequest }: { plugins: string[]; pa
     <iframe
       ref={ref}
       className="dash-frame"
-      title="Dashboard content"
+      title={t('dash.frameTitle')}
       sandbox="allow-scripts"
       src={`/frame?plugins=${encodeURIComponent(plugins.join(','))}`}
       style={{ height }}

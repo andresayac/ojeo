@@ -49,6 +49,8 @@ import { body, fail, str, type ApiApp, type Ctx } from './common.js';
 
 export interface AdminApiOptions {
   publicUrl: string;
+  /** Language of the installation's emails. */
+  locale: string;
   mailer?: Mailer | undefined;
 }
 
@@ -62,7 +64,7 @@ function list(value: unknown): string[] | undefined {
 function int(value: unknown, name: string, min: number, max: number): number | undefined {
   if (value === undefined || value === null || value === '') return undefined;
   const n = Number(value);
-  if (!Number.isInteger(n) || n < min || n > max) throw new UserError(`${name} must be a whole number from ${min} to ${max}.`);
+  if (!Number.isInteger(n) || n < min || n > max) throw new UserError(`${name} must be a whole number from ${min} to ${max}.`, 'invalid', 'number.range', { p1: name, p2: min, p3: max });
   return n;
 }
 
@@ -89,9 +91,9 @@ export function adminRoutes(app: ApiApp, services: PlatformServices, options: Ad
     try {
       team = await findTeam(db, ref);
     } catch {
-      throw new UserError(NOT_FOUND, 'not_found');
+      throw new UserError(NOT_FOUND, 'not_found', 'admin.not_found');
     }
-    if (!(await canManageTeam(db, userId, team.id))) throw new UserError(NOT_FOUND, 'not_found');
+    if (!(await canManageTeam(db, userId, team.id))) throw new UserError(NOT_FOUND, 'not_found', 'admin.not_found');
     return team;
   };
 
@@ -100,28 +102,48 @@ export function adminRoutes(app: ApiApp, services: PlatformServices, options: Ad
     try {
       org = await findOrganization(db, c.req.param('org') ?? '');
     } catch {
-      throw new UserError(NOT_FOUND, 'not_found');
+      throw new UserError(NOT_FOUND, 'not_found', 'admin.not_found');
     }
-    if (!(await canManageOrganization(db, userId, org.id))) throw new UserError(NOT_FOUND, 'not_found');
+    if (!(await canManageOrganization(db, userId, org.id))) throw new UserError(NOT_FOUND, 'not_found', 'admin.not_found');
     return org;
   };
 
   const needInstallationAdmin = async (userId: string) => {
-    if (!(await isInstallationAdmin(db, userId))) throw new UserError(NOT_FOUND, 'not_found');
+    if (!(await isInstallationAdmin(db, userId))) throw new UserError(NOT_FOUND, 'not_found', 'admin.not_found');
   };
 
   const teamRef = (t: TeamRef) => `${t.organizationSlug}/${t.slug}`;
   const inviteUrl = (token: string) => `${options.publicUrl}/invite/${token}`;
 
   /** Sends the invitation by email when possible; otherwise the inviter gets the link to pass on. */
-  const deliver = async (inv: { token: string; email: string; expiresAt: Date }, invitedBy: string, place: string, role: string) => {
+  const deliver = async (
+    inv: { token: string; email: string; expiresAt: Date },
+    invitedBy: string,
+    target: { kind: 'team'; team: TeamRef; role: Role } | { kind: 'organization'; organization: string },
+  ) => {
     const url = inviteUrl(inv.token);
-    const sent = await trySend(options.mailer, invitationMail({ to: inv.email, url, invitedBy, place, role, expiresAt: inv.expiresAt }));
+    const organization =
+      target.kind === 'organization'
+        ? target.organization
+        : ((await db.query<{ name: string }>('SELECT name FROM organizations WHERE id = $1', [target.team.organizationId]))[0]?.name ?? '');
+    const mail = invitationMail(
+      {
+        to: inv.email,
+        url,
+        invitedBy,
+        kind: target.kind,
+        organization,
+        ...(target.kind === 'team' ? { team: target.team.name, role: target.role } : {}),
+        expiresAt: inv.expiresAt,
+      },
+      { locale: options.locale, timeZone: services.timeZone },
+    );
+    const sent = await trySend(options.mailer, mail);
     return { email: inv.email, sent, ...(sent ? {} : { url }), expires_at: inv.expiresAt.toISOString() };
   };
 
   const roleOf = (value: unknown): Role => {
-    if (typeof value !== 'string' || !ROLES.includes(value as Role)) throw new UserError(`The role must be one of: ${ROLES.join(', ')}.`);
+    if (typeof value !== 'string' || !ROLES.includes(value as Role)) throw new UserError(`The role must be one of: ${ROLES.join(', ')}.`, 'invalid', 'role.invalid', { p1: ROLES.join(', ') });
     return value as Role;
   };
 
@@ -163,7 +185,7 @@ export function adminRoutes(app: ApiApp, services: PlatformServices, options: Ad
       await needInstallationAdmin(s.userId);
       const email = str(await body(c), 'email') ?? '';
       const reset = await createPasswordReset(db, email);
-      if (!reset) throw new UserError(`Nobody has the email ${email}.`, 'not_found');
+      if (!reset) throw new UserError(`Nobody has the email ${email}.`, 'not_found', 'person.not_found', { p1: email });
       return c.json({ email: reset.email, url: `${options.publicUrl}/reset/${reset.token}`, expires_at: reset.expiresAt.toISOString() });
     }),
   );
@@ -218,7 +240,7 @@ export function adminRoutes(app: ApiApp, services: PlatformServices, options: Ad
         invitedBy: s.userId,
         target: { kind: 'organization', organizationId: org.id },
       });
-      return c.json(await deliver(inv, s.name, `the ${org.name} organization`, 'organization admin'));
+      return c.json(await deliver(inv, s.name, { kind: 'organization', organization: org.name }));
     }),
   );
 
@@ -227,7 +249,7 @@ export function adminRoutes(app: ApiApp, services: PlatformServices, options: Ad
     guarded(async (c, s) => {
       const org = await managedOrganization(c, s.userId);
       const inv = await renewInvitation(db, c.req.param('id') ?? '', { organizationId: org.id }, s.userId);
-      return c.json(await deliver(inv, s.name, `the ${org.name} organization`, 'organization admin'));
+      return c.json(await deliver(inv, s.name, { kind: 'organization', organization: org.name }));
     }),
   );
 
@@ -275,7 +297,7 @@ export function adminRoutes(app: ApiApp, services: PlatformServices, options: Ad
       const b = await body(c);
       const role = roleOf(b['role']);
       const inv = await createInvitation(db, { email: str(b, 'email') ?? '', invitedBy: s.userId, target: { kind: 'team', teamId: team.id, role } });
-      return c.json(await deliver(inv, s.name, team.name, role));
+      return c.json(await deliver(inv, s.name, { kind: 'team', team, role }));
     }),
   );
 
@@ -284,8 +306,8 @@ export function adminRoutes(app: ApiApp, services: PlatformServices, options: Ad
     guarded(async (c, s) => {
       const team = await managedTeam(c, s.userId);
       const inv = await renewInvitation(db, c.req.param('id') ?? '', { teamId: team.id }, s.userId);
-      const role = (await db.query<{ role: string }>('SELECT role FROM invitations WHERE id = $1', [inv.id]))[0]?.role ?? '';
-      return c.json(await deliver(inv, s.name, team.name, role));
+      const role = ((await db.query<{ role: Role }>('SELECT role FROM invitations WHERE id = $1', [inv.id]))[0]?.role ?? 'viewer') as Role;
+      return c.json(await deliver(inv, s.name, { kind: 'team', team, role }));
     }),
   );
 
@@ -308,7 +330,7 @@ export function adminRoutes(app: ApiApp, services: PlatformServices, options: Ad
         email.toLowerCase(),
       ]);
       // Changing a role never adds anyone: people join by invitation.
-      if (!member.length) throw new UserError(`${email} is not a member of this team.`, 'not_found');
+      if (!member.length) throw new UserError(`${email} is not a member of this team.`, 'not_found', 'member.not_in_team', { p1: email });
       await setMember(db, { team: teamRef(team), email, role: roleOf((await body(c))['role']) });
       return c.json({ ok: true });
     }),
@@ -381,7 +403,7 @@ export function adminRoutes(app: ApiApp, services: PlatformServices, options: Ad
     try {
       return await probe.listDatabases();
     } catch (err) {
-      throw new UserError(`Could not connect to ${settings.url} as ${settings.username}: ${err instanceof Error ? err.message : String(err)}`);
+      throw new UserError(`Could not connect to ${settings.url} as ${settings.username}: ${err instanceof Error ? err.message : String(err)}`, 'invalid', 'connection.failed', { p1: settings.url, p2: settings.username, p3: err instanceof Error ? err.message : String(err) });
     } finally {
       await probe.close().catch(() => undefined);
     }
@@ -389,7 +411,7 @@ export function adminRoutes(app: ApiApp, services: PlatformServices, options: Ad
 
   const checkChosen = (found: string[], chosen: string[]) => {
     const missing = chosen.filter((d) => !found.includes(d));
-    if (missing.length) throw new UserError(`The credential does not reach: ${missing.join(', ')}.`);
+    if (missing.length) throw new UserError(`The credential does not reach: ${missing.join(', ')}.`, 'invalid', 'connection.missing_dbs', { p1: missing.join(', ') });
     return found.filter((d) => !chosen.includes(d));
   };
 
@@ -400,7 +422,7 @@ export function adminRoutes(app: ApiApp, services: PlatformServices, options: Ad
     const url = str(b, 'url') !== undefined ? connectionUrl(str(b, 'url')!) : stored?.settings.url;
     const username = str(b, 'username')?.trim() || stored?.settings.username;
     const password = str(b, 'password') ?? (stored ? pool.box.open(stored.secret) : undefined);
-    if (!url || !username || password === undefined) throw new UserError('Give the address, the database user and the password.');
+    if (!url || !username || password === undefined) throw new UserError('Give the address, the database user and the password.', 'invalid', 'connection.credential_required');
     return { url, username, password };
   };
 
@@ -422,7 +444,7 @@ export function adminRoutes(app: ApiApp, services: PlatformServices, options: Ad
       const username = (str(b, 'username') ?? '').trim();
       const password = str(b, 'password') ?? '';
       const databases = list(b['databases']) ?? [];
-      if (!databases.length) throw new UserError('Choose at least one database for the team.');
+      if (!databases.length) throw new UserError('Choose at least one database for the team.', 'invalid', 'connection.no_databases');
       const extra = checkChosen(await reachable({ url, username }, password), databases);
       const timeout = int(b['timeout_s'], 'The time limit', 1, 600);
       const maxRows = int(b['max_rows'], 'The row limit', 1, 1_000_000);
@@ -449,7 +471,7 @@ export function adminRoutes(app: ApiApp, services: PlatformServices, options: Ad
       const b = await body(c);
       const conn = await getConnection(db, teamRef(team), name);
       const databases = list(b['databases']);
-      if (databases && !databases.length) throw new UserError('Choose at least one database for the team.');
+      if (databases && !databases.length) throw new UserError('Choose at least one database for the team.', 'invalid', 'connection.no_databases');
       const cred = await credential(team, { ...b, name });
       const extra = checkChosen(await reachable(cred, cred.password), databases ?? conn.databases);
       const timeout = int(b['timeout_s'], 'The time limit', 1, 600);

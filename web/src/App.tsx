@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api, type Me } from './api';
-import { t, type MessageKey } from './i18n';
+import { onLanguageChange, t, type MessageKey } from './i18n';
+import { LanguageSelect } from './ui';
 import { Link, navigate, useLocation } from './router';
 import { useTheme } from './theme';
 import { Login } from './pages/Login';
@@ -28,6 +29,14 @@ export function App() {
   useEffect(() => {
     void load();
   }, [load]);
+
+  // A new language draws everything again.
+  const [, redraw] = useState(0);
+  useEffect(() => onLanguageChange(() => redraw((n) => n + 1)), []);
+  // The dashboard view names the tab after its dashboard; every other page uses the product name.
+  useEffect(() => {
+    if (!path.startsWith('/d/')) document.title = t('app.name');
+  });
 
   // Pages opened from links work signed in or out.
   if (path.startsWith('/invite/')) return <AcceptInvitation token={decodeURIComponent(path.slice(8))} onJoined={load} />;
@@ -111,6 +120,7 @@ export function App() {
           <button type="button" className="btn btn-ghost" onClick={theme.cycle}>
             {t(`nav.theme.${theme.choice}` as MessageKey)}
           </button>
+          <LanguageSelect />
           <span className="user" title={me.user.email}>
             {me.user.name}
           </span>

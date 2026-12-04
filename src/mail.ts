@@ -1,4 +1,5 @@
 import { createTransport } from 'nodemailer';
+import type { Role } from './admin.js';
 
 /** Outgoing mail. Optional: without it, invitation and reset links are shown to copy. */
 
@@ -10,6 +11,12 @@ export interface MailMessage {
 
 export interface Mailer {
   send(message: MailMessage): Promise<void>;
+}
+
+/** Language and time zone of the installation: emails follow them. */
+export interface MailLocale {
+  locale: string;
+  timeZone: string;
 }
 
 export function createSmtpMailer(options: { smtpUrl: string; from: string }): Mailer {
@@ -33,29 +40,89 @@ export async function trySend(mailer: Mailer | undefined, message: MailMessage):
   }
 }
 
-export function invitationMail(input: {
-  to: string;
-  url: string;
-  invitedBy: string;
-  place: string;
-  role: string;
-  expiresAt: Date;
-}): MailMessage {
+const spanish = (l: MailLocale) => l.locale.toLowerCase().startsWith('es');
+
+function when(date: Date, l: MailLocale): string {
+  try {
+    return new Intl.DateTimeFormat(l.locale, { dateStyle: 'long', timeStyle: 'short', timeZone: l.timeZone }).format(date);
+  } catch {
+    return date.toUTCString();
+  }
+}
+
+const ROLE_NAMES: Record<'en' | 'es', Record<Role, string>> = {
+  en: { lead: 'lead', editor: 'editor', viewer: 'viewer' },
+  es: { lead: 'responsable', editor: 'editor', viewer: 'lector' },
+};
+
+export function invitationMail(
+  input: {
+    to: string;
+    url: string;
+    invitedBy: string;
+    kind: 'team' | 'organization';
+    team?: string;
+    organization: string;
+    role?: Role;
+    expiresAt: Date;
+  },
+  l: MailLocale,
+): MailMessage {
+  const until = when(input.expiresAt, l);
+  if (spanish(l)) {
+    const role = input.role ? ROLE_NAMES.es[input.role] : '';
+    const team = input.kind === 'team';
+    return {
+      to: input.to,
+      subject: team
+        ? `${input.invitedBy} te ha invitado a ${input.team} (${input.organization})`
+        : `${input.invitedBy} te ha invitado a administrar ${input.organization}`,
+      text: [
+        team
+          ? `${input.invitedBy} te ha invitado al equipo ${input.team} de ${input.organization} como ${role}.`
+          : `${input.invitedBy} te ha invitado a administrar la organización ${input.organization}: crear sus equipos y nombrar a sus responsables.`,
+        '',
+        'Abre este enlace para aceptar:',
+        input.url,
+        '',
+        `El enlace funciona hasta el ${until}. Si no esperabas esta invitación, ignora este correo.`,
+      ].join('\n'),
+    };
+  }
+  const role = input.role ? ROLE_NAMES.en[input.role] : '';
+  const team = input.kind === 'team';
   return {
     to: input.to,
-    subject: `${input.invitedBy} invited you to ${input.place}`,
+    subject: team ? `${input.invitedBy} invited you to ${input.team} (${input.organization})` : `${input.invitedBy} invited you to administer ${input.organization}`,
     text: [
-      `${input.invitedBy} invited you to ${input.place} as ${input.role}.`,
+      team
+        ? `${input.invitedBy} invited you to the ${input.team} team of ${input.organization} as ${role}.`
+        : `${input.invitedBy} invited you to administer the ${input.organization} organization: create its teams and appoint their leads.`,
       '',
       'Open this link to accept:',
       input.url,
       '',
-      `The link works until ${input.expiresAt.toUTCString()}. If you were not expecting this, ignore this email.`,
+      `The link works until ${until}. If you were not expecting this, ignore this email.`,
     ].join('\n'),
   };
 }
 
-export function resetMail(input: { to: string; url: string; expiresAt: Date }): MailMessage {
+export function resetMail(input: { to: string; url: string; expiresAt: Date }, l: MailLocale): MailMessage {
+  const until = when(input.expiresAt, l);
+  if (spanish(l)) {
+    return {
+      to: input.to,
+      subject: 'Elige una contraseña nueva',
+      text: [
+        'Alguien ha pedido una contraseña nueva para este correo.',
+        '',
+        'Abre este enlace para elegirla:',
+        input.url,
+        '',
+        `El enlace funciona una sola vez, hasta el ${until}. Si no has sido tú, ignora este correo: tu contraseña no cambia.`,
+      ].join('\n'),
+    };
+  }
   return {
     to: input.to,
     subject: 'Set a new password',
@@ -65,7 +132,7 @@ export function resetMail(input: { to: string; url: string; expiresAt: Date }): 
       'Open this link to choose a new one:',
       input.url,
       '',
-      `The link works once, until ${input.expiresAt.toUTCString()}. If it was not you, ignore this email: your password does not change.`,
+      `The link works once, until ${until}. If it was not you, ignore this email: your password does not change.`,
     ].join('\n'),
   };
 }

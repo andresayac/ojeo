@@ -31,6 +31,7 @@ Delivery 1 done: the three phases, administration, password recovery and the Doc
 - Detail lists: clicking a figure opens the rows behind it (up to 1,000, most recent first) in a dialog, with a CSV download. Pages declare them in `drill`; components and HTML elements open them.
 - CSV downloads of every data source with the current filters: semicolon and decimal comma where the locale uses them, so Excel opens them right.
 - Comparison with the previous period (same length, same starting weekday): `{{filters.period.previous_from}}` / `previous_to` for datasets, and ▲/▼ changes colored by whether higher is better in key figures and tables.
+- The web app speaks English and Spanish: each person picks the language (by default, the installation's `LOCALE`, then the browser's). Errors from the server are shown in that language, and emails go in the installation's language.
 - Components speak the dashboard's language (English and Spanish today) and offer a measure switch in line charts, and in tables total rows (sums and ratios over the rows shown) and row filters.
 
 **Administration**
@@ -145,7 +146,7 @@ Copy `.env.example` to `.env`.
 | `SECRET_KEY` | Encryption key (32 bytes, base64). Required with `NODE_ENV=production` |
 | `PLUGINS_DIR` | Folder with the installed plugins. Default `./plugins` |
 | `TIMEZONE` | Time zone that defines "today" for date filters. Default `UTC` |
-| `LOCALE` | Number and date format in dashboards. Default `en-US` |
+| `LOCALE` | Language of the installation (default interface language and emails) and number and date format in dashboards. Default `en-US` |
 | `SMTP_URL`, `MAIL_FROM` | Outgoing mail for invitations and password recovery, e.g. `smtps://user:password@smtp.example.com:465`. Without them, admins copy the links |
 | `ADMIN_EMAIL`, `ADMIN_NAME` | Installation admin created on start when missing; the log shows a link to choose their password |
 

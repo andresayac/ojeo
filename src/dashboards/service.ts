@@ -115,7 +115,7 @@ export class Dashboards {
   async #visible(slug: string): Promise<DashboardRow> {
     const d = await this.#find(slug);
     if (!d || !(this.canView(d, 'published') || this.canView(d, 'draft'))) {
-      throw new UserError(`There is no dashboard "${slug}" that you can see in this team. Use list_dashboards.`, 'not_found');
+      throw new UserError(`There is no dashboard "${slug}" that you can see in this team. Use list_dashboards.`, 'not_found', 'dashboard.not_found', { p1: slug });
     }
     return d;
   }
@@ -262,7 +262,7 @@ export class Dashboards {
   }) {
     const current = await this.get(input.name, 'draft').catch(async (err: unknown) => {
       const d = await this.#find(input.name);
-      if (d && !this.canEdit(d)) throw new UserError(`You cannot edit "${input.name}".`, 'forbidden');
+      if (d && !this.canEdit(d)) throw new UserError(`You cannot edit "${input.name}".`, 'forbidden', 'dashboard.cannot_edit', { p1: input.name });
       throw err;
     });
     const html = current.doc.html;
@@ -396,7 +396,7 @@ export class Dashboards {
   async sourceRows(name: string, kind: VersionKind | undefined, values: FilterValues, source: string, signal?: AbortSignal) {
     const dashboard = await this.get(name, kind);
     const entry = dashboard.doc.data?.[source];
-    if (!entry) throw new UserError(`This dashboard has no data source "${source}".`, 'not_found');
+    if (!entry) throw new UserError(`This dashboard has no data source "${source}".`, 'not_found', 'dashboard.no_source', { p1: source });
     const filters = this.resolveFilters(dashboard.doc, values);
     const result = await this.#ws.datasetRows(entry.dataset, this.#bind(entry.params, filters), signal);
     return { label: entry.label ?? source, ...result };
@@ -417,10 +417,10 @@ export class Dashboards {
   ) {
     const dashboard = await this.get(name, kind);
     const entry = dashboard.doc.drill?.[drillName];
-    if (!entry) throw new UserError(`This dashboard has no detail list "${drillName}".`, 'not_found');
+    if (!entry) throw new UserError(`This dashboard has no detail list "${drillName}".`, 'not_found', 'dashboard.no_drill', { p1: drillName });
     for (const key of Object.keys(inputs)) {
       if (!entry.inputs.includes(key)) {
-        throw new UserError(`The detail list "${drillName}" cannot be filtered by "${key}". Its inputs: ${entry.inputs.join(', ') || 'none'}.`);
+        throw new UserError(`The detail list "${drillName}" cannot be filtered by "${key}". Its inputs: ${entry.inputs.join(', ') || 'none'}.`, 'invalid', 'dashboard.drill_input', { p1: drillName, p2: key, p3: entry.inputs.join(', ') || 'none' });
       }
     }
     const filters = this.resolveFilters(dashboard.doc, values);
