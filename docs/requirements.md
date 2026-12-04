@@ -80,7 +80,7 @@ Identifiers are the ones of earlier drafts. Their prefixes come from the first d
 | ID | Requirement | Scope | Status |
 |---|---|---|---|
 | INS-1 | Installation with Docker Compose. On first start the installation admin is created. | Core | Done |
-| INS-3 (new) | A first report in minutes. After the first sign-in, one guided setup creates the organization and a first team with that person as its lead, asks for the data and for the AI key, and opens the creation wizard. | Core | Not started. Today these are separate steps in the administration screens or the command line |
+| INS-3 (new) | A first report in minutes. After the first sign-in, one guided setup creates the organization and a first team with that person as its lead, asks for the data and for the AI key, and opens the creation wizard. | Core | Done. A welcome page names the organization and the first team; Getting started on the home page connects the data, adds the key and opens the wizard |
 | INS-4 (new) | Demo data and a sample report, to try the platform without a database of one's own. | Core | Not started |
 | OSS-1 (new, was NF-12) | A name, an open source license, a contribution guide and a public repository. | Core | Not started. Open decisions in section 13 |
 | INS-2 | Only the installation admin creates organizations and appoints their admin. No open sign-up. | Support | Done |
@@ -112,7 +112,7 @@ Datasets (the named, reusable queries behind every figure):
 |---|---|---|---|
 | CON-1 | Dataset = SQL + typed parameters + output columns inferred when it runs. It belongs to a team and to a connection. | Core | Done |
 | CON-2 | Parameters bound safely; never string concatenation. | Core | Done |
-| CON-7 (new) | Delete or rename a dataset that no dashboard uses. | Core | Not started |
+| CON-7 (new) | Delete or rename a dataset that no dashboard uses. | Core | Done. Team leads, in Administration |
 | CON-3 | Result cache per dataset and parameters, with configurable expiry. | Later | Partial. Results are kept 5 minutes and **Refresh** skips them; the time is not configurable |
 | CON-4 | A dataset can be based on another, so rules are not repeated. | Later | Not started |
 | CON-6 | Run history and combining results from several connections. | Later | Not started |
@@ -212,9 +212,9 @@ The assumptions the assistant made (CRE-5) and the plan it explains before build
 | VIS-1 | **Private** dashboard (only its author) or **team** dashboard (all members). | Core | Done |
 | VIS-7 | "My dashboards", "My team's" and "Shared with me" views, with search. | Core | Done. "Shared with me" stays empty until VIS-5 |
 | TAB-11 | CSV of any table or chart. | Core | Done |
-| VIS-8 | Delete, duplicate, move between areas, archive and restore a dashboard. | Core | Not started |
-| SHR-1 (new) | Share by link: a published report opens, read-only and with its filters, for someone outside the team or outside the platform. The link can expire, be revoked and ask for a password; each one is logged, and an organization can turn the feature off. | Core | Not started |
-| SHR-2 (new) | Export a report as PDF and as an image, as it looks with the filters on screen. | Core | Not started |
+| VIS-8 | Delete, duplicate, move between areas, archive and restore a dashboard. | Core | Done. An archived dashboard leaves the lists and cannot change; only an archived one can be deleted, by its owner or a team lead |
+| SHR-1 (new) | Share by link: a published report opens, read-only and with its filters, for someone outside the team or outside the platform. The link can expire, be revoked and ask for a password; each one is logged, and an organization can turn the feature off. | Core | Done. Queries run as the link's author; the page shows no dataset names, and data errors reach outsiders without server details |
+| SHR-2 (new) | Export a report as PDF and as an image, as it looks with the filters on screen. | Core | Done. The PDF goes through the browser's print dialog; the image uses the system's fonts |
 | SHR-3 (new) | Scheduled delivery: send a report by email on a schedule, as a link or a PDF, with relative filters such as "last week". | Later | Not started |
 | SHR-4 (new) | Embed a report in another site. | Later | Not started |
 | SHR-5 (new) | Alerts when a figure crosses a threshold, and reconciliation checks. | Later | Not started |
@@ -293,37 +293,37 @@ Core requirements, by step of the loop:
 
 | Step | Done | Partial | Not started |
 |---|---|---|---|
-| Start | 1 | 0 | 3 |
-| Connect | 7 | 1 | 2 |
+| Start | 2 | 0 | 2 |
+| Connect | 8 | 1 | 1 |
 | Create | 11 | 2 | 0 |
 | Adjust | 6 | 0 | 0 |
 | The page | 11 | 3 | 0 |
 | Trust | 6 | 0 | 0 |
-| Share | 3 | 0 | 3 |
+| Share | 6 | 0 | 0 |
 | Sign-in and tokens | 2 | 0 | 0 |
-| **Core, total (61)** | **47** | **6** | **8** |
+| **Core, total (61)** | **52** | **6** | **3** |
 
 Around the core: 29 of the 33 support requirements are done; the four that are not are about sharing between teams and finer permissions (VIS-2, VIS-4, VIS-5, VIS-6). Of the 38 later requirements, 4 are partly covered and the rest are not started.
 
-So the middle of the loop (create, adjust, trust) is built and works, and its two ends are not: reaching a first report, and getting a finished one to people.
+So the loop from creating a report to delivering it is built; what is left in the core is reaching a first report quickly (start, connect) and a few parts of the page.
 
 The gaps in the core, by step:
 
-- **Start**: the guided setup (INS-3), demo data (INS-4) and the open source basics (OSS-1).
-- **Connect**: files as data (FUE-14), which needs the connector contract to carry more than one SQL dialect (FUE-8), and deleting a dataset (CON-7).
+- **Start**: demo data (INS-4) and the open source basics (OSS-1).
+- **Connect**: files as data (FUE-14), which needs the connector contract to carry more than one SQL dialect (FUE-8).
 - **Create**: built. Its two partial rows wait for FUE-14 and for design systems.
 - **Adjust**: complete.
 - **The page**: more components (CMP-6) and dependent filters (TAB-13).
 - **Trust**: complete.
-- **Share**: the widest gap. Deleting and duplicating a dashboard (VIS-8), sharing by link (SHR-1) and exporting (SHR-2).
+- **Share**: complete.
 
 ## 7. What to build next
 
 In this order. Each item closes a gap in the core.
 
-1. **Housekeeping** (VIS-8, CON-7): delete, duplicate and archive a dashboard; delete an unused dataset. Small, and its absence shows on the first day of use.
-2. **Share and deliver** (SHR-1, SHR-2): a link for someone outside the team, and PDF and image export. A report that only its team can open, signed in, has not been delivered.
-3. **A first report in minutes** (INS-3): the guided setup after the first sign-in.
+1. **Housekeeping** (VIS-8, CON-7): done.
+2. **Share and deliver** (SHR-1, SHR-2): done.
+3. **A first report in minutes** (INS-3): done.
 4. **Data that anyone has** (FUE-8, FUE-14, INS-4): the connector contract with a second SQL dialect, file import on top of it, and demo data that uses it.
 5. **Open source basics** (OSS-1): name, license, contribution guide and public repository. These are the owner's decisions; the work after them is small.
 6. **Components from real reports** (CMP-6): add the ones that actual reports ask for, starting with combo charts, sparklines, progress toward a goal and pivot tables.

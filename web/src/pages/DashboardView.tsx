@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
+  Archive,
   ArrowDown,
   ArrowUp,
   ChartColumn,
@@ -13,11 +14,11 @@ import {
   Type,
   type LucideIcon,
   CircleCheck,
-  Download,
+  CopyPlus,
   Ellipsis,
   Eye,
   FilePen,
-  FileSpreadsheet,
+  FolderInput,
   History,
   Link as LinkIcon,
   MousePointerClick,
@@ -26,6 +27,7 @@ import {
   Redo2,
   RefreshCw,
   Send,
+  Share2,
   Sparkles,
   Undo2,
   X,
@@ -33,6 +35,7 @@ import {
 import {
   api,
   chat,
+  getJson,
   type AiUsage,
   type ChatChange,
   type ChatContext,
@@ -47,6 +50,8 @@ import {
   type TouchEdit,
 } from '../api';
 import { ChatPanel } from './ChatPanel';
+import { SharePanel } from './SharePanel';
+import { downloadDataUrl, ExportMenu, exportName } from './exportPage';
 import { LookPicker } from './LookPicker';
 import { kindOf, SelectionCard, selectionLabel } from './SelectionCard';
 import { HistoryPanel } from './HistoryPanel';
@@ -57,7 +62,7 @@ import { Icon, Popover } from '../ui';
 
 const PRESETS = ['today', 'yesterday', 'last_7_days', 'last_30_days', 'this_month', 'last_month', 'this_year', 'custom'] as const;
 
-interface FramePayload {
+export interface FramePayload {
   html: string;
   data: DashboardData['data'];
   filters: DashboardData['filters'];
@@ -167,7 +172,7 @@ interface SelectionEvents {
   pick(block: string): void;
 }
 
-function DashboardFrame({
+export function DashboardFrame({
   plugins,
   payload,
   onRequest,
@@ -176,9 +181,12 @@ function DashboardFrame({
   editing,
   command,
   selection,
+  onSnapshot,
 }: {
   plugins: string[];
   payload: FramePayload | null;
+  /** The frame drew the page as a PNG (a data URL), or could not. */
+  onSnapshot?: ((url: string | null) => void) | undefined;
   onRequest: (r: FrameRequest) => void;
   /** The frame drew a marked block at this height of the page. */
   onFocus?: (pageTop: number) => void;
@@ -188,7 +196,7 @@ function DashboardFrame({
   editing: boolean;
   /** A message for the frame (clear the selection, widen it); sent once per seq. */
   command: { seq: number; msg: Record<string, unknown> } | null;
-  selection: SelectionEvents;
+  selection?: SelectionEvents | undefined;
 }) {
   const ref = useRef<HTMLIFrameElement>(null);
   const [ready, setReady] = useState(false);
@@ -199,6 +207,8 @@ function DashboardFrame({
   focus.current = onFocus;
   const events = useRef(selection);
   events.current = selection;
+  const snap = useRef(onSnapshot);
+  snap.current = onSnapshot;
 
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {
@@ -212,22 +222,26 @@ function DashboardFrame({
       }
       if (msg?.type === 'select') {
         const s = frameSelection((msg as { selection?: unknown }).selection);
-        if (s) events.current.select(s);
+        if (s) events.current?.select(s);
       }
-      if (msg?.type === 'select-cleared') events.current.cleared();
+      if (msg?.type === 'select-cleared') events.current?.cleared();
+      if (msg?.type === 'snapshot') {
+        const url = (msg as { url?: unknown }).url;
+        snap.current?.(typeof url === 'string' && url.startsWith('data:image/png;base64,') && url.length < 80_000_000 ? url : null);
+      }
       if (msg?.type === 'edit') {
         const edit = frameEdit((msg as { edit?: unknown }).edit);
-        if (edit) events.current.edit(edit);
+        if (edit) events.current?.edit(edit);
       }
       if (msg?.type === 'edit-pick') {
         const block = clip((msg as { block?: unknown }).block, 60);
-        if (block) events.current.pick(block);
+        if (block) events.current?.pick(block);
       }
       if (msg?.type === 'edit-key') {
         const key = (msg as { key?: unknown }).key;
-        if (key === 'undo' || key === 'redo') events.current.key(key);
+        if (key === 'undo' || key === 'redo') events.current?.key(key);
       }
-      if (msg?.type === 'select-mode' && (msg as { on?: unknown }).on === false) events.current.stopped();
+      if (msg?.type === 'select-mode' && (msg as { on?: unknown }).on === false) events.current?.stopped();
       const request = frameRequest(msg);
       if (request) handler.current(request);
     };
@@ -273,7 +287,7 @@ const one = (v: string | string[] | undefined) => (Array.isArray(v) ? v[0] : v);
 const many = (v: string | string[] | undefined) => (Array.isArray(v) ? v : v ? [v] : []);
 
 /** Multi-select chips. The choices come from a data source of the dashboard. */
-function ListFilter(props: {
+export function ListFilter(props: {
   filter: ListFilterDef;
   values: FilterValues;
   data: DashboardData | null;
@@ -339,7 +353,7 @@ function ListFilter(props: {
   );
 }
 
-function DateRangeFilter(props: {
+export function DateRangeFilter(props: {
   filter: DateFilter;
   values: FilterValues;
   resolved?: { from: string; to: string };
@@ -414,7 +428,7 @@ function versionQuery(dash: Dashboard): string {
   return dash.version.kind === 'history' ? String(dash.version.number) : dash.version.kind;
 }
 
-function filterValuesFrom(query: URLSearchParams): FilterValues {
+export function filterValuesFrom(query: URLSearchParams): FilterValues {
   const out: FilterValues = {};
   for (const [k, v] of query) {
     if (k === 'version' || k === 'fresh' || k === 'tab' || k === 'chat') continue;
@@ -424,13 +438,13 @@ function filterValuesFrom(query: URLSearchParams): FilterValues {
   return out;
 }
 
-function toParams(values: FilterValues): URLSearchParams {
+export function toParams(values: FilterValues): URLSearchParams {
   const params = new URLSearchParams();
   for (const [k, v] of Object.entries(values)) for (const item of many(v)) params.append(k, item);
   return params;
 }
 
-type Panel = 'block' | 'look' | 'assistant' | 'selection' | 'versions' | 'assumptions';
+type Panel = 'block' | 'look' | 'assistant' | 'selection' | 'share' | 'versions' | 'assumptions';
 
 const WIDTHS = ['full', 'two-thirds', 'half', 'third', 'quarter'] as const;
 type Width = (typeof WIDTHS)[number];
@@ -517,6 +531,11 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
   const editBusy = useRef(false);
   const [dashReload, setDashReload] = useState(0);
   const [copied, setCopied] = useState(false);
+  // Downloading the page as an image, and the housekeeping of the menu: duplicate, move to an area, archive.
+  const [snapshotting, setSnapshotting] = useState(false);
+  const [areas, setAreas] = useState<{ id: string; name: string }[] | null>(null);
+  const [moreBusy, setMoreBusy] = useState(false);
+  const [moreError, setMoreError] = useState('');
   // The studio: the block picked to change, and a request prepared for the assistant.
   const [picked, setPicked] = useState<string | null>(null);
   const [draft, setDraft] = useState<{ seq: number; text: string } | null>(null);
@@ -531,6 +550,12 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
   useEffect(() => {
     if (panel === 'assistant') setChatAlive(true);
   }, [panel]);
+
+  // The areas a dashboard can move to, for the menu.
+  const canEdit = typeof dash === 'object' && dash !== null && dash.can_edit;
+  useEffect(() => {
+    if (canEdit && areas === null) api.areas().then((r) => setAreas(r.areas), () => setAreas([]));
+  }, [canEdit, areas]);
 
   const keys = useRef<{ undo: () => void; redo: () => void; active: boolean }>({ undo: () => undefined, redo: () => undefined, active: false });
   useEffect(() => {
@@ -792,7 +817,63 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
     );
   }
 
-  const canPublish = dash.version.kind === 'draft' && (dash.can_publish_team || dash.can_publish_private);
+  const archived = dash.archived;
+  const canPublish = !archived && dash.version.kind === 'draft' && (dash.can_publish_team || dash.can_publish_private);
+
+  /** Runs an action of the menu or of the archived notice, and shows its error under the title. */
+  const housekeeping = async (run: () => Promise<void>) => {
+    setMoreBusy(true);
+    setMoreError('');
+    try {
+      await run();
+    } catch (err) {
+      setMoreError(err instanceof Error ? err.message : t('app.error'));
+    } finally {
+      setMoreBusy(false);
+    }
+  };
+
+  const duplicate = () =>
+    void housekeeping(async () => {
+      const copy = await api.duplicate(name, t('edit.copyLabel'));
+      navigate(`/d/${encodeURIComponent(copy.name)}?version=draft`);
+    });
+
+  const move = (area: string | null) =>
+    void housekeeping(async () => {
+      await api.moveDashboard(name, area);
+      quiet.current = true;
+      setDashReload((n) => n + 1);
+      shell.refreshLibrary();
+    });
+
+  const archive = () => {
+    if (!confirm(t('dash.archive.confirm', { title: dash.doc.title }))) return;
+    void housekeeping(async () => {
+      await api.archive(name);
+      setEditing(false);
+      setPanel(null);
+      reloadDraft();
+      shell.refreshLibrary();
+    });
+  };
+
+  const restoreArchived = () =>
+    void housekeeping(async () => {
+      await api.restore(name);
+      setNotice(t('dash.restored'));
+      reloadDraft();
+      shell.refreshLibrary();
+    });
+
+  const deleteForGood = () => {
+    if (!confirm(t('dash.delete.confirm', { title: dash.doc.title }))) return;
+    void housekeeping(async () => {
+      await api.deleteDashboard(name);
+      shell.refreshLibrary();
+      navigate('/?scope=archived');
+    });
+  };
   const showSwitch = dash.published && dash.can_edit && (dash.unpublished_changes || dash.version.kind === 'history');
   const go = (kind: 'draft' | 'published') => {
     const url = toParams(values);
@@ -874,8 +955,9 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
           { id: 'look' as const, label: t('look.button') },
         ]
       : []),
-    ...(aiUsage?.enabled ? [{ id: 'assistant' as const, label: t('chat.title') }] : []),
+    ...(aiUsage?.enabled && !archived ? [{ id: 'assistant' as const, label: t('chat.title') }] : []),
     ...(studio ? [] : [{ id: 'selection' as const, label: t('sel.title') }]),
+    ...(dash.can_edit && !archived && !studio ? [{ id: 'share' as const, label: t('share.button') }] : []),
     ...(dash.can_edit ? [{ id: 'versions' as const, label: t('hist.title') }] : []),
     ...(assumptions.length ? [{ id: 'assumptions' as const, label: t('insp.assumptions'), count: assumptions.length }] : []),
   ];
@@ -884,7 +966,24 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
 
   // One line says what state the page is in, the most important first.
   let strip: ReactNode = null;
-  if (dash.version.kind === 'history') {
+  if (archived) {
+    strip = (
+      <div className="strip neutral" role="status">
+        <Icon icon={Archive} />
+        <span className="strip-text">{t('dash.archived.notice', { who: dash.archived_by ?? '–', when: dash.archived_at ? relativeTime(dash.archived_at) : '' })}</span>
+        <span className="strip-actions">
+          <button type="button" className="btn btn-primary" onClick={restoreArchived} disabled={moreBusy}>
+            {t('dash.restore')}
+          </button>
+          {dash.can_delete && (
+            <button type="button" className="btn btn-danger" onClick={deleteForGood} disabled={moreBusy}>
+              {t('dash.delete')}
+            </button>
+          )}
+        </span>
+      </div>
+    );
+  } else if (dash.version.kind === 'history') {
     strip = (
       <div className="strip neutral" role="status">
         <Icon icon={History} />
@@ -945,8 +1044,9 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
     );
   }
 
-  const status =
-    dash.version.kind === 'history' ? (
+  const status = archived ? (
+    <span className="tag">{t('home.card.archived')}</span>
+  ) : dash.version.kind === 'history' ? (
       <span className="tag">{t('hist.version', { n: dash.version.number })}</span>
     ) : dash.version.kind === 'draft' ? (
       <span className="tag warn dot">{dash.published ? t('dash.unpublished') : t('dash.version.draft')}</span>
@@ -1018,16 +1118,22 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
                 </button>
               </div>
             )}
-            {dash.can_edit && (
+            {dash.can_edit && !archived && (
               <button type="button" className="btn" aria-pressed={editing} title={t('edit.modeHint')} onClick={toggleEditing}>
                 <Icon icon={editing ? Check : Pencil} />
                 <span className="btn-label">{editing ? t('edit.done') : t('edit.mode')}</span>
               </button>
             )}
-            {aiUsage?.enabled && (
+            {aiUsage?.enabled && !archived && (
               <button type="button" className="btn btn-ai" aria-pressed={shown === 'assistant'} onClick={() => toggle('assistant')}>
                 <Icon icon={Sparkles} />
                 <span className="btn-label">{t('chat.open')}</span>
+              </button>
+            )}
+            {dash.can_edit && !archived && !studio && (
+              <button type="button" className="btn" aria-pressed={shown === 'share'} onClick={() => toggle('share')}>
+                <Icon icon={Share2} />
+                <span className="btn-label">{t('share.button')}</span>
               </button>
             )}
             <Popover className="btn btn-icon" title={t('dash.more')} label={<Icon icon={Ellipsis} />}>
@@ -1086,6 +1192,68 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
                     <Icon icon={LinkIcon} />
                     <span>{t('dash.copyLink')}</span>
                   </button>
+                  {!archived && (
+                    <>
+                      <hr className="menu-sep" />
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="menu-item"
+                        disabled={moreBusy}
+                        title={t('dash.duplicate.hint')}
+                        onClick={() => {
+                          close();
+                          duplicate();
+                        }}
+                      >
+                        <Icon icon={CopyPlus} />
+                        <span>{t('dash.duplicate')}</span>
+                      </button>
+                      {dash.can_edit && areas !== null && (
+                        <>
+                          <p className="menu-label">
+                            <Icon icon={FolderInput} />
+                            {t('dash.moveTo')}
+                          </p>
+                          {[{ id: '', name: t('dash.move.none') }, ...areas].map((a) => (
+                            <button
+                              key={a.id}
+                              type="button"
+                              role="menuitemradio"
+                              aria-checked={(dash.area?.id ?? '') === a.id}
+                              className="menu-item sub"
+                              disabled={moreBusy}
+                              onClick={() => {
+                                close();
+                                if ((dash.area?.id ?? '') !== a.id) move(a.id || null);
+                              }}
+                            >
+                              <span className="ellipsis">{a.name}</span>
+                              {(dash.area?.id ?? '') === a.id && <Icon icon={Check} />}
+                            </button>
+                          ))}
+                        </>
+                      )}
+                      {dash.can_edit && (
+                        <>
+                          <hr className="menu-sep" />
+                          <button
+                            type="button"
+                            role="menuitem"
+                            className="menu-item"
+                            disabled={moreBusy}
+                            onClick={() => {
+                              close();
+                              archive();
+                            }}
+                          >
+                            <Icon icon={Archive} />
+                            <span>{t('dash.archive')}</span>
+                          </button>
+                        </>
+                      )}
+                    </>
+                  )}
                 </>
               )}
             </Popover>
@@ -1152,6 +1320,11 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
           </div>
 
           {strip}
+          {moreError && (
+            <p className="form-error" role="alert">
+              {moreError}
+            </p>
+          )}
           {!editing && editStatus?.kind === 'error' && (
             <p className="form-error" role="alert">
               {editStatus.text}
@@ -1204,30 +1377,16 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
               >
                 <Icon icon={RefreshCw} />
               </button>
-              {loadedSources.length > 0 && (
-                <Popover className="btn btn-icon btn-ghost" title={t('dash.download')} label={<Icon icon={Download} />}>
-                  {(close) => (
-                    <>
-                      <p className="menu-label">{t('dash.download.title')}</p>
-                      {loadedSources.map((s) => (
-                        <button
-                          key={s}
-                          type="button"
-                          role="menuitem"
-                          className="menu-item"
-                          onClick={() => {
-                            download(s);
-                            close();
-                          }}
-                        >
-                          <Icon icon={FileSpreadsheet} />
-                          <span className="ellipsis">{dash.doc.data?.[s]?.label ?? s}</span>
-                        </button>
-                      ))}
-                    </>
-                  )}
-                </Popover>
-              )}
+              <ExportMenu
+                sources={loadedSources.map((s) => ({ id: s, label: dash.doc.data?.[s]?.label ?? s }))}
+                onCsv={download}
+                onImage={() => {
+                  setSnapshotting(true);
+                  tellFrame({ type: 'snapshot' });
+                }}
+                imageBusy={snapshotting}
+                disabled={!payload}
+              />
             </div>
           </div>
 
@@ -1272,11 +1431,16 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
                   if (studio && outline.some((b) => b.name === block)) pick(block, false);
                 },
               }}
+              onSnapshot={(url) => {
+                setSnapshotting(false);
+                if (url) downloadDataUrl(url, exportName(name, 'png'));
+                else setError(t('dash.export.imageFailed'));
+              }}
             />
           </div>
           {drill && (
             <DrillPanel
-              dashboard={name}
+              base={`/api/dashboards/${encodeURIComponent(name)}`}
               request={drill}
               label={dash.doc.drill?.[drill.name]?.label ?? drill.name}
               params={dataParams()}
@@ -1350,6 +1514,11 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
                   </button>
                 </div>
               )}
+            </div>
+          )}
+          {shown === 'share' && (
+            <div className="inspector-body" role="tabpanel" id="insp-share" aria-labelledby="insp-tab-share">
+              <SharePanel name={name} published={dash.published} />
             </div>
           )}
           {shown === 'versions' && (
@@ -1496,32 +1665,37 @@ function BlockProperties(props: {
 }
 
 /** The rows behind a figure, in a dialog over the page, with a CSV download. */
-function DrillPanel(props: {
-  dashboard: string;
+export function DrillPanel(props: {
+  /** Where the page came from: /api/dashboards/NAME or /api/shared/TOKEN. */
+  base: string;
+  /** Sent with every request of a shared page that has a password. */
+  shareKey?: string | undefined;
   request: Extract<FrameRequest, { type: 'drill' }>;
   label: string;
   params: URLSearchParams;
   locale: string;
   onClose: () => void;
 }) {
-  const { dashboard, request, onClose } = props;
+  const { base, request, onClose, shareKey } = props;
   const [rows, setRows] = useState<DrillRows | null>(null);
   const [error, setError] = useState('');
   const closeRef = useRef<HTMLButtonElement>(null);
   const params = new URLSearchParams(props.params);
   for (const [k, v] of Object.entries(request.inputs)) params.set(`in.${k}`, v);
   const qs = params.toString();
+  const csvParams = new URLSearchParams(qs);
+  if (shareKey) csvParams.set('key', shareKey);
 
   useEffect(() => {
     const controller = new AbortController();
     setRows(null);
     setError('');
-    api.drill(dashboard, request.name, new URLSearchParams(qs)).then(
+    getJson<DrillRows>(`${base}/drill/${encodeURIComponent(request.name)}?${qs}`, shareKey).then(
       (r) => !controller.signal.aborted && setRows(r),
       (err: Error) => !controller.signal.aborted && setError(err.message),
     );
     return () => controller.abort();
-  }, [dashboard, request.name, qs]);
+  }, [base, request.name, qs, shareKey]);
 
   useEffect(() => {
     const previous = document.activeElement as HTMLElement | null;
@@ -1538,7 +1712,7 @@ function DrillPanel(props: {
   const cell = (v: unknown) => (v === null || v === undefined ? '' : typeof v === 'number' ? number.format(v) : String(v));
   // Columns empty in every row (e.g. order fields in a list of leads) are left out.
   const shown = rows ? rows.columns.map((_c, j) => j).filter((j) => rows.rows.some((r) => cell(r[j]) !== '')) : [];
-  const csv = `/api/dashboards/${encodeURIComponent(dashboard)}/drill/${encodeURIComponent(request.name)}/csv?${qs}`;
+  const csv = `${base}/drill/${encodeURIComponent(request.name)}/csv?${csvParams.toString()}`;
 
   return (
     <div className="modal-backdrop" onClick={(e) => e.target === e.currentTarget && onClose()}>

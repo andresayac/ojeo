@@ -2,6 +2,7 @@ import type { Db } from './db.js';
 import type { DashboardDoc } from './dashboards/validate.js';
 import { UserError } from './errors.js';
 import type { ParamDef } from './params.js';
+import { DATASET_NAME } from './workspace.js';
 
 /**
  * The team's datasets as its leads review them: where each is used, who
@@ -86,6 +87,43 @@ export async function teamDataset(db: Db, teamId: string, name: string) {
   );
   if (!summary || !rows[0]) throw new UserError(`There is no dataset "${name}" in this team.`, 'not_found', 'dataset.not_found', { p1: name });
   return { ...summary, sql: rows[0].sql, parameters: rows[0].parameters, columns: rows[0].columns };
+}
+
+/** Dashboards (drafts, published versions and archived ones) that read a dataset: it cannot go while they do. */
+async function assertUnused(db: Db, teamId: string, name: string, doing: 'delete' | 'rename') {
+  const exists = await db.query('SELECT 1 FROM datasets WHERE team_id = $1 AND name = $2', [teamId, name]);
+  if (!exists.length) throw new UserError(`There is no dataset "${name}" in this team.`, 'not_found', 'dataset.not_found', { p1: name });
+  const users = (await usage(db, teamId)).get(name) ?? [];
+  if (users.length) {
+    const list = users.map((u) => u.title).join(', ');
+    throw new UserError(
+      `"${name}" is used by ${list}. Change those dashboards first, or archive and delete them.`,
+      'invalid',
+      doing === 'delete' ? 'dataset.in_use' : 'dataset.in_use_rename',
+      { p1: name, p2: list },
+    );
+  }
+}
+
+/** Deletes a dataset no dashboard reads. Its past queries stay in the query log, without it. */
+export async function deleteDataset(db: Db, teamId: string, name: string) {
+  await assertUnused(db, teamId, name, 'delete');
+  await db.transaction(async (tx) => {
+    await tx.query('UPDATE query_log SET dataset_id = NULL WHERE dataset_id IN (SELECT id FROM datasets WHERE team_id = $1 AND name = $2)', [teamId, name]);
+    await tx.query('DELETE FROM datasets WHERE team_id = $1 AND name = $2', [teamId, name]);
+  });
+}
+
+/** Renames a dataset no dashboard reads (one that is read would break those dashboards). */
+export async function renameDataset(db: Db, teamId: string, name: string, next: string) {
+  if (!DATASET_NAME.test(next)) {
+    throw new UserError(`Invalid dataset name "${next}". Use lowercase letters, digits and underscores, starting with a letter.`, 'invalid', 'dataset.invalid_name', { p1: next });
+  }
+  if (next === name) return;
+  await assertUnused(db, teamId, name, 'rename');
+  const taken = await db.query('SELECT 1 FROM datasets WHERE team_id = $1 AND name = $2', [teamId, next]);
+  if (taken.length) throw new UserError(`There is already a dataset "${next}" in this team.`, 'invalid', 'dataset.name_taken', { p1: next });
+  await db.query('UPDATE datasets SET name = $3, updated_at = now() WHERE team_id = $1 AND name = $2', [teamId, name, next]);
 }
 
 /** Certifies a dataset as the person (a lead), or removes the certification (userId null). */

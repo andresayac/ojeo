@@ -5,19 +5,20 @@ import { currentLanguage, relativeTime, t, type MessageKey } from '../i18n';
 import { Link, navigate, useLocation } from '../router';
 import { areaColor, areasOf, recentDashboards } from '../shell';
 import { Icon, initials } from '../ui';
+import { GettingStarted } from './GettingStarted';
 
 /**
  * The library: every dashboard the person can open in the team, the ones
  * opened lately first, then all of them grouped by area, as a list or a gallery.
  */
 
-type Scope = 'all' | 'mine' | 'team' | 'shared' | 'drafts';
-const SCOPES: Scope[] = ['all', 'mine', 'team', 'shared', 'drafts'];
+type Scope = 'all' | 'mine' | 'team' | 'shared' | 'drafts' | 'archived';
+const SCOPES: Scope[] = ['all', 'mine', 'team', 'shared', 'drafts', 'archived'];
 type View = 'list' | 'gallery';
 const VIEW_KEY = 'library-view';
 
 interface Entry extends DashboardSummary {
-  scopes: Set<'mine' | 'team' | 'shared'>;
+  scopes: Set<'mine' | 'team' | 'shared' | 'archived'>;
 }
 
 /** Lower case without accents, so «campaña» matches «campana». */
@@ -27,9 +28,10 @@ const fold = (s: string) => s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCas
 const plural = (n: number, one: MessageKey, other: MessageKey) => t(new Intl.PluralRules(currentLanguage()).select(n) === 'one' ? one : other, { n });
 
 const hasDraft = (d: DashboardSummary) => d.can_edit && (!d.published || d.unpublished_changes);
-const href = (d: DashboardSummary) => `/d/${encodeURIComponent(d.name)}${d.published ? '' : '?version=draft'}`;
+const href = (d: DashboardSummary) => `/d/${encodeURIComponent(d.name)}${d.published && !d.archived ? '' : '?version=draft'}`;
 
 function Status({ d }: { d: DashboardSummary }) {
+  if (d.archived) return <span className="tag">{t('home.card.archived')}</span>;
   if (!d.published) return <span className="tag warn dot">{t('home.card.draft')}</span>;
   if (d.unpublished_changes && d.can_edit) return <span className="tag accent dot">{t('home.card.changes')}</span>;
   return <span className="tag good dot">{t('home.status.published')}</span>;
@@ -124,7 +126,7 @@ export function Home({ team }: { team: Me['teams'][number] }) {
     let live = true;
     setItems(null);
     setError('');
-    Promise.all((['mine', 'team', 'shared'] as const).map((s) => api.dashboards(s, '').then((r) => [s, r.dashboards] as const)))
+    Promise.all((['mine', 'team', 'shared', 'archived'] as const).map((s) => api.dashboards(s, '').then((r) => [s, r.dashboards] as const)))
       .then((lists) => {
         if (!live) return;
         const all = new Map<string, Entry>();
@@ -162,17 +164,20 @@ export function Home({ team }: { team: Me['teams'][number] }) {
     navigate(qs ? `/?${qs}` : '/', { replace: true });
   };
 
-  const all = items ?? [];
-  const areas = useMemo(() => areasOf(items ?? []), [items]);
+  const everything = items ?? [];
+  const all = everything.filter((d) => !d.archived);
+  const areas = useMemo(() => areasOf((items ?? []).filter((d) => !d.archived)), [items]);
   const colorOf = (id: string | undefined) => {
     const i = areas.findIndex((a) => a.id === id);
     return i >= 0 ? areaColor(i) : 'var(--chart-neutral)';
   };
-  const inScope = (d: Entry, s: Scope) => (s === 'all' ? true : s === 'drafts' ? hasDraft(d) : d.scopes.has(s));
+  // Archived dashboards are only in their own list.
+  const inScope = (d: Entry, s: Scope) =>
+    s === 'archived' ? d.archived : d.archived ? false : s === 'all' ? true : s === 'drafts' ? hasDraft(d) : d.scopes.has(s);
   const inArea = (d: Entry) => !area || d.area?.id === area;
-  const counts = Object.fromEntries(SCOPES.map((s) => [s, all.filter((d) => inArea(d) && inScope(d, s)).length])) as Record<Scope, number>;
+  const counts = Object.fromEntries(SCOPES.map((s) => [s, everything.filter((d) => inArea(d) && inScope(d, s)).length])) as Record<Scope, number>;
   const words = fold(search.trim()).split(/\s+/).filter(Boolean);
-  const shown = all.filter(
+  const shown = everything.filter(
     (d) =>
       inScope(d, scope) &&
       inArea(d) &&
@@ -246,6 +251,7 @@ export function Home({ team }: { team: Me['teams'][number] }) {
         </div>
       </div>
 
+      {scope === 'all' && !area && !words.length && <GettingStarted />}
       {assistant && scope === 'all' && !area && <AskBox />}
 
       <div className="lib-bar">
@@ -389,11 +395,11 @@ function Card({ d, color }: { d: Entry; color: string }) {
 
 function Empty({ scope, team, search, total, assistant }: { scope: Scope; team: string; search: string; total: number; assistant: boolean }) {
   if (search) return <div className="empty">{t('home.empty.search', { query: search })}</div>;
-  if (total === 0) {
+  if (total === 0 && scope !== 'archived') {
     return (
       <div className="empty">
         <h2>{t('home.empty.first.title')}</h2>
-        <p className="muted">{t(assistant ? 'home.empty.first.body' : 'home.empty.mine.body')}</p>
+        <p className="muted">{t(assistant ? 'home.empty.first.body' : 'home.empty.first.noAssistant')}</p>
         <div className="row">
           {assistant && (
             <Link href="/new" className="btn btn-primary">

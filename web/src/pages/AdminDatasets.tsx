@@ -33,6 +33,25 @@ export function Datasets({ team, data, reload }: { team: string; data: TeamAdmin
     });
   };
 
+  const rename = (name: string) => {
+    const next = prompt(t('team.datasets.renamePrompt', { name }), name)?.trim();
+    if (!next || next === name) return;
+    void action.run(async () => {
+      await admin.renameDataset(team, name, next);
+      if (open === name) setOpen(null);
+      await reload();
+    });
+  };
+
+  const remove = (name: string) => {
+    if (!confirm(t('team.datasets.confirmDelete', { name }))) return;
+    void action.run(async () => {
+      await admin.deleteDataset(team, name);
+      if (open === name) setOpen(null);
+      await reload();
+    });
+  };
+
   const certified = data.datasets.filter((d) => d.certified).length;
   return (
     <div className="panel">
@@ -78,6 +97,16 @@ export function Datasets({ team, data, reload }: { team: string; data: TeamAdmin
               <button type="button" className={`btn btn-small${d.certified ? ' btn-ghost' : ''}`} disabled={action.busy} onClick={() => certify(d.name, !d.certified)}>
                 {d.certified ? t('team.datasets.uncertify') : t('team.datasets.certify')}
               </button>
+              {d.used_by.length === 0 && (
+                <>
+                  <button type="button" className="btn btn-small btn-ghost" disabled={action.busy} onClick={() => rename(d.name)}>
+                    {t('team.datasets.rename')}
+                  </button>
+                  <button type="button" className="btn btn-small btn-danger" disabled={action.busy} onClick={() => remove(d.name)}>
+                    {t('team.datasets.delete')}
+                  </button>
+                </>
+              )}
             </span>
             {open === d.name && (
               <div className="dataset-detail">

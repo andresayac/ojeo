@@ -7,6 +7,32 @@ import { PendingInvitations } from './AdminTeam';
 import { AssistantSettings } from './AdminAssistant';
 import { AuditLog } from './AdminAudit';
 
+/** Share links on or off for every team of the organization; while off, the links that exist stop working. */
+function ShareLinksSetting({ org, enabled, active, reload }: { org: string; enabled: boolean; active: number; reload: () => Promise<void> | void }) {
+  const action = useAction();
+  const toggle = () => {
+    if (enabled && !confirm(t('org.share.confirmOff', { n: active }))) return;
+    void action.run(async () => {
+      await admin.setShareLinks(org, !enabled);
+      await reload();
+    });
+  };
+  return (
+    <div className="panel">
+      <h2>{t('org.share.title')}</h2>
+      <p className="muted">{t('org.share.intro')}</p>
+      <div className="row">
+        <span className={`tag${enabled ? ' good' : ''}`}>{enabled ? t('org.share.on') : t('org.share.off')}</span>
+        <span className="muted small">{t('org.share.active', { n: active })}</span>
+        <button type="button" className="btn btn-small" disabled={action.busy} onClick={toggle}>
+          {enabled ? t('org.share.turnOff') : t('org.share.turnOn')}
+        </button>
+      </div>
+      <ErrorText>{action.error}</ErrorText>
+    </div>
+  );
+}
+
 /** An organization: its admins and its teams. */
 export function AdminOrganization({ org, onChanged }: { org: string; onChanged: () => Promise<void> }) {
   const { data, error, reload } = useLoad(() => admin.organization(org), [org]);
@@ -176,6 +202,7 @@ export function AdminOrganization({ org, onChanged }: { org: string; onChanged: 
       </div>
 
       <AssistantSettings org={org} />
+      <ShareLinksSetting org={org} enabled={data.share_links} active={data.active_share_links} reload={reload} />
       <AuditLog load={orgAudit} showTeam title={t('audit.title')} />
     </section>
   );

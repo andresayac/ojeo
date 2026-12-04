@@ -764,7 +764,7 @@ function ConnectionCard({
   );
 }
 
-function NewConnection({ team, onDone, onCancel }: { team: string; onDone: (extra: string[]) => Promise<void>; onCancel: () => void }) {
+export function NewConnection({ team, onDone, onCancel }: { team: string; onDone: (extra: string[]) => Promise<void>; onCancel: () => void }) {
   const [form, setForm] = useState({ name: '', url: '', username: '', password: '', timeout_s: '60', max_rows: '10000' });
   const [found, setFound] = useState<string[] | null>(null);
   const [chosen, setChosen] = useState<string[]>([]);

@@ -68,6 +68,7 @@ const ADMIN_ACTIONS: [method: string, pattern: string, action: string][] = [
   ['POST', '/api/admin/orgs/:org/invitations/:id/renew', 'invitation.renew'],
   ['DELETE', '/api/admin/orgs/:org/invitations/:id', 'invitation.revoke'],
   ['PUT', '/api/admin/orgs/:org/ai', 'ai.settings'],
+  ['PUT', '/api/admin/orgs/:org/share-links', 'org.share_links'],
   ['DELETE', '/api/admin/orgs/:org/ai', 'ai.key_removed'],
   ['PUT', '/api/admin/orgs/:org/teams/:team/ai', 'ai.team_limit'],
   ['POST', '/api/admin/teams/:org/:team/invitations', 'invitation.create'],
@@ -92,6 +93,8 @@ const ADMIN_ACTIONS: [method: string, pattern: string, action: string][] = [
   ['DELETE', '/api/admin/teams/:org/:team/guides/:name', 'guide.delete'],
   ['PUT', '/api/admin/teams/:org/:team/datasets/:name/certified', 'dataset.certify'],
   ['DELETE', '/api/admin/teams/:org/:team/datasets/:name/certified', 'dataset.uncertify'],
+  ['DELETE', '/api/admin/teams/:org/:team/datasets/:name', 'dataset.delete'],
+  ['PATCH', '/api/admin/teams/:org/:team/datasets/:name', 'dataset.rename'],
 ];
 
 /**

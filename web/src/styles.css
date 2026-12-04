@@ -893,3 +893,48 @@ input[type='checkbox'], input[type='radio'] { min-height: 0; accent-color: var(-
   .settings-nav .nav-group { flex-direction: row; }
   .settings-nav .nav-label { display: none; }
 }
+
+/* Archiving, sharing and exporting a dashboard */
+.menu-label svg.lucide { width: 12px; height: 12px; margin-right: 6px; vertical-align: -1px; }
+.menu-item.sub { padding-left: 34px; }
+.menu-item.sub svg.lucide { margin-left: auto; color: var(--accent); }
+.menu-note { margin: 0; padding: 2px 8px 8px; font-size: 12px; line-height: 16px; color: var(--muted); white-space: normal; }
+.export-menu { width: 280px; }
+.spin { animation: spin 0.9s linear infinite; }
+.share-panel { display: flex; flex-direction: column; gap: var(--space-3); }
+.share-created { display: flex; flex-direction: column; gap: 6px; padding: 10px; border-radius: var(--radius-md); background: var(--accent-soft); }
+.share-created input { width: 100%; font-family: var(--mono); font-size: 12px; }
+.share-links { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.share-links li { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; padding: 10px 0; border-top: 1px solid var(--line); }
+.share-links li.inactive { opacity: 0.65; }
+.share-links code { font-size: 12px; }
+
+/* A dashboard opened with a share link: no sidebar, a slim bar with the product's name */
+.shared-page { min-height: 100vh; display: flex; flex-direction: column; }
+.shared-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; height: var(--topbar-height); padding: 0 var(--space-6); border-bottom: 1px solid var(--line); background: var(--surface); }
+.shared-brand { display: inline-flex; align-items: center; gap: 10px; font-weight: 600; font-size: 14px; }
+.shared-brand-mark { width: 20px; height: 20px; border-radius: 6px; background: var(--accent); }
+.shared-unlock { margin: 64px auto; }
+.shared-foot { margin-top: 8px; }
+
+/* Printing a dashboard (Save as PDF): the page and its filters, without the controls. */
+@media print {
+  @page { margin: 12mm; }
+  body { background: #fff; }
+  .sidebar, .mobile-bar, .dash-top, .inspector, .studio-outline, .strip, .dash-data, .shared-top, .shared-foot, .frame-loading, .dash-tabs button[aria-selected='false'], .form-error { display: none !important; }
+  .shell, .shell[data-nav='rail'], .dash, .dash.has-inspector, .dash.is-editing { display: block; }
+  .dash-body, .page, .page.wide { max-width: none; padding: 0; }
+  .frame-wrap { opacity: 1 !important; }
+  .dash-frame { break-inside: auto; }
+}
+
+/* First run, and the steps to a first dashboard */
+.setup { max-width: 560px; }
+.setup-card { gap: 14px; }
+.getting-started { border-color: color-mix(in srgb, var(--accent) 35%, var(--line)); }
+.start-steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; counter-reset: start; }
+.start-steps > li { display: flex; flex-direction: column; gap: 10px; padding: 12px 0 12px 36px; border-top: 1px solid var(--line); position: relative; counter-increment: start; }
+.start-steps > li:first-child { border-top: 0; }
+.start-steps > li::before { content: counter(start); position: absolute; left: 0; top: 12px; width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; font-size: 12px; font-weight: 600; background: var(--sunken); color: var(--muted); }
+.start-steps > li.done::before { content: '✓'; background: var(--good-soft); color: var(--good); }
+.shared-lang select { min-height: 30px; font-size: 13px; color: var(--muted); }

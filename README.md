@@ -4,10 +4,11 @@ An open source platform to create reports and dashboards from your own data by a
 
 ## What it does today
 
-The middle of the product is built and works: creating a report with the assistant, adjusting it and trusting its numbers. Its two ends are not: a first report still takes several setup steps, and a finished report cannot yet be shared by link, exported, duplicated or deleted. The requirements list every item with its status (section 5), where the project stands (section 6) and what to build next (section 7).
+Creating a report with the assistant, adjusting it, trusting its numbers and getting it to people (by link, PDF, image or CSV) is built and works. What is left in the core is reaching a first report quickly: a first report still takes several setup steps, and data comes from ClickHouse only. The requirements list every item with its status (section 5), where the project stands (section 6) and what to build next (section 7).
 
 **Create a report with the assistant**
 
+- **First run.** After the first sign-in, the installation admin names the organization and its first team on a welcome page, and becomes their admin and lead. **Getting started** on the home page then connects the team's data, adds the assistant's key and opens the creation wizard, each in place; it goes away once the team has its first dashboard.
 - **Creation wizard.** **New dashboard** opens four steps. *How to start*: describe it, attach a report the person already receives (Excel, CSV, PDF or image) for the assistant to rebuild with the team's data, start from a dashboard of the team or a common layout, or explore the data and pick one of the dashboards the assistant suggests. *Data*: the person chooses the connection (with one, the step starts by itself) and the assistant, read-only, answers with a plan in plain words: where each figure comes from (certified dataset, saved dataset or a new query, whose SQL is shown only on request), what it counts and leaves out, the filters, the blocks, what it did not find in the data, what it assumed and any question; the person corrects it in words and gets a new plan. *Look*: format, accent color and density, with a preview. *Draft*: the assistant builds the approved plan and the draft opens with its conversation next to it, to go on changing it by talking or touching. Viewers plan with saved datasets only. Attached files are stored once with the conversation and the messages keep a reference.
 - MCP tools for dashboards: guide, components, validate, save drafts, edit one block. Only a person can publish.
 - Dashboards are live pages: HTML blocks with data bindings, loops and rules, written by the AI and checked by the platform before saving (see `get_dashboard_guide`).
@@ -46,6 +47,9 @@ The middle of the product is built and works: creating a report with the assista
 
 **Share**
 
+- **Share by link.** **Share** on a published dashboard creates a link that opens it, read-only and with its filters, for someone without an account: it can last 7, 30 or 90 days or until revoked, and ask for a password (ten wrong ones lock it for a while). Its queries run as the person who created it, so it stops working when that person leaves the team, when the dashboard is archived or unpublished, and while the organization turns links off in **Administration**. The page does not show which datasets are behind it, and outsiders never see server details in errors. Each link shows how often and when it was last opened; creating and revoking them is recorded in the activity log.
+- **Export.** **Download** gives the page as a PDF (the browser's print dialog, without the controls) or as a PNG image, as it looks with its filters, and each data source as CSV. Shared pages offer the same.
+- **Keep the list tidy.** From **More** on a dashboard: duplicate it (a private copy of your own), move it to another area, or archive it. An archived dashboard leaves every list and cannot change; **Archived** on the home page lists them, to restore one or delete it for good (its owner, or a team lead). Team leads delete or rename, in **Administration › Datasets**, a dataset no dashboard uses. All of it is recorded in the activity log.
 - Web app: sign-in, active team switch, "Mine / Team / Shared with me" with search and areas, the dashboard viewer with filters, drafts and published versions, publishing for the team, and personal tokens to connect Claude.
 - CSV downloads of every data source with the current filters: semicolon and decimal comma where the locale uses them, so Excel opens them right.
 
