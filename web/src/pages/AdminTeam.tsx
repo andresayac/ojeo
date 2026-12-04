@@ -436,7 +436,8 @@ function Connections({ team, data, reload }: { team: string; data: TeamAdmin; re
 }
 
 /** The connection's recent queries: whether they work, how long they take, the last error. */
-function Health({ health: h }: { health: TeamAdmin['connections'][number]['health'] }) {
+function Health({ health: h }: { health: TeamAdmin['connections'][number]['health'] | undefined }) {
+  if (!h) return null;
   if (h.status === 'unused') return <span className="muted small">{t('team.conn.health.unused')}</span>;
   const lang = currentLanguage();
   return (

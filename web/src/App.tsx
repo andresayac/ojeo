@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api, type Me } from './api';
 import { onLanguageChange, t, type MessageKey } from './i18n';
-import { LanguageSelect } from './ui';
+import { LanguageSelect, PageErrorBoundary } from './ui';
 import { Link, navigate, useLocation } from './router';
 import { useTheme } from './theme';
 import { Login } from './pages/Login';
@@ -147,7 +147,9 @@ export function App() {
           </button>
         </div>
       </header>
-      <main className="content">{page}</main>
+      <main className="content">
+        <PageErrorBoundary resetKey={path}>{page}</PageErrorBoundary>
+      </main>
     </div>
   );
 }

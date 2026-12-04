@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type ReactNode } from 'react';
+import { Component, useCallback, useEffect, useState, type ErrorInfo, type ReactNode } from 'react';
 import type { Delivery } from './api';
 import { currentLanguage, LANGUAGES, pickLanguage, t, type Language } from './i18n';
 
@@ -116,4 +116,41 @@ export function DeliveryNote({ delivery, onClose }: { delivery: Delivery; onClos
       </button>
     </div>
   );
+}
+
+/**
+ * A page that fails while drawing shows what happened and a way out, instead
+ * of leaving the whole app blank. It resets when the person goes to another page.
+ */
+export class PageErrorBoundary extends Component<{ children: ReactNode; resetKey: string }, { error: Error | null; key: string }> {
+  override state: { error: Error | null; key: string } = { error: null, key: this.props.resetKey };
+
+  static getDerivedStateFromError(error: Error) {
+    return { error };
+  }
+
+  static getDerivedStateFromProps(props: { resetKey: string }, state: { error: Error | null; key: string }) {
+    return props.resetKey !== state.key ? { error: null, key: props.resetKey } : null;
+  }
+
+  override componentDidCatch(error: Error, info: ErrorInfo) {
+    console.error('[page]', error, info.componentStack);
+  }
+
+  override render() {
+    if (!this.state.error) return this.props.children;
+    return (
+      <section className="page">
+        <div className="empty" role="alert">
+          <h2>{t('app.crash.title')}</h2>
+          <p className="muted">{t('app.crash.body')}</p>
+          <p>
+            <button type="button" className="btn btn-primary" onClick={() => location.reload()}>
+              {t('app.crash.reload')}
+            </button>
+          </p>
+        </div>
+      </section>
+    );
+  }
 }
