@@ -114,6 +114,30 @@ ul, ol { margin: 0; padding-left: 20px; }
 .table th, .pt-table th { color: var(--muted); font-weight: 600; font-size: 13px; white-space: nowrap; }
 .table td.num, .table th.num, .pt-table .num { text-align: right; }
 
+/* Waiting for the data: the page's own blocks, with soft shapes where the numbers go.
+   One light sweeps across all of them at once (the gradient is fixed to the window). */
+.pt-skel {
+  display: block; border-radius: 4px;
+  --skel: color-mix(in srgb, var(--ink) 7%, transparent);
+  --skel-light: color-mix(in srgb, var(--ink) 3%, transparent);
+  background: linear-gradient(100deg, var(--skel) 35%, var(--skel-light) 50%, var(--skel) 65%);
+  background-size: 200% 100%; background-attachment: fixed;
+  animation: pt-shimmer 1.6s linear infinite;
+}
+@keyframes pt-shimmer { from { background-position: 100% 0; } to { background-position: -100% 0; } }
+@media (prefers-reduced-motion: reduce) { .pt-skel { animation: none; background: var(--skel); } }
+.pt-skel-value { width: 58%; height: 28px; margin: 5px 0 4px; }
+.pt-skel-note { width: 72%; height: 12px; }
+.pt-skel-area { width: 100%; border-radius: 6px; }
+.pt-skel-table { display: flex; flex-direction: column; gap: 14px; padding: 10px 0; }
+.pt-skel-row { height: 14px; }
+.pt-skel-row:first-child { height: 12px; margin-bottom: 4px; }
+.pt-skel-bars { display: flex; }
+.pt-skel-bars.is-across { flex-direction: column; justify-content: space-evenly; }
+.pt-skel-bars.is-across .pt-skel-bar { height: 22px; border-radius: 0 2px 2px 0; }
+.pt-skel-bars.is-up { align-items: flex-end; gap: 12px; }
+.pt-skel-bars.is-up .pt-skel-bar { flex: 1; border-radius: 2px 2px 0 0; }
+
 /* Components */
 pt-kpi, pt-bar-chart, pt-line-chart, pt-table, pt-funnel { display: block; min-width: 0; }
 pt-kpi > .kpi { height: 100%; }

@@ -52,6 +52,8 @@ interface RenderMessage {
   look?: unknown;
   /** Currency of the money formats (ISO 4217). */
   currency?: string;
+  /** The data is still on its way: draw the page's blocks with placeholders where the data goes. */
+  skeleton?: boolean;
 }
 
 /** A data point inside a component: a table cell, a bar. */
@@ -529,6 +531,62 @@ function drawComponent(el: HTMLElement, theme: Theme) {
   } catch (err) {
     errorBox(el, translate('component.failed', { message: err instanceof Error ? err.message : String(err) }));
   }
+}
+
+/**
+ * A component while its data is on the way: what it will look like, without
+ * numbers. Titles and labels are known already, so they are shown as they are.
+ */
+function drawSkeleton(el: HTMLElement) {
+  const tag = el.tagName.toLowerCase();
+  const piece = (kind: string, style?: string) => {
+    const s = document.createElement('span');
+    s.className = `pt-skel ${kind}`;
+    if (style) s.setAttribute('style', style);
+    return s;
+  };
+  const box = (kind: string, style?: string) => {
+    const d = document.createElement('div');
+    d.className = kind;
+    if (style) d.setAttribute('style', style);
+    return d;
+  };
+  el.textContent = '';
+  // A component from a plugin may not say how it is laid out; its placeholder needs a block.
+  if (getComputedStyle(el).display === 'inline') el.style.display = 'block';
+  if (tag === 'pt-kpi') {
+    const card = box('kpi');
+    const label = document.createElement('span');
+    label.className = 'kpi-label';
+    label.textContent = el.getAttribute('label') ?? '';
+    card.append(label, piece('pt-skel-value'), piece('pt-skel-note'));
+    el.appendChild(card);
+    return;
+  }
+  const title = el.getAttribute('title');
+  if (title) {
+    const h = box('pt-component-title');
+    h.textContent = title;
+    el.appendChild(h);
+  }
+  if (tag === 'pt-table' || tag === 'pt-tree') {
+    const rows = box('pt-skel-table');
+    for (const width of [100, 94, 97, 90, 95, 88]) rows.appendChild(piece('pt-skel-row', `width: ${width}%`));
+    el.appendChild(rows);
+    return;
+  }
+  const n = Number(el.getAttribute('height'));
+  const height = el.hasAttribute('height') && Number.isFinite(n) && n > 0 ? n : 280;
+  if (tag === 'pt-bar-chart') {
+    const horizontal = el.getAttribute('orientation') === 'horizontal';
+    const bars = box(`pt-skel-bars ${horizontal ? 'is-across' : 'is-up'}`, `height: ${height}px`);
+    for (const size of horizontal ? [92, 80, 71, 58, 44, 31] : [56, 74, 63, 88, 47, 69, 81, 60]) {
+      bars.appendChild(piece('pt-skel-bar', horizontal ? `width: ${size}%` : `height: ${size}%`));
+    }
+    el.appendChild(bars);
+    return;
+  }
+  el.appendChild(piece('pt-skel-area', `height: ${height}px`));
 }
 
 function toTable(payload: SourcePayload): Table {
@@ -1055,7 +1113,8 @@ function render(msg: RenderMessage) {
 
   const template = new DOMParser().parseFromString(`<body>${msg.html}</body>`, 'text/html').body;
   const page = document.createElement('main');
-  page.className = 'pt-page';
+  page.className = msg.skeleton ? 'pt-page pt-skeleton' : 'pt-page';
+  if (msg.skeleton) page.setAttribute('aria-busy', 'true');
   for (const node of Array.from(template.children)) {
     const block = node.getAttribute('data-block');
     if (node.tagName.toLowerCase() !== 'section' || block === null) continue;
@@ -1066,7 +1125,7 @@ function render(msg: RenderMessage) {
       el.classList.add('pt-block');
       el.setAttribute('data-block', block);
       el.setAttribute('data-width', width && width in WIDTHS ? width : 'full');
-      if (msg.highlight?.includes(block)) {
+      if (!msg.skeleton && msg.highlight?.includes(block)) {
         el.classList.add('pt-changed');
         el.setAttribute('data-changed-label', translate('block.changed'));
       }
@@ -1074,6 +1133,11 @@ function render(msg: RenderMessage) {
     }
   }
   document.body.replaceChildren(page);
+  if (msg.skeleton) {
+    for (const el of pending) drawSkeleton(el);
+    reportHeight();
+    return;
+  }
   const theme = readTheme(msg.theme === 'dark' ? 'dark' : 'light');
   for (const el of pending) drawComponent(el, theme);
   if (editing) markTypeable();

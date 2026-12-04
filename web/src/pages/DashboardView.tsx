@@ -78,6 +78,33 @@ export interface FramePayload {
   look?: Look;
   /** Currency of the money formats. */
   currency?: string;
+  /** The data is on its way: the frame draws the blocks with placeholders. */
+  skeleton?: boolean;
+}
+
+/** What the frame draws while a dashboard's first data loads: its blocks, without numbers. */
+export function skeletonPayload(
+  dash: { frame_html: string; locale: string; currency: string; doc: { look?: Look } },
+  theme: 'light' | 'dark',
+  tab?: string,
+): FramePayload {
+  return {
+    html: dash.frame_html,
+    data: {},
+    filters: {},
+    theme,
+    locale: dash.locale,
+    ...(tab ? { tab } : {}),
+    ...(dash.doc.look ? { look: dash.doc.look } : {}),
+    currency: dash.currency,
+    skeleton: true,
+  };
+}
+
+/** The frame's wrapper: placeholders while the first data loads, the page softened while new data comes. */
+export function frameWrapClass(loading: boolean, hasData: boolean): string {
+  if (loading) return hasData ? 'frame-wrap is-refreshing' : 'frame-wrap is-waiting';
+  return hasData ? 'frame-wrap' : 'frame-wrap is-empty';
 }
 
 /** What the page inside the frame may ask for. Everything else it sends is ignored. */
@@ -671,23 +698,21 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loading, data]);
 
-  const payload = useMemo<FramePayload | null>(
-    () =>
-      dash && dash !== 'missing' && data
-        ? {
-            html: dash.frame_html,
-            data: data.data,
-            filters: data.filters,
-            theme,
-            locale: dash.locale,
-            ...(data.tab ? { tab: data.tab } : {}),
-            ...(highlight.length ? { highlight } : {}),
-            ...(dash.doc.look ? { look: dash.doc.look } : {}),
-            currency: dash.currency,
-          }
-        : null,
-    [dash, data, theme, highlight],
-  );
+  const payload = useMemo<FramePayload | null>(() => {
+    if (!dash || dash === 'missing') return null;
+    if (!data) return loading ? skeletonPayload(dash, theme, activeTab) : null;
+    return {
+      html: dash.frame_html,
+      data: data.data,
+      filters: data.filters,
+      theme,
+      locale: dash.locale,
+      ...(data.tab ? { tab: data.tab } : {}),
+      ...(highlight.length ? { highlight } : {}),
+      ...(dash.doc.look ? { look: dash.doc.look } : {}),
+      currency: dash.currency,
+    };
+  }, [dash, data, theme, highlight, loading, activeTab]);
 
   /** Shows the draft with the changed blocks marked, scrolling to the first one. */
   const showChange = (change: ChatChange & { undone?: boolean }) => {
@@ -1397,7 +1422,11 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
             </div>
             <div className="dash-data">
               <span className="muted small" role="status">
-                {loading ? t('dash.loading') : data ? t('dash.updated', { time: new Date(data.loaded_at).toLocaleTimeString(dash.locale, { hour: '2-digit', minute: '2-digit' }) }) : ''}
+                {loading
+                  ? `${t('dash.loading')}${!data && waited >= 2 ? ` · ${t('dash.waited', { n: waited })}` : ''}`
+                  : data
+                    ? t('dash.updated', { time: new Date(data.loaded_at).toLocaleTimeString(dash.locale, { hour: '2-digit', minute: '2-digit' }) })
+                    : ''}
               </span>
               <button
                 type="button"
@@ -1420,22 +1449,25 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
                   tellFrame({ type: 'snapshot' });
                 }}
                 imageBusy={snapshotting}
-                disabled={!payload}
+                disabled={!data}
               />
             </div>
           </div>
 
           {error && <p className="form-error">{error}</p>}
-          <div className={`frame-wrap${loading ? ' is-loading' : ''}`} aria-busy={loading}>
-            {loading && (
-              <div className="frame-loading" role="status">
-                <span className="spinner" aria-hidden="true" />
-                <span>
-                  {tabs.length > 1 && data?.tab !== activeTab
-                    ? t('dash.loadingTab', { tab: tabs.find((x) => x.id === activeTab)?.label ?? '' })
-                    : t('dash.loadingData')}
-                  {waited >= 2 ? ` · ${t('dash.waited', { n: waited })}` : ''}
-                </span>
+          <div className={frameWrapClass(loading, Boolean(data))} aria-busy={loading}>
+            {/* The first time, the placeholders say it already; the note is for new data over the old. */}
+            {loading && data && (
+              <div className="frame-loading-dock">
+                <div className="frame-loading" role="status">
+                  <span className="spinner" aria-hidden="true" />
+                  <span>
+                    {tabs.length > 1 && data?.tab !== activeTab
+                      ? t('dash.loadingTab', { tab: tabs.find((x) => x.id === activeTab)?.label ?? '' })
+                      : t('dash.loadingData')}
+                    {waited >= 2 ? ` · ${t('dash.waited', { n: waited })}` : ''}
+                  </span>
+                </div>
               </div>
             )}
             <DashboardFrame

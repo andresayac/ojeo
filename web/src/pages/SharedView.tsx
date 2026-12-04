@@ -3,7 +3,18 @@ import { ApiError, sharing, type DashboardData, type FilterValues, type SharedDa
 import { relativeTime, t } from '../i18n';
 import { LanguageSelect } from '../ui';
 import { useLocation } from '../router';
-import { DashboardFrame, DateRangeFilter, DrillPanel, filterValuesFrom, ListFilter, toParams, type FramePayload, type FrameRequest } from './DashboardView';
+import {
+  DashboardFrame,
+  DateRangeFilter,
+  DrillPanel,
+  filterValuesFrom,
+  frameWrapClass,
+  ListFilter,
+  skeletonPayload,
+  toParams,
+  type FramePayload,
+  type FrameRequest,
+} from './DashboardView';
 import { downloadDataUrl, exportName, ExportMenu } from './exportPage';
 
 /**
@@ -82,22 +93,20 @@ export function SharedView({ token, theme }: { token: string; theme: 'light' | '
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [dash, valuesKey, activeTab]);
 
-  const payload = useMemo<FramePayload | null>(
-    () =>
-      dash && typeof dash === 'object' && data
-        ? {
-            html: dash.frame_html,
-            data: data.data,
-            filters: data.filters,
-            theme,
-            locale: dash.locale,
-            ...(data.tab ? { tab: data.tab } : {}),
-            ...(dash.doc.look ? { look: dash.doc.look } : {}),
-            currency: dash.currency,
-          }
-        : null,
-    [dash, data, theme],
-  );
+  const payload = useMemo<FramePayload | null>(() => {
+    if (!dash || typeof dash !== 'object') return null;
+    if (!data) return loading ? skeletonPayload(dash, theme, activeTab) : null;
+    return {
+      html: dash.frame_html,
+      data: data.data,
+      filters: data.filters,
+      theme,
+      locale: dash.locale,
+      ...(data.tab ? { tab: data.tab } : {}),
+      ...(dash.doc.look ? { look: dash.doc.look } : {}),
+      currency: dash.currency,
+    };
+  }, [dash, data, theme, loading, activeTab]);
 
   const unlock = async (e: FormEvent) => {
     e.preventDefault();
@@ -231,17 +240,20 @@ export function SharedView({ token, theme }: { token: string; theme: 'light' | '
                   setCommand((c) => ({ seq: (c?.seq ?? 0) + 1, msg: { type: 'snapshot' } }));
                 }}
                 imageBusy={snapshotting}
-                disabled={!payload}
+                disabled={!data}
               />
             </div>
           </div>
 
           {error && <p className="form-error">{error}</p>}
-          <div className={`frame-wrap${loading ? ' is-loading' : ''}`} aria-busy={loading}>
-            {loading && (
-              <div className="frame-loading" role="status">
-                <span className="spinner" aria-hidden="true" />
-                <span>{t('dash.loadingData')}</span>
+          <div className={frameWrapClass(loading, Boolean(data))} aria-busy={loading}>
+            {/* The first time, the placeholders say it already; the note is for new data over the old. */}
+            {loading && data && (
+              <div className="frame-loading-dock">
+                <div className="frame-loading" role="status">
+                  <span className="spinner" aria-hidden="true" />
+                  <span>{t('dash.loadingData')}</span>
+                </div>
               </div>
             )}
             <DashboardFrame
