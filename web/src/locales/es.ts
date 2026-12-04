@@ -380,6 +380,18 @@ export const es: Record<MessageKey, string> = {
   'chat.placeholderSelection': 'Pregunta por lo seleccionado o pide un cambio…',
   'chat.tool.replace_in_dashboard': 'Cambiar una parte de un bloque',
 
+  'edit.mode': 'Editar',
+  'edit.modeHint': 'Escribe encima de los textos y ordena los bloques. Los cambios se guardan como borrador.',
+  'edit.notice': 'Pulsa un título o un texto para escribir encima. Mueve los bloques con ⠿ o con las flechas; cambia su ancho, duplícalos o quítalos desde la barra que aparece sobre cada bloque. Cada cambio se guarda como borrador.',
+  'edit.saving': 'Guardando…',
+  'edit.saved': 'Guardado como versión {n}',
+  'edit.history': 'Deshacer y rehacer',
+  'edit.undo': 'Deshacer',
+  'edit.redo': 'Rehacer',
+  'edit.undoHint': 'Deshacer el último cambio (Ctrl+Z)',
+  'edit.redoHint': 'Rehacer (Ctrl+Y)',
+  'edit.copyLabel': 'copia',
+
   'time.justNow': 'ahora mismo',
   'time.minutes': 'hace {n} min',
   'time.hours': 'hace {n} h',
@@ -463,4 +475,9 @@ export const errorsEs: Record<string, string> = {
   'chat.no_change': 'Ahí no hay ningún cambio que deshacer.',
   'chat.not_undoable': 'Este cambio ya no se puede deshacer: el tablero se guardó otra vez después.',
   'dashboard.no_version': '«{p1}» no tiene la versión {p2}.',
+  'dashboard.no_block': 'No hay ningún bloque «{p1}» en el último borrador.',
+  'dashboard.text_not_editable': 'Este texto sale de los datos o contiene otros elementos: pídele el cambio al asistente.',
+  'dashboard.text_empty': 'Escribe algo, o quita el bloque.',
+  'dashboard.last_block': 'Un tablero necesita al menos un bloque.',
+  'dashboard.stale': 'No se ha guardado nada: el borrador ya va por la versión {p2}, no la {p3}. Alguien lo guardó después. Vuelve a intentarlo sobre la versión actual.',
 };

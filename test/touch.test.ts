@@ -1,0 +1,142 @@
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import type { Hono } from 'hono';
+import { createApp } from '../src/app.js';
+import { authenticate } from '../src/auth.js';
+import { Dashboards } from '../src/dashboards/service.js';
+import { numberNodes } from '../src/dashboards/nodes.js';
+import { applyTouchEdit, editableText } from '../src/dashboards/touch.js';
+import { splitBlocks } from '../src/dashboards/validate.js';
+import { Workspace } from '../src/workspace.js';
+import { buildWorld, DATASET, PASSWORD, sampleDashboard, type World } from './helpers.js';
+
+/** Editing by touching: typing over a text, moving, widening, copying and removing blocks, undo and redo. */
+
+const PAGE = sampleDashboard().html;
+const names = (html: string) => splitBlocks(html).map((b) => b.name);
+/** The number the frame gives the title of the Summary block. */
+const titleNode = (html: string) => Number(/<h2 data-pt-node="(\d+)" class="title">/.exec(numberNodes(html))![1]);
+
+describe('editing the page source', () => {
+  it('types over a fixed text and nothing else changes', () => {
+    const node = titleNode(PAGE);
+    const next = applyTouchEdit(PAGE, { op: 'text', node, text: '  Sales <this> month ' }, 'copy');
+    expect(next).toBe(PAGE.replace('<h2 class="title">Sales</h2>', '<h2 class="title">Sales &lt;this&gt; month</h2>'));
+  });
+
+  it('leaves alone texts that come from data or hold other elements', () => {
+    const numbered = numberNodes(PAGE);
+    const subtitle = Number(/<p data-pt-node="(\d+)" class="subtitle"/.exec(numbered)![1]);
+    const cell = Number(/<td data-pt-node="(\d+)">\{\{r\.campaign\}\}/.exec(numbered)![1]);
+    const section = Number(/<section data-pt-node="(\d+)" data-block="Summary"/.exec(numbered)![1]);
+    expect(editableText(PAGE, subtitle)).toBeNull();
+    expect(editableText(PAGE, cell)).toBeNull();
+    expect(editableText(PAGE, section)).toBeNull();
+    expect(() => applyTouchEdit(PAGE, { op: 'text', node: subtitle, text: 'x' }, 'copy')).toThrow(/comes from the data/);
+    const title = titleNode(PAGE);
+    expect(() => applyTouchEdit(PAGE, { op: 'text', node: title, text: '   ' }, 'copy')).toThrow(/Write something/);
+  });
+
+  it('moves a block before or after another', () => {
+    expect(names(applyTouchEdit(PAGE, { op: 'move', block: 'Detail', target: 'Summary', place: 'before' }, 'copy'))).toEqual(['Detail', 'Summary', 'By campaign']);
+    expect(names(applyTouchEdit(PAGE, { op: 'move', block: 'Summary', target: 'Detail', place: 'after' }, 'copy'))).toEqual(['By campaign', 'Detail', 'Summary']);
+    const moved = applyTouchEdit(PAGE, { op: 'move', block: 'Summary', target: 'By campaign', place: 'after' }, 'copy');
+    expect(moved.replace(/\s+/g, '')).toContain(PAGE.slice(PAGE.indexOf('<section data-block="Summary"'), PAGE.indexOf('</section>') + 10).replace(/\s+/g, ''));
+  });
+
+  it('sets a width, keeping the rest of the tag', () => {
+    const next = applyTouchEdit(PAGE, { op: 'width', block: 'Detail', width: 'full' }, 'copy');
+    expect(next).toContain('<section data-block="Detail" data-width="full">');
+    expect(applyTouchEdit(PAGE, { op: 'width', block: 'Summary', width: 'third' }, 'copy')).toContain('<section data-block="Summary" data-width="third">');
+  });
+
+  it('copies a block under a new name, and removes one', () => {
+    const once = applyTouchEdit(PAGE, { op: 'duplicate', block: 'Detail' }, 'copia');
+    const twice = applyTouchEdit(once, { op: 'duplicate', block: 'Detail' }, 'copia');
+    expect(names(twice)).toEqual(['Summary', 'By campaign', 'Detail', 'Detail (copia 2)', 'Detail (copia)']);
+    expect(names(applyTouchEdit(PAGE, { op: 'remove', block: 'By campaign' }, 'copy'))).toEqual(['Summary', 'Detail']);
+    const single = '<section data-block="Only"><p>x</p></section>';
+    expect(() => applyTouchEdit(single, { op: 'remove', block: 'Only' }, 'copy')).toThrow(/at least one block/);
+    expect(() => applyTouchEdit(PAGE, { op: 'width', block: 'Nope', width: 'full' }, 'copy')).toThrow(/no block "Nope"/);
+  });
+});
+
+describe('editing in the web app', () => {
+  const ORIGIN = 'http://localhost';
+  let world: World;
+  let app: Hono;
+  let cookie = '';
+  const req = async (method: string, path: string, body?: unknown, who = cookie) => {
+    const res = await app.request(`${ORIGIN}${path}`, {
+      method,
+      headers: {
+        host: 'localhost',
+        ...(who ? { cookie: who } : {}),
+        ...(method !== 'GET' ? { origin: ORIGIN } : {}),
+        ...(body !== undefined ? { 'content-type': 'application/json' } : {}),
+      },
+      ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+    });
+    const set = res.headers.get('set-cookie');
+    const json = (await res.json().catch(() => undefined)) as any; // eslint-disable-line @typescript-eslint/no-explicit-any
+    return { status: res.status, json, cookie: set ? set.split(';')[0]! : who };
+  };
+  const signIn = async (email: string) => {
+    const login = await req('POST', '/api/auth/login', { email, password: PASSWORD }, '');
+    await req('POST', '/api/me/team', { team: 'demo/spain' }, login.cookie);
+    return login.cookie;
+  };
+  const draft = async () => (await req('GET', '/api/dashboards/sales?version=draft')).json;
+
+  beforeAll(async () => {
+    world = await buildWorld();
+    app = createApp(world.services, { host: '127.0.0.1', locale: 'en-US' }).app as unknown as Hono;
+    const ana = (await authenticate(world.db, world.tokens.anaSpain))!;
+    await new Workspace(world.services, ana).saveDataset(DATASET);
+    await new Dashboards(world.services, ana).save({ name: 'sales', doc: sampleDashboard(), source: 'mcp' });
+    cookie = await signIn('ana@demo.com');
+  });
+
+  afterAll(async () => {
+    await world?.db.close();
+  });
+
+  it('saves each touch as a new draft, on the version that was shown', async () => {
+    const d = await draft();
+    const node = Number(/<h2 data-pt-node="(\d+)" class="title">/.exec(d.frame_html)![1]);
+    const text = await req('POST', '/api/dashboards/sales/edit', { edit: { op: 'text', node, text: 'Ventas' }, base_version: d.version.number });
+    expect(text.json).toEqual({ version: d.version.number + 1 });
+    expect((await draft()).doc.html).toContain('<h2 class="title">Ventas</h2>');
+    // The same base again: a newer draft exists, so nothing is saved.
+    const stale = await req('POST', '/api/dashboards/sales/edit', { edit: { op: 'remove', block: 'Detail' }, base_version: d.version.number });
+    expect(stale.status).toBe(400);
+    expect(stale.json.code).toBe('dashboard.stale');
+    const copy = await req('POST', '/api/dashboards/sales/edit', { edit: { op: 'duplicate', block: 'Detail' }, base_version: d.version.number + 1, copy_label: 'copia' });
+    expect(copy.status).toBe(200);
+    expect((await draft()).doc.html).toContain('data-block="Detail (copia)"');
+    const source = await world.db.query<{ source: string }>(
+      'SELECT v.source FROM dashboard_versions v JOIN dashboards d ON d.id = v.dashboard_id WHERE d.slug = $1 ORDER BY v.version DESC LIMIT 1',
+      ['sales'],
+    );
+    expect(source[0]!.source).toBe('web');
+  });
+
+  it('undoes and redoes by going back to a version, as a new draft', async () => {
+    const now = (await draft()).version.number;
+    const undo = await req('POST', '/api/dashboards/sales/revert', { version: now - 1, base_version: now });
+    expect(undo.json).toEqual({ version: now + 1 });
+    expect((await draft()).doc.html).not.toContain('Detail (copia)');
+    const redo = await req('POST', '/api/dashboards/sales/revert', { version: now, base_version: now + 1 });
+    expect(redo.json).toEqual({ version: now + 2 });
+    expect((await draft()).doc.html).toContain('Detail (copia)');
+    expect((await req('POST', '/api/dashboards/sales/revert', { version: now, base_version: now })).json.code).toBe('dashboard.stale');
+  });
+
+  it('refuses edits from people who cannot edit, and malformed ones', async () => {
+    const luis = await signIn('luis@demo.com');
+    const d = await draft();
+    const refused = await req('POST', '/api/dashboards/sales/edit', { edit: { op: 'remove', block: 'Detail' }, base_version: d.version.number }, luis);
+    expect(refused.status).toBe(404);
+    expect((await req('POST', '/api/dashboards/sales/edit', { edit: { op: 'explode' }, base_version: 1 })).status).toBe(400);
+    expect((await req('POST', '/api/dashboards/sales/edit', { edit: { op: 'width', block: 'Detail', width: 'huge' }, base_version: 1 })).status).toBe(400);
+  });
+});

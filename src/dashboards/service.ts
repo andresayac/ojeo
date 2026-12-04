@@ -4,6 +4,7 @@ import { UserError } from '../errors.js';
 import type { PluginRegistry } from '../plugins.js';
 import { DATE_PRESETS, DATE_RANGE_FIELDS, isIsoDate, resolveDateRange, todayIn, type DatePreset, type DateRange } from '../shared/template.js';
 import { Workspace, type Services } from '../workspace.js';
+import { applyTouchEdit, type TouchEdit } from './touch.js';
 import {
   PARAM_FILTER_REF,
   sourcesForTab,
@@ -262,12 +263,20 @@ export class Dashboards {
 
   /** Replaces, inserts or removes one block of the latest draft and saves it as a new draft. */
   /** The latest draft, for a change; the named block's place in it. */
-  async #draftBlock(name: string, block: string, baseVersion: number | undefined) {
-    const current = await this.get(name, 'draft').catch(async (err: unknown) => {
+  /** The latest draft of a dashboard the caller can edit. */
+  async #latestDraft(name: string) {
+    return this.get(name, 'draft').catch(async (err: unknown) => {
       const d = await this.#find(name);
-      if (d && !this.canEdit(d)) throw new UserError(`You cannot edit "${name}".`, 'forbidden', 'dashboard.cannot_edit', { p1: name });
+      // Saying "you cannot edit it" only about a dashboard the person can see: a private one stays unseen.
+      if (d && !this.canEdit(d) && this.canView(d, 'published')) {
+        throw new UserError(`You cannot edit "${name}".`, 'forbidden', 'dashboard.cannot_edit', { p1: name });
+      }
       throw err;
     });
+  }
+
+  async #draftBlock(name: string, block: string, baseVersion: number | undefined) {
+    const current = await this.#latestDraft(name);
     if (baseVersion !== undefined) this.#checkBase(name, current.version.number, baseVersion);
     const blocks = splitBlocks(current.doc.html);
     const target = blocks.find((b) => b.name === block);
@@ -402,9 +411,22 @@ export class Dashboards {
   }
 
   /** Saves an earlier version as the new draft. The versions in between stay in the history. */
-  async revert(slug: string, version: number) {
+  async revert(slug: string, version: number, baseVersion?: number) {
     const v = await this.version(slug, version);
+    if (baseVersion !== undefined) this.#checkBase(slug, v.draft_version, baseVersion);
     return this.save({ name: slug, doc: v.doc, source: 'web' });
+  }
+
+  /**
+   * A change a person made by touching the dashboard: a text, a block's place
+   * or width, a copy or a removal. It applies to the draft the person was
+   * looking at; if a newer draft was saved since, nothing is saved.
+   */
+  async touch(name: string, edit: TouchEdit, baseVersion: number, copyLabel: string) {
+    const current = await this.#latestDraft(name);
+    this.#checkBase(name, current.version.number, baseVersion);
+    const html = applyTouchEdit(current.doc.html, edit, copyLabel);
+    return this.save({ name, doc: { ...current.doc, html }, source: 'web' });
   }
 
   /** Makes the latest draft the published version, for the owner only or for the whole team. */

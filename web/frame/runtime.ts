@@ -122,6 +122,18 @@ const MESSAGES: Record<string, Record<string, string>> = {
   en: {
     'data.empty': 'No data for this selection.',
     'block.changed': 'Changed by the assistant',
+    'edit.block': 'Block {name}',
+    'edit.drag': 'Drag to move',
+    'edit.up': 'Move up',
+    'edit.down': 'Move down',
+    'edit.width': 'Width',
+    'edit.duplicate': 'Duplicate',
+    'edit.remove': 'Remove',
+    'width.full': 'Full width',
+    'width.two-thirds': 'Two thirds',
+    'width.half': 'Half',
+    'width.third': 'One third',
+    'width.quarter': 'One quarter',
     'data.truncated': 'Showing the first {n} rows; the data source returned more.',
     'table.search': 'Search',
     'table.searchLabel': 'Search the table',
@@ -147,6 +159,18 @@ const MESSAGES: Record<string, Record<string, string>> = {
   es: {
     'data.empty': 'No hay datos para esta selección.',
     'block.changed': 'Cambiado por el asistente',
+    'edit.block': 'Bloque {name}',
+    'edit.drag': 'Arrastra para mover',
+    'edit.up': 'Subir',
+    'edit.down': 'Bajar',
+    'edit.width': 'Ancho',
+    'edit.duplicate': 'Duplicar',
+    'edit.remove': 'Quitar',
+    'width.full': 'Ancho completo',
+    'width.two-thirds': 'Dos tercios',
+    'width.half': 'Mitad',
+    'width.third': 'Un tercio',
+    'width.quarter': 'Un cuarto',
     'data.truncated': 'Se muestran las primeras {n} filas; hay más.',
     'table.search': 'Buscar',
     'table.searchLabel': 'Buscar en la tabla',
@@ -610,7 +634,279 @@ document.addEventListener('keydown', (e) => {
   }
 });
 
+// ---- edit mode: typing over texts and arranging blocks -----------------------
+
+/** Elements whose text a person can type over (the server checks it again). */
+const TEXT_TAGS = new Set(['h1', 'h2', 'h3', 'h4', 'p', 'span', 'strong', 'em', 'b', 'i', 'small', 'mark', 'li', 'summary', 'figcaption', 'caption', 'th', 'td', 'blockquote']);
+const WIDTH_ORDER = ['full', 'two-thirds', 'half', 'third', 'quarter'] as const;
+
+let editing = false;
+let typing: { el: HTMLElement; node: number; before: string } | null = null;
+let bar: HTMLDivElement | null = null;
+let barBlock: HTMLElement | null = null;
+let dropLine: HTMLDivElement | null = null;
+let dragging: { block: HTMLElement; target: HTMLElement | null; place: 'before' | 'after' } | null = null;
+let pendingRender: RenderMessage | null = null;
+
+function sendEdit(edit: Record<string, unknown>) {
+  toParent({ type: 'edit', edit });
+}
+
+/** Fixed text: no data in it, no other elements, not repeated by a loop. */
+function canType(el: Element): el is HTMLElement {
+  if (!(el instanceof HTMLElement) || !el.hasAttribute(NODE) || !TEXT_TAGS.has(el.tagName.toLowerCase()) || drawnRows.has(el)) return false;
+  const src = templateOf.get(el);
+  if (!src || !src.childNodes.length) return false;
+  return Array.from(src.childNodes).every((n) => n.nodeType === Node.TEXT_NODE) && !(src.textContent ?? '').includes('{{');
+}
+
+function markTypeable() {
+  for (const el of Array.from(document.querySelectorAll<HTMLElement>(`[${NODE}]`))) el.classList.toggle('pt-edit-text', editing && canType(el));
+}
+
+function blocks(): HTMLElement[] {
+  return Array.from(document.querySelectorAll<HTMLElement>('.pt-page > .pt-block'));
+}
+
+function barButton(label: string, text: string, onClick: () => void): HTMLButtonElement {
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.textContent = text;
+  b.title = label;
+  b.setAttribute('aria-label', label);
+  b.addEventListener('click', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    onClick();
+  });
+  return b;
+}
+
+/** The toolbar of the block under the pointer: move, width, copy, remove. */
+function showBar(block: HTMLElement) {
+  if (barBlock === block && bar?.isConnected) return place2(block);
+  bar?.remove();
+  barBlock = block;
+  const name = block.getAttribute('data-block') ?? '';
+  const all = blocks();
+  const i = all.indexOf(block);
+  const b = document.createElement('div');
+  b.className = 'pt-edit-bar';
+  b.setAttribute('role', 'toolbar');
+  b.setAttribute('aria-label', translate('edit.block', { name }));
+  const handle = barButton(translate('edit.drag'), '⠿', () => undefined);
+  handle.classList.add('pt-edit-handle');
+  handle.addEventListener('pointerdown', (e) => startDrag(e, block));
+  b.appendChild(handle);
+  if (i > 0) b.appendChild(barButton(translate('edit.up'), '↑', () => sendEdit({ op: 'move', block: name, target: all[i - 1]!.getAttribute('data-block'), place: 'before' })));
+  if (i < all.length - 1) b.appendChild(barButton(translate('edit.down'), '↓', () => sendEdit({ op: 'move', block: name, target: all[i + 1]!.getAttribute('data-block'), place: 'after' })));
+  const width = document.createElement('select');
+  width.title = translate('edit.width');
+  width.setAttribute('aria-label', translate('edit.width'));
+  for (const w of WIDTH_ORDER) {
+    const o = document.createElement('option');
+    o.value = w;
+    o.textContent = translate(`width.${w}`);
+    width.appendChild(o);
+  }
+  width.value = block.getAttribute('data-width') ?? 'full';
+  width.addEventListener('change', () => sendEdit({ op: 'width', block: name, width: width.value }));
+  b.appendChild(width);
+  b.appendChild(barButton(translate('edit.duplicate'), '⧉', () => sendEdit({ op: 'duplicate', block: name })));
+  b.appendChild(barButton(translate('edit.remove'), '✕', () => sendEdit({ op: 'remove', block: name })));
+  document.body.appendChild(b);
+  bar = b;
+  place2(block);
+}
+
+function place2(block: HTMLElement) {
+  if (!bar) return;
+  const r = block.getBoundingClientRect();
+  bar.style.top = `${r.top + window.scrollY + 6}px`;
+  bar.style.left = `${r.right + window.scrollX - bar.offsetWidth - 6}px`;
+}
+
+function hideBar() {
+  bar?.remove();
+  bar = null;
+  barBlock = null;
+}
+
+/** Where a dragged block would land: before or after the block under the pointer. */
+function dropAt(x: number, y: number): { target: HTMLElement; place: 'before' | 'after' } | null {
+  for (const block of blocks()) {
+    if (block === dragging?.block) continue;
+    const r = block.getBoundingClientRect();
+    if (x < r.left || x > r.right || y < r.top || y > r.bottom) continue;
+    // Narrow blocks sit side by side: left half means before. Full-width ones stack: top half means before.
+    const narrow = r.width < document.documentElement.clientWidth * 0.8;
+    const before = narrow ? x < r.left + r.width / 2 : y < r.top + r.height / 2;
+    return { target: block, place: before ? 'before' : 'after' };
+  }
+  return null;
+}
+
+function showDrop(target: HTMLElement | null, placeAt: 'before' | 'after') {
+  if (!target) {
+    if (dropLine) dropLine.hidden = true;
+    return;
+  }
+  if (!dropLine?.isConnected) {
+    dropLine = document.createElement('div');
+    dropLine.className = 'pt-drop-line';
+    document.body.appendChild(dropLine);
+  }
+  const r = target.getBoundingClientRect();
+  const narrow = r.width < document.documentElement.clientWidth * 0.8;
+  dropLine.hidden = false;
+  if (narrow) {
+    dropLine.style.top = `${r.top + window.scrollY}px`;
+    dropLine.style.height = `${r.height}px`;
+    dropLine.style.width = '4px';
+    dropLine.style.left = `${(placeAt === 'before' ? r.left - 8 : r.right + 4) + window.scrollX}px`;
+  } else {
+    dropLine.style.left = `${r.left + window.scrollX}px`;
+    dropLine.style.width = `${r.width}px`;
+    dropLine.style.height = '4px';
+    dropLine.style.top = `${(placeAt === 'before' ? r.top - 8 : r.bottom + 4) + window.scrollY}px`;
+  }
+}
+
+function startDrag(e: PointerEvent, block: HTMLElement) {
+  e.preventDefault();
+  dragging = { block, target: null, place: 'after' };
+  block.classList.add('pt-dragging');
+  document.documentElement.classList.add('pt-drag-active');
+  const move = (ev: PointerEvent) => {
+    if (!dragging) return;
+    const at = dropAt(ev.clientX, ev.clientY);
+    dragging.target = at?.target ?? null;
+    dragging.place = at?.place ?? 'after';
+    showDrop(dragging.target, dragging.place);
+  };
+  const up = () => {
+    document.removeEventListener('pointermove', move);
+    document.removeEventListener('pointerup', up);
+    document.documentElement.classList.remove('pt-drag-active');
+    block.classList.remove('pt-dragging');
+    if (dropLine) dropLine.hidden = true;
+    const d = dragging;
+    dragging = null;
+    if (d?.target) {
+      sendEdit({ op: 'move', block: block.getAttribute('data-block'), target: d.target.getAttribute('data-block'), place: d.place });
+    }
+  };
+  document.addEventListener('pointermove', move);
+  document.addEventListener('pointerup', up);
+}
+
+function startTyping(el: HTMLElement) {
+  if (typing?.el === el) return;
+  finishTyping(true);
+  typing = { el, node: Number(el.getAttribute(NODE)), before: el.textContent ?? '' };
+  try {
+    el.contentEditable = 'plaintext-only';
+  } catch {
+    el.contentEditable = 'true';
+  }
+  el.spellcheck = true;
+  el.focus();
+  const range = document.createRange();
+  range.selectNodeContents(el);
+  const sel = window.getSelection();
+  sel?.removeAllRanges();
+  sel?.addRange(range);
+}
+
+function finishTyping(save: boolean) {
+  const t = typing;
+  if (!t) return;
+  typing = null;
+  t.el.contentEditable = 'false';
+  const text = (t.el.textContent ?? '').replace(/\s+/g, ' ').trim();
+  if (!save || !text || text === t.before.replace(/\s+/g, ' ').trim()) t.el.textContent = t.before;
+  else sendEdit({ op: 'text', node: t.node, text });
+  if (pendingRender) {
+    const msg = pendingRender;
+    pendingRender = null;
+    applyRender(msg);
+  }
+}
+
+function setEditing(on: boolean) {
+  editing = on;
+  document.documentElement.classList.toggle('pt-editing', on);
+  if (!on) {
+    finishTyping(true);
+    hideBar();
+  }
+  markTypeable();
+}
+
+document.addEventListener(
+  'mousemove',
+  (e) => {
+    if (!editing || dragging) return;
+    const block = (e.target instanceof Element ? e.target.closest<HTMLElement>('.pt-block') : null) ?? null;
+    if (block) showBar(block);
+    else if (!(e.target instanceof Element && e.target.closest('.pt-edit-bar'))) hideBar();
+  },
+  true,
+);
+
+document.addEventListener(
+  'click',
+  (e) => {
+    if (!editing) return;
+    const target = e.target instanceof Element ? e.target : null;
+    if (!target || target.closest('.pt-edit-bar')) return;
+    if (typing && typing.el.contains(target)) return;
+    // In edit mode a click never follows a link or opens a detail list.
+    e.preventDefault();
+    e.stopPropagation();
+    e.stopImmediatePropagation();
+    const text = target.closest(`[${NODE}]`);
+    if (text && canType(text)) startTyping(text);
+    else finishTyping(true);
+    // On touch screens there is no hover: a tap shows the block's bar.
+    const block = target.closest<HTMLElement>('.pt-block');
+    if (block) showBar(block);
+  },
+  true,
+);
+
+document.addEventListener(
+  'keydown',
+  (e) => {
+    if (typing) {
+      if (e.key === 'Enter' && !e.shiftKey) {
+        e.preventDefault();
+        finishTyping(true);
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        finishTyping(false);
+      }
+      return;
+    }
+    if (!editing) return;
+    const mod = e.ctrlKey || e.metaKey;
+    if (mod && e.key.toLowerCase() === 'z') {
+      e.preventDefault();
+      toParent({ type: 'edit-key', key: e.shiftKey ? 'redo' : 'undo' });
+    } else if (mod && e.key.toLowerCase() === 'y') {
+      e.preventDefault();
+      toParent({ type: 'edit-key', key: 'redo' });
+    }
+  },
+  true,
+);
+
+document.addEventListener('focusout', (e) => {
+  if (typing && e.target === typing.el) finishTyping(true);
+});
+
 window.addEventListener('resize', () => {
+  if (barBlock) place2(barBlock);
   const el = chain[chainIndex];
   if (el && selectBox && !selectBox.hidden) place(selectBox, pointSelected && chainPoint ? chainPoint.part : el);
 });
@@ -638,6 +934,10 @@ function render(msg: RenderMessage) {
   if (chain.length) clearSelection(true);
   hoverBox = null;
   selectBox = null;
+  typing = null;
+  bar = null;
+  barBlock = null;
+  dropLine = null;
   document.documentElement.dataset['theme'] = msg.theme === 'dark' ? 'dark' : 'light';
 
   const template = new DOMParser().parseFromString(`<body>${msg.html}</body>`, 'text/html').body;
@@ -663,6 +963,7 @@ function render(msg: RenderMessage) {
   document.body.replaceChildren(page);
   const theme = readTheme(msg.theme === 'dark' ? 'dark' : 'light');
   for (const el of pending) drawComponent(el, theme);
+  if (editing) markTypeable();
   reportHeight();
   // The parent scrolls the first changed block into view.
   const changed = page.querySelector<HTMLElement>('.pt-changed');
@@ -687,6 +988,10 @@ window.addEventListener('message', (event: MessageEvent) => {
     setSelecting(control.on === true);
     return;
   }
+  if (control?.type === 'edit-mode') {
+    setEditing(control.on === true);
+    return;
+  }
   if (control?.type === 'select-clear') {
     clearSelection(false);
     return;
@@ -705,12 +1010,21 @@ window.addEventListener('message', (event: MessageEvent) => {
   }
   const msg = event.data as RenderMessage | undefined;
   if (!msg || msg.type !== 'render' || typeof msg.html !== 'string') return;
+  // Drawing again would throw away what the person is typing: it waits until they finish.
+  if (typing) {
+    pendingRender = msg;
+    return;
+  }
+  applyRender(msg);
+});
+
+function applyRender(msg: RenderMessage) {
   try {
     render(msg);
     window.parent.postMessage({ type: 'rendered' }, '*');
   } catch (err) {
     window.parent.postMessage({ type: 'error', message: err instanceof Error ? err.message : String(err) }, '*');
   }
-});
+}
 
 window.addEventListener('DOMContentLoaded', () => window.parent.postMessage({ type: 'ready' }, '*'));

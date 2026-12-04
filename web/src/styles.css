@@ -304,3 +304,10 @@ input[type='date'] { padding: 0 8px; }
   .dash-layout.open .side .chat { position: static; box-shadow: none; border-radius: 14px; height: auto; min-height: 220px; }
   .dash-layout.open .side .sel-card { flex: 0 0 auto; max-height: 45%; }
 }
+
+/* Editing by touching */
+.edit-notice { margin: 0; display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 6px 12px; background: var(--accent-soft); color: var(--ink); }
+.edit-status { font-weight: 600; white-space: nowrap; }
+.edit-status.saved { color: var(--good); }
+.edit-status.saving { color: var(--muted); }
+.edit-status.error { color: var(--bad); white-space: normal; }

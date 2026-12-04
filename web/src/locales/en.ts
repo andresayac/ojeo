@@ -378,6 +378,18 @@ export const en = {
   'chat.placeholderSelection': 'Ask about the selection or request a change to it…',
   'chat.tool.replace_in_dashboard': 'Change part of a block',
 
+  'edit.mode': 'Edit',
+  'edit.modeHint': 'Type over texts and arrange blocks. Changes are saved as a draft.',
+  'edit.notice': 'Click a title or a text to type over it. Move blocks with ⠿ or the arrows; change their width, duplicate or remove them from the bar that appears over each block. Every change is saved as a draft.',
+  'edit.saving': 'Saving…',
+  'edit.saved': 'Saved as version {n}',
+  'edit.history': 'Undo and redo',
+  'edit.undo': 'Undo',
+  'edit.redo': 'Redo',
+  'edit.undoHint': 'Undo the last change (Ctrl+Z)',
+  'edit.redoHint': 'Redo (Ctrl+Y)',
+  'edit.copyLabel': 'copy',
+
   'time.justNow': 'just now',
   'time.minutes': '{n} min ago',
   'time.hours': '{n} h ago',

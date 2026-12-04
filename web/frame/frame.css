@@ -206,3 +206,24 @@ details[open] > summary { margin-bottom: 8px; }
 }
 .pt-select-hover { border: 1.5px dashed var(--accent); background: color-mix(in srgb, var(--accent) 6%, transparent); }
 .pt-select-select { border: 2px solid var(--accent); background: color-mix(in srgb, var(--accent) 10%, transparent); }
+
+/* Edit mode: typing over texts and arranging blocks */
+.pt-editing .pt-block { outline: 1px dashed transparent; outline-offset: 4px; border-radius: 10px; }
+.pt-editing .pt-block:hover { outline-color: var(--line); }
+.pt-edit-text { cursor: text; border-radius: 4px; }
+.pt-editing .pt-edit-text:hover { box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 35%, transparent); }
+.pt-edit-text[contenteditable='plaintext-only'], .pt-edit-text[contenteditable='true'] { outline: 2px solid var(--accent); outline-offset: 2px; background: var(--surface); }
+.pt-edit-bar {
+  position: absolute; z-index: 40; display: flex; align-items: center; gap: 2px; padding: 3px;
+  background: var(--surface); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 4px 14px rgba(0, 0, 0, 0.12);
+  font: 500 12px/1 var(--font); color: var(--ink);
+}
+.pt-edit-bar button, .pt-edit-bar select {
+  min-width: 26px; height: 26px; padding: 0 6px; border: 0; border-radius: 6px; background: transparent; color: inherit; font: inherit; cursor: pointer;
+}
+.pt-edit-bar button:hover, .pt-edit-bar select:hover { background: var(--sunken); }
+.pt-edit-bar button:focus-visible, .pt-edit-bar select:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.pt-edit-handle { cursor: grab !important; touch-action: none; }
+.pt-drag-active, .pt-drag-active * { cursor: grabbing !important; user-select: none; }
+.pt-dragging { opacity: 0.45; }
+.pt-drop-line { position: absolute; z-index: 41; background: var(--accent); border-radius: 2px; pointer-events: none; }

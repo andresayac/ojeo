@@ -20,6 +20,7 @@ import { chatRoutes, type ChatApiOptions } from './chat-api.js';
 import { body, fail, setSessionCookie, str, type ApiApp, type Ctx } from './common.js';
 import { csvFileName, toCsv } from './csv.js';
 import { numberNodes } from '../dashboards/nodes.js';
+import { TouchEditSchema } from '../dashboards/touch.js';
 
 /** JSON API used by the web app. Every call is scoped to the session's active team. */
 
@@ -310,6 +311,41 @@ export function apiRoutes(root: Hono, services: McpServices, options: ApiOptions
     const v = c.req.query('version');
     try {
       return c.json(await ctx.dashboards.sourceInfo(c.req.param('name'), v === 'draft' || v === 'published' ? v : undefined, c.req.param('source')));
+    } catch (err) {
+      return fail(c, err);
+    }
+  });
+
+  /** A change made by touching the draft: a text, a block's place or width, a copy, a removal. */
+  app.post('/api/dashboards/:name/edit', async (c) => {
+    const ctx = withTeam(c);
+    if (ctx.error) return ctx.error;
+    const b = await body(c);
+    const edit = TouchEditSchema.safeParse(b['edit']);
+    const base = b['base_version'];
+    if (!edit.success || typeof base !== 'number' || !Number.isInteger(base)) return c.json({ error: 'Send an edit and the draft version it applies to.' }, 400);
+    const label = str(b, 'copy_label')?.trim().slice(0, 20) || 'copy';
+    try {
+      const saved = await ctx.dashboards.touch(c.req.param('name'), edit.data, base, label);
+      return c.json({ version: saved.version });
+    } catch (err) {
+      return fail(c, err);
+    }
+  });
+
+  /** Saves an earlier version as the new draft: undo and redo. */
+  app.post('/api/dashboards/:name/revert', async (c) => {
+    const ctx = withTeam(c);
+    if (ctx.error) return ctx.error;
+    const b = await body(c);
+    const version = b['version'];
+    const base = b['base_version'];
+    if (typeof version !== 'number' || !Number.isInteger(version) || (base !== undefined && (typeof base !== 'number' || !Number.isInteger(base)))) {
+      return c.json({ error: 'Send the version to go back to.' }, 400);
+    }
+    try {
+      const saved = await ctx.dashboards.revert(c.req.param('name'), version, base as number | undefined);
+      return c.json({ version: saved.version });
     } catch (err) {
       return fail(c, err);
     }

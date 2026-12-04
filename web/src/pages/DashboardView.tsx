@@ -12,6 +12,7 @@ import {
   type FilterValues,
   type FrameSelection,
   type Me,
+  type TouchEdit,
 } from '../api';
 import { ChatPanel } from './ChatPanel';
 import { SelectionCard, selectionLabel } from './SelectionCard';
@@ -70,6 +71,34 @@ function frameSelection(value: unknown): FrameSelection | null {
   };
 }
 
+const WIDTH_NAMES = new Set(['full', 'two-thirds', 'half', 'third', 'quarter']);
+
+/** An edit reported by the frame, checked: the frame runs page code, so nothing is taken as is. */
+function frameEdit(value: unknown): TouchEdit | null {
+  if (!isRecord(value)) return null;
+  const block = clip(value['block'], 60);
+  switch (value['op']) {
+    case 'text':
+      return typeof value['node'] === 'number' && Number.isInteger(value['node']) && typeof value['text'] === 'string'
+        ? { op: 'text', node: value['node'], text: value['text'].slice(0, 2000) }
+        : null;
+    case 'move': {
+      const target = clip(value['target'], 60);
+      const place = value['place'] === 'before' ? 'before' : value['place'] === 'after' ? 'after' : null;
+      return block && target && place ? { op: 'move', block, target, place } : null;
+    }
+    case 'width':
+      return block && typeof value['width'] === 'string' && WIDTH_NAMES.has(value['width'])
+        ? { op: 'width', block, width: value['width'] as Extract<TouchEdit, { op: 'width' }>['width'] }
+        : null;
+    case 'duplicate':
+    case 'remove':
+      return block ? { op: value['op'], block } : null;
+    default:
+      return null;
+  }
+}
+
 function frameRequest(msg: unknown): FrameRequest | null {
   if (!msg || typeof msg !== 'object') return null;
   const m = msg as Record<string, unknown>;
@@ -90,6 +119,10 @@ interface SelectionEvents {
   cleared(): void;
   /** The person left selection mode from inside the frame (Esc). */
   stopped(): void;
+  /** An edit made by touching the page, in edit mode. */
+  edit(edit: TouchEdit): void;
+  /** Ctrl+Z or Ctrl+Y pressed inside the frame. */
+  key(key: 'undo' | 'redo'): void;
 }
 
 function DashboardFrame({
@@ -98,6 +131,7 @@ function DashboardFrame({
   onRequest,
   onFocus,
   selecting,
+  editing,
   command,
   selection,
 }: {
@@ -108,6 +142,8 @@ function DashboardFrame({
   onFocus?: (pageTop: number) => void;
   /** Selection mode: a click selects instead of acting. */
   selecting: boolean;
+  /** Edit mode: texts can be typed over and blocks arranged. */
+  editing: boolean;
   /** A message for the frame (clear the selection, widen it); sent once per seq. */
   command: { seq: number; msg: Record<string, unknown> } | null;
   selection: SelectionEvents;
@@ -137,6 +173,14 @@ function DashboardFrame({
         if (s) events.current.select(s);
       }
       if (msg?.type === 'select-cleared') events.current.cleared();
+      if (msg?.type === 'edit') {
+        const edit = frameEdit((msg as { edit?: unknown }).edit);
+        if (edit) events.current.edit(edit);
+      }
+      if (msg?.type === 'edit-key') {
+        const key = (msg as { key?: unknown }).key;
+        if (key === 'undo' || key === 'redo') events.current.key(key);
+      }
       if (msg?.type === 'select-mode' && (msg as { on?: unknown }).on === false) events.current.stopped();
       const request = frameRequest(msg);
       if (request) handler.current(request);
@@ -154,6 +198,10 @@ function DashboardFrame({
   useEffect(() => {
     if (ready) ref.current?.contentWindow?.postMessage({ type: 'select-mode', on: selecting }, '*');
   }, [ready, selecting]);
+
+  useEffect(() => {
+    if (ready) ref.current?.contentWindow?.postMessage({ type: 'edit-mode', on: editing }, '*');
+  }, [ready, editing]);
 
   useEffect(() => {
     if (ready && command) ref.current?.contentWindow?.postMessage(command.msg, '*');
@@ -358,6 +406,11 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
   const [selection, setSelection] = useState<FrameSelection | null>(null);
   const [frameCommand, setFrameCommand] = useState<{ seq: number; msg: Record<string, unknown> } | null>(null);
   const tellFrame = (msg: Record<string, unknown>) => setFrameCommand((c) => ({ seq: (c?.seq ?? 0) + 1, msg }));
+  // Editing by touching, and undo/redo of any change made in this visit (by hand or by the assistant).
+  const [editing, setEditing] = useState(false);
+  const [edits, setEdits] = useState<{ undo: { from: number; to: number }[]; redo: { from: number; to: number }[] }>({ undo: [], redo: [] });
+  const [editStatus, setEditStatus] = useState<{ kind: 'saving' | 'saved' | 'error'; text: string } | null>(null);
+  const editBusy = useRef(false);
   const [dashReload, setDashReload] = useState(0);
   /** Reload the document without clearing the page (after the assistant saved a draft). */
   const quiet = useRef(false);
@@ -365,6 +418,23 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
 
   useEffect(() => {
     chat.status().then(setAiUsage, () => setAiUsage(null));
+  }, []);
+
+  const keys = useRef<{ undo: () => void; redo: () => void; active: boolean }>({ undo: () => undefined, redo: () => undefined, active: false });
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!keys.current.active || !(e.ctrlKey || e.metaKey)) return;
+      const target = e.target as HTMLElement | null;
+      if (target && (target.closest('input, textarea, select, [contenteditable="true"]') || target.isContentEditable)) return;
+      const k = e.key.toLowerCase();
+      if (k === 'z' || k === 'y') {
+        e.preventDefault();
+        if (k === 'y' || e.shiftKey) keys.current.redo();
+        else keys.current.undo();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
   }, []);
   const tabs = dash && dash !== 'missing' ? (dash.doc.tabs ?? []) : [];
   const activeTab = tabs.some((x) => x.id === tab) ? tab : tabs[0]?.id;
@@ -436,6 +506,7 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
     if (change.dashboard !== name) return;
     // The page changed: element numbers may point elsewhere now.
     setSelection(null);
+    if (!change.undone && change.from >= 1) setEdits((h) => ({ undo: [...h.undo, { from: change.from, to: change.to }].slice(-50), redo: [] }));
     setHighlight(change.undone ? [] : [...change.blocks.added, ...change.blocks.changed]);
     focusPending.current = !change.undone;
     quiet.current = true;
@@ -463,6 +534,69 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
   const clearSelection = () => {
     setSelection(null);
     tellFrame({ type: 'select-clear' });
+  };
+
+  /** Reloads the draft after a change, without clearing the page. */
+  const reloadDraft = () => {
+    quiet.current = true;
+    if (version !== 'draft') {
+      const url = toParams(values);
+      url.set('version', 'draft');
+      navigate(`/d/${encodeURIComponent(name)}?${url.toString()}`);
+    } else setDashReload((n) => n + 1);
+  };
+
+  /** Runs one change against the draft on screen, one at a time. */
+  const change = async (run: (base: number) => Promise<{ version: number }>, record: (base: number, saved: number) => void) => {
+    if (!dash || dash === 'missing' || editBusy.current) return;
+    editBusy.current = true;
+    const base = dash.version.number;
+    setEditStatus({ kind: 'saving', text: t('edit.saving') });
+    try {
+      const saved = await run(base);
+      record(base, saved.version);
+      setEditStatus({ kind: 'saved', text: t('edit.saved', { n: saved.version }) });
+    } catch (err) {
+      setEditStatus({ kind: 'error', text: err instanceof Error ? err.message : t('app.error') });
+    } finally {
+      editBusy.current = false;
+      setSelection(null);
+      reloadDraft();
+    }
+  };
+
+  const applyEdit = (edit: TouchEdit) =>
+    void change(
+      (base) => api.edit(name, edit, base, t('edit.copyLabel')),
+      (base, saved) => setEdits((h) => ({ undo: [...h.undo, { from: base, to: saved }].slice(-50), redo: [] })),
+    );
+
+  const undo = () => {
+    const last = edits.undo.at(-1);
+    if (!last) return;
+    void change(
+      (base) => api.revert(name, last.from, base),
+      (_base, saved) => setEdits((h) => ({ undo: h.undo.slice(0, -1), redo: [...h.redo, { from: saved, to: last.to }] })),
+    );
+  };
+
+  const redo = () => {
+    const next = edits.redo.at(-1);
+    if (!next) return;
+    void change(
+      (base) => api.revert(name, next.to, base),
+      (base, saved) => setEdits((h) => ({ undo: [...h.undo, { from: base, to: saved }], redo: h.redo.slice(0, -1) })),
+    );
+  };
+
+  keys.current = { undo, redo, active: editing || edits.undo.length > 0 || edits.redo.length > 0 };
+
+  const toggleEditing = () => {
+    const on = !editing;
+    setSelecting(false);
+    setEditing(on);
+    // Editing is always on the latest draft.
+    if (on && version !== 'draft') reloadDraft();
   };
 
   if (dash === null) return <p className="muted page">{t('app.loading')}</p>;
@@ -537,12 +671,30 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
               {dash.doc.description && <p className="muted">{dash.doc.description}</p>}
             </div>
             <div className="row">
+              {dash.can_edit && (
+                <button type="button" className="btn" aria-pressed={editing} title={t('edit.modeHint')} onClick={toggleEditing}>
+                  {t('edit.mode')}
+                </button>
+              )}
+              {(editing || edits.undo.length > 0 || edits.redo.length > 0) && (
+                <div className="seg" role="group" aria-label={t('edit.history')}>
+                  <button type="button" onClick={undo} disabled={!edits.undo.length} title={t('edit.undoHint')}>
+                    {t('edit.undo')}
+                  </button>
+                  <button type="button" onClick={redo} disabled={!edits.redo.length} title={t('edit.redoHint')}>
+                    {t('edit.redo')}
+                  </button>
+                </div>
+              )}
               <button
                 type="button"
                 className="btn"
                 aria-pressed={selecting}
                 title={t('sel.modeHint')}
-                onClick={() => setSelecting((v) => !v)}
+                onClick={() => {
+                  setEditing(false);
+                  setSelecting((v) => !v);
+                }}
               >
                 {t('sel.mode')}
               </button>
@@ -682,6 +834,17 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
               {t('sel.modeNotice')}
             </p>
           )}
+          {editing && (
+            <p className="notice edit-notice" role="status">
+              <span>{t('edit.notice')}</span>
+              {editStatus && <strong className={`edit-status ${editStatus.kind}`}>{editStatus.text}</strong>}
+            </p>
+          )}
+          {!editing && editStatus?.kind === 'error' && (
+            <p className="form-error" role="alert">
+              {editStatus.text}
+            </p>
+          )}
           <div className={`frame-wrap${loading ? ' is-loading' : ''}`}>
             <DashboardFrame
               key={dash.frame_plugins.join(',')}
@@ -690,6 +853,7 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
               onRequest={onFrameRequest}
               onFocus={scrollToChange}
               selecting={selecting}
+              editing={editing && dash.version.kind === 'draft'}
               command={frameCommand}
               selection={{
                 select: (s) => {
@@ -698,6 +862,8 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
                 },
                 cleared: () => setSelection(null),
                 stopped: () => setSelecting(false),
+                edit: applyEdit,
+                key: (k) => (k === 'undo' ? undo() : redo()),
               }}
             />
           </div>

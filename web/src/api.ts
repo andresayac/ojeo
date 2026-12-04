@@ -98,6 +98,14 @@ export interface FrameSelection {
   path: { node: number; tag: string; current: boolean }[];
 }
 
+/** A change made by touching the dashboard, without AI. */
+export type TouchEdit =
+  | { op: 'text'; node: number; text: string }
+  | { op: 'move'; block: string; target: string; place: 'before' | 'after' }
+  | { op: 'width'; block: string; width: 'full' | 'two-thirds' | 'half' | 'third' | 'quarter' }
+  | { op: 'duplicate'; block: string }
+  | { op: 'remove'; block: string };
+
 /** Where a data source of a dashboard comes from. */
 export interface SourceInfo {
   source: string;
@@ -394,6 +402,12 @@ export const api = {
     request<DashboardData>('GET', `/api/dashboards/${encodeURIComponent(name)}/data?${params.toString()}`),
   drill: (name: string, drill: string, params: URLSearchParams) =>
     request<DrillRows>('GET', `/api/dashboards/${encodeURIComponent(name)}/drill/${encodeURIComponent(drill)}?${params.toString()}`),
+  /** A change made by touching the draft; base is the draft version it was made on. */
+  edit: (name: string, edit: TouchEdit, base: number, copyLabel: string) =>
+    request<{ version: number }>('POST', `/api/dashboards/${encodeURIComponent(name)}/edit`, { edit, base_version: base, copy_label: copyLabel }),
+  /** Saves an earlier version as the new draft (undo and redo). */
+  revert: (name: string, version: number, base: number) =>
+    request<{ version: number }>('POST', `/api/dashboards/${encodeURIComponent(name)}/revert`, { version, base_version: base }),
   source: (name: string, source: string, version: 'draft' | 'published') =>
     request<SourceInfo>('GET', `/api/dashboards/${encodeURIComponent(name)}/sources/${encodeURIComponent(source)}?version=${version}`),
   publish: (name: string, visibility: 'private' | 'team') =>
