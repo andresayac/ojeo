@@ -33,7 +33,17 @@ import {
   SUBMIT_ANALYSIS_TOOL,
   type AnalysisAnswer,
 } from './analysis.js';
-import { AI_MODELS, costOf, recordUsage, teamUsage, type AiModel } from './settings.js';
+import {
+  AI_MODELS,
+  costOf,
+  DEFAULT_MODEL,
+  offeredModel,
+  organizationModel,
+  recordUsage,
+  retiredModelError,
+  teamUsage,
+  type AiModel,
+} from './settings.js';
 import {
   CREATE_SYSTEM_PROMPT,
   PLANNING_BUDGET,
@@ -106,7 +116,7 @@ export type ChatEvent =
   | { type: 'error'; code: string; message: string }
   | { type: 'done'; turn: number };
 
-export type NoticeCode = 'refusal' | 'limit' | 'max_steps' | 'truncated' | 'stopped' | 'fallback' | 'budget';
+export type NoticeCode = 'refusal' | 'limit' | 'max_steps' | 'truncated' | 'stopped' | 'fallback' | 'budget' | 'model_changed';
 
 export interface StreamHandlers {
   onBlock(kind: 'text' | 'progress' | 'tool', block: { id?: string; name?: string }): void;
@@ -190,10 +200,14 @@ export function streamingModel(client: Anthropic): ModelCall {
   };
 }
 
-/** Checks a key without spending: reading a model's description needs a valid key. */
+/**
+ * Checks a key without spending: reading a model's description needs a valid
+ * key. Any model the platform offers will do, so a model it no longer offers
+ * is not what decides whether the key works.
+ */
 export async function checkApiKey(apiKey: string, model: string): Promise<{ ok: true } | { ok: false; reason: 'rejected' | 'unreachable' | 'other'; message: string }> {
   try {
-    await new Anthropic({ apiKey, maxRetries: 1, timeout: 15_000 }).models.retrieve(model);
+    await new Anthropic({ apiKey, maxRetries: 1, timeout: 15_000 }).models.retrieve(offeredModel(model) ?? DEFAULT_MODEL);
     return { ok: true };
   } catch (err) {
     if (err instanceof Anthropic.AuthenticationError || err instanceof Anthropic.PermissionDeniedError) {
@@ -441,9 +455,31 @@ function apiErrorEvent(err: unknown): Extract<ChatEvent, { type: 'error' }> {
 export async function runTurn(deps: TurnDeps, input: TurnInput, emit: (e: ChatEvent) => void, signal: AbortSignal): Promise<void> {
   const { services, who, conversations } = deps;
   const conv = input.conversation;
-  const model = conv.model as AiModel;
   const turn = (await conversations.lastTurn(conv.id)) + 1;
   emit({ type: 'turn', turn, conversation: conv.id });
+
+  // A conversation keeps the model it started with, while the platform offers it.
+  let offered = offeredModel(conv.model);
+  if (!offered) {
+    // Its model is gone: it goes on with the organization's current one. The API drops,
+    // unbilled, the earlier reasoning the new model cannot read, and the cache starts
+    // again once, as it would in a new conversation; the person keeps what was said.
+    const current = await organizationModel(services.db, who.organizationId);
+    if (!current?.model) {
+      const err = retiredModelError(current?.chosen ?? conv.model);
+      emit({ type: 'error', code: err.code!, message: err.message });
+      emit({ type: 'done', turn });
+      return;
+    }
+    offered = current.model;
+    await conversations.update(conv.id, { model: offered });
+    emit({
+      type: 'notice',
+      code: 'model_changed',
+      message: "This conversation's model is no longer offered, so it goes on with the organization's current model. Earlier reasoning is not carried over.",
+    });
+  }
+  const model: AiModel = offered;
 
   const limitReached = async (): Promise<boolean> => {
     const usage = await teamUsage(services.db, { teamId: who.teamId, timeZone: services.timeZone });

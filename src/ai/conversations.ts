@@ -205,8 +205,10 @@ export class Conversations {
     });
   }
 
-  async update(id: string, fields: { title?: string; lastContext?: string; dashboardId?: string; retitle?: string }): Promise<void> {
+  async update(id: string, fields: { title?: string; lastContext?: string; dashboardId?: string; retitle?: string; model?: string }): Promise<void> {
     if (fields.title !== undefined) await this.#db.query(`UPDATE conversations SET title = $2 WHERE id = $1 AND title = ''`, [id, fields.title]);
+    // A conversation whose model the platform no longer offers goes on with another.
+    if (fields.model !== undefined) await this.#db.query('UPDATE conversations SET model = $2 WHERE id = $1', [id, fields.model]);
     // The wizard names its conversation after the dashboard it plans.
     if (fields.retitle) await this.#db.query('UPDATE conversations SET title = $2 WHERE id = $1', [id, titleFrom(fields.retitle)]);
     if (fields.lastContext !== undefined) await this.#db.query('UPDATE conversations SET last_context = $2 WHERE id = $1', [id, fields.lastContext]);

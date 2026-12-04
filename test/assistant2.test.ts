@@ -304,3 +304,54 @@ describe('reasoning the API set aside', () => {
     expect(droppedReasoningWarning(undefined, new Set())).toBeNull();
   });
 });
+
+// ---------------------------------------------------------------- models the platform no longer offers
+
+describe('a model the platform no longer offers', () => {
+  const RETIRED = 'claude-retired-1';
+  const orgId = () => ana.organizationId;
+
+  it('makes the organization choose again, and stops the assistant saying so, without putting another in its place', async () => {
+    const { aiCredentials, readAiSettings, saveAiSettings, teamUsage } = await import('../src/ai/settings.js');
+    const box = world.services.pool.box;
+    await saveAiSettings(world.db, box, { organizationId: orgId(), userId: ana.userId, apiKey: 'sk-ant-test-0123456789abcdef', model: 'claude-opus-5-5' });
+    await world.db.query('UPDATE organization_ai SET model = $2 WHERE organization_id = $1', [orgId(), RETIRED]);
+
+    expect(await readAiSettings(world.db, orgId())).toMatchObject({ model: RETIRED, model_retired: true });
+    expect(await teamUsage(world.db, { teamId: ana.teamId, timeZone: 'UTC' })).toMatchObject({ enabled: true, model_retired: true });
+    await expect(aiCredentials(world.db, box, orgId())).rejects.toMatchObject({ code: 'ai.model_retired', params: { p1: RETIRED } });
+    // Saving anything else, or the same model back, asks for a model.
+    const save = (fields: { model?: string; teamMonthlyLimitUsd?: unknown }) => saveAiSettings(world.db, box, { organizationId: orgId(), userId: ana.userId, ...fields });
+    await expect(save({ teamMonthlyLimitUsd: 30 })).rejects.toMatchObject({ code: 'ai.choose_model', params: { p1: RETIRED } });
+    await expect(save({ model: RETIRED })).rejects.toMatchObject({ code: 'ai.choose_model' });
+    await expect(save({ model: 'toString' })).rejects.toMatchObject({ code: 'ai.bad_model' });
+    expect((await readAiSettings(world.db, orgId())).model).toBe(RETIRED);
+    // Choosing one brings the assistant back.
+    expect(await save({ model: 'claude-sonnet-5-5' })).toMatchObject({ model: 'claude-sonnet-5-5', model_retired: false });
+    expect((await aiCredentials(world.db, box, orgId()))!.model).toBe('claude-sonnet-5-5');
+  });
+
+  it("moves a conversation on a retired model to the organization's model, once, with a notice", async () => {
+    const conv = await newConversation(RETIRED);
+    replies.push({ content: [{ type: 'text', text: 'Hello.' }] }, { content: [{ type: 'text', text: 'Again.' }] });
+    const events = await turn(conv, 'Hello', scripted);
+    expect(events.filter((e) => e.type === 'error')).toEqual([]);
+    expect(events.find((e) => e.type === 'notice')).toMatchObject({ code: 'model_changed' });
+    expect(seen[0]!.model).toBe('claude-sonnet-5-5');
+    const moved = await new Conversations(world.db, ana).get(conv.id);
+    expect(moved.model).toBe('claude-sonnet-5-5');
+    expect((await usageOf(conv.id))[0]!.model).toBe('claude-sonnet-5-5');
+    const again = await turn(moved, 'Again', scripted);
+    expect(again.filter((e) => e.type === 'notice')).toEqual([]);
+    expect(seen[1]!.model).toBe('claude-sonnet-5-5');
+  });
+
+  it('answers nothing when the organization has no offered model either', async () => {
+    await world.db.query('UPDATE organization_ai SET model = $2 WHERE organization_id = $1', [orgId(), RETIRED]);
+    const conv = await newConversation(RETIRED);
+    const events = await turn(conv, 'Hello', scripted);
+    expect(events.find((e) => e.type === 'error')).toMatchObject({ code: 'ai.model_retired' });
+    expect(seen).toEqual([]);
+    await world.db.query('UPDATE organization_ai SET model = $2 WHERE organization_id = $1', [orgId(), 'claude-opus-5-5']);
+  });
+});
