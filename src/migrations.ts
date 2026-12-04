@@ -452,7 +452,27 @@ CREATE TABLE file_tables (
 );
 `,
   },
+  {
+    version: 18,
+    sql: `
+-- Indexes for the reads the platform actually makes. Connection health and
+-- dataset activity read the query log by connection and by dataset; the old
+-- (team, time) index served no query.
+CREATE INDEX query_log_connection_created ON query_log (connection_id, created_at DESC);
+CREATE INDEX query_log_dataset ON query_log (dataset_id) WHERE dataset_id IS NOT NULL;
+DROP INDEX IF EXISTS query_log_team_created;
+CREATE INDEX query_log_created ON query_log (created_at);
+-- Every request reads the person's teams; a new password closes their sessions.
+CREATE INDEX team_members_user ON team_members (user_id);
+CREATE INDEX sessions_user ON sessions (user_id);
+CREATE INDEX sessions_expires ON sessions (expires_at);
+CREATE INDEX api_tokens_user ON api_tokens (user_id);
+`,
+  },
 ];
+
+/** The newest schema this code knows. */
+export const SCHEMA_VERSION = MIGRATIONS.at(-1)!.version;
 
 export async function migrate(db: Db): Promise<void> {
   await db.exec(`CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -462,9 +482,20 @@ export async function migrate(db: Db): Promise<void> {
   const done = new Set(
     (await db.query<{ version: number }>('SELECT version FROM schema_migrations')).map((r) => r.version),
   );
+  // A database a newer version of the platform already changed: running older code on it would break it.
+  const newest = Math.max(0, ...done);
+  if (newest > SCHEMA_VERSION) {
+    throw new Error(
+      `The database was upgraded by a newer version of the platform (schema ${newest}; this version knows up to ${SCHEMA_VERSION}). Run the newer version, or restore a backup made before the upgrade.`,
+    );
+  }
   for (const m of MIGRATIONS) {
     if (done.has(m.version)) continue;
     await db.transaction(async (tx) => {
+      // Two processes starting together (a server and the command line, two replicas)
+      // take turns here, and the second sees the migration already applied.
+      await tx.query('SELECT pg_advisory_xact_lock(727274)');
+      if ((await tx.query('SELECT 1 FROM schema_migrations WHERE version = $1', [m.version])).length) return;
       await tx.exec(m.sql);
       await tx.query('INSERT INTO schema_migrations (version) VALUES ($1)', [m.version]);
     });

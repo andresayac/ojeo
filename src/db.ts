@@ -26,7 +26,11 @@ export async function openDb(options: DbOptions): Promise<Db> {
 
 async function openPg(url: string): Promise<Db> {
   const { default: pg } = await import('pg');
-  const pool = new pg.Pool({ connectionString: url, max: 10 });
+  // A request waits at most this long for a free connection instead of forever.
+  const pool = new pg.Pool({ connectionString: url, max: 10, connectionTimeoutMillis: 10_000 });
+  // A connection that breaks while idle (the database restarted, a firewall dropped it)
+  // is reported here and replaced; without a listener the process would exit.
+  pool.on('error', (err) => console.error('[db] a pooled connection was lost:', err.message));
   type Client = { query: (sql: string, params?: unknown[]) => Promise<{ rows: unknown[] }> };
   const wrap = (client: Client, inTx: boolean): Db => ({
     async query<T>(sql: string, params?: unknown[]) {
@@ -38,6 +42,14 @@ async function openPg(url: string): Promise<Db> {
     async transaction<T>(fn: (tx: Db) => Promise<T>): Promise<T> {
       if (inTx) throw new Error('Nested transactions are not supported');
       const conn = await pool.connect();
+      // The pool stops listening to a client while it is checked out: a connection
+      // lost in the middle of a transaction must not become an unhandled error.
+      let broken: Error | undefined;
+      const onError = (err: Error) => {
+        broken = err;
+        console.error('[db] a connection was lost during a transaction:', err.message);
+      };
+      conn.on('error', onError);
       try {
         await conn.query('BEGIN');
         const result = await fn(wrap(conn, true));
@@ -47,7 +59,9 @@ async function openPg(url: string): Promise<Db> {
         await conn.query('ROLLBACK').catch(() => undefined);
         throw err;
       } finally {
-        conn.release();
+        conn.off('error', onError);
+        // A broken connection is closed instead of going back to the pool.
+        conn.release(broken);
       }
     },
     async close() {

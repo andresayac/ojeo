@@ -4,6 +4,7 @@ import { createApp } from './app.js';
 import { openRuntime } from './runtime.js';
 import { createSmtpMailer } from './mail.js';
 import { ensureInstallationAdmin } from './bootstrap.js';
+import { startHousekeeping } from './housekeeping.js';
 
 loadDotEnv();
 const config = loadConfig();
@@ -44,14 +45,38 @@ const server = serve({ fetch: app.fetch, hostname: config.host, port: config.por
   for (const line of startup) console.log(line);
 });
 
+// Old sessions, used links and old query logs are deleted once an hour.
+const sweep = startHousekeeping(runtime.db);
+
 let stopping = false;
 async function shutdown() {
   if (stopping) return;
   stopping = true;
-  server.close();
-  await close().catch(() => undefined);
-  await runtime.close();
+  clearInterval(sweep);
+  // Whatever happens below, the process ends within 20 seconds.
+  setTimeout(() => {
+    console.error('Shutdown took too long; stopping now.');
+    process.exit(1);
+  }, 20_000).unref();
+  // New connections are refused; requests already running (an assistant answer
+  // streams for minutes) get up to 15 seconds to finish before the database closes.
+  await new Promise<void>((resolve) => {
+    const drain = setTimeout(resolve, 15_000);
+    drain.unref();
+    server.close(() => {
+      clearTimeout(drain);
+      resolve();
+    });
+  });
+  try {
+    await close();
+    await runtime.close();
+  } catch (err) {
+    console.error('Error while shutting down:', err);
+  }
   process.exit(0);
 }
 process.on('SIGINT', () => void shutdown());
 process.on('SIGTERM', () => void shutdown());
+// A promise nobody awaited that fails is logged; the server keeps serving.
+process.on('unhandledRejection', (err) => console.error('[unhandled]', err));

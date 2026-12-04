@@ -39,8 +39,12 @@ export type Aggregate = (typeof AGGREGATES)[number];
 
 export const IDENT = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
-/** {{ path | pipe | pipe }} */
-export const BINDING = /\{\{\s*([^{}|]+?)\s*((?:\|\s*[A-Za-z0-9_]+(?::[A-Za-z0-9_.]+)?\s*)*)\}\}/g;
+/**
+ * {{ path | pipe | pipe }}. The expression starts and ends with a character
+ * that is not a space, so the spaces around it belong to exactly one part of
+ * the pattern: matching stays linear however many spaces follow "{{".
+ */
+export const BINDING = /\{\{\s*([^{}|\s](?:[^{}|]*[^{}|\s])?)\s*((?:\|\s*[A-Za-z0-9_]+(?::[A-Za-z0-9_.]+)?\s*)*)\}\}/g;
 
 export interface Binding {
   path: string[];
@@ -407,20 +411,44 @@ export function canonicalLocale(value: unknown): string | null {
   }
 }
 
-/** An ISO 4217 currency code this runtime can format, such as EUR, COP or MXN. */
+/** The currencies this runtime knows, read once; null where the runtime cannot list them. */
+let knownCurrencies: Set<string> | null | undefined;
+const currencyChecks = new Map<string, boolean>();
+
+/**
+ * An ISO 4217 currency code this runtime can format, such as EUR, COP or MXN.
+ * It runs once per row of money figures, so answers are remembered.
+ */
 export function isCurrency(value: unknown): value is string {
   if (typeof value !== 'string' || !/^[A-Z]{3}$/.test(value)) return false;
-  try {
-    new Intl.NumberFormat('en', { style: 'currency', currency: value });
-    return true;
-  } catch {
-    return false;
+  const known = currencyChecks.get(value);
+  if (known !== undefined) return known;
+  if (knownCurrencies === undefined) {
+    try {
+      knownCurrencies = new Set(Intl.supportedValuesOf('currency'));
+    } catch {
+      knownCurrencies = null;
+    }
   }
+  let ok: boolean;
+  if (knownCurrencies) ok = knownCurrencies.has(value);
+  else {
+    try {
+      new Intl.NumberFormat('en', { style: 'currency', currency: value });
+      ok = true;
+    } catch {
+      ok = false;
+    }
+  }
+  if (currencyChecks.size < 1_000) currencyChecks.set(value, ok);
+  return ok;
 }
 
 export function formatValue(value: unknown, format: Format | undefined, locale: string, currency: string = DEFAULT_CURRENCY): string {
   if (value === null || value === undefined || value === '') return EMPTY_VALUE;
-  if (!format || format === 'text') {
+  // "text" is the value as it is: a year or an id is not a quantity to group.
+  if (format === 'text') return String(value);
+  if (!format) {
     if (typeof value === 'number') return numberFormat(locale, 'num', { maximumFractionDigits: 2 }).format(value);
     return String(value);
   }

@@ -80,46 +80,108 @@ function clipText(text: string): string {
 
 // ---------------------------------------------------------------- Excel
 
-/** The files of a zip archive that `wanted` accepts, unpacked. */
-function unzip(buf: Buffer, wanted: (name: string) => boolean): Map<string, Buffer> {
-  try {
-    let end = -1;
-    for (let i = buf.length - 22; i >= Math.max(0, buf.length - 65_557); i--) {
-      if (buf.readUInt32LE(i) === 0x06054b50) {
-        end = i;
-        break;
-      }
+/** Entries a workbook may list in its zip directory; real ones have a few dozen. */
+const MAX_ZIP_ENTRIES = 10_000;
+
+interface ZipEntry {
+  method: number;
+  packed: number;
+  local: number;
+}
+
+/** The directory of a zip archive: where each file's bytes are, without unpacking anything. */
+function zipDirectory(buf: Buffer): Map<string, ZipEntry> {
+  let end = -1;
+  for (let i = buf.length - 22; i >= Math.max(0, buf.length - 65_557); i--) {
+    if (buf.readUInt32LE(i) === 0x06054b50) {
+      end = i;
+      break;
     }
-    if (end < 0) throw unreadable();
-    const count = buf.readUInt16LE(end + 10);
-    let p = buf.readUInt32LE(end + 16);
+  }
+  if (end < 0) throw unreadable();
+  const count = buf.readUInt16LE(end + 10);
+  if (count > MAX_ZIP_ENTRIES) throw unreadable();
+  let p = buf.readUInt32LE(end + 16);
+  const entries = new Map<string, ZipEntry>();
+  for (let n = 0; n < count; n++) {
+    if (buf.readUInt32LE(p) !== 0x02014b50) throw unreadable();
+    const nameLength = buf.readUInt16LE(p + 28);
+    const name = buf.toString('utf8', p + 46, p + 46 + nameLength);
+    // Two entries with one name: a well-formed workbook never has them.
+    if (entries.has(name)) throw unreadable();
+    entries.set(name, { method: buf.readUInt16LE(p + 10), packed: buf.readUInt32LE(p + 20), local: buf.readUInt32LE(p + 42) });
+    p += 46 + nameLength + buf.readUInt16LE(p + 30) + buf.readUInt16LE(p + 32);
+  }
+  return entries;
+}
+
+/**
+ * Unpacks the named files of a zip archive. The limit counts the bytes really
+ * produced, never the sizes the archive declares, which a crafted file can fake.
+ */
+function unzip(buf: Buffer, names: readonly string[], budget = { left: MAX_UNZIPPED_BYTES }): Map<string, Buffer> {
+  try {
+    const directory = zipDirectory(buf);
     const out = new Map<string, Buffer>();
-    let total = 0;
-    for (let n = 0; n < count; n++) {
-      if (buf.readUInt32LE(p) !== 0x02014b50) throw unreadable();
-      const method = buf.readUInt16LE(p + 10);
-      const packed = buf.readUInt32LE(p + 20);
-      const size = buf.readUInt32LE(p + 24);
-      const nameLength = buf.readUInt16LE(p + 28);
-      const extra = buf.readUInt16LE(p + 30);
-      const comment = buf.readUInt16LE(p + 32);
-      const local = buf.readUInt32LE(p + 42);
-      const name = buf.toString('utf8', p + 46, p + 46 + nameLength);
-      p += 46 + nameLength + extra + comment;
-      if (!wanted(name)) continue;
-      total += size;
-      if (total > MAX_UNZIPPED_BYTES) throw tooLarge('40 MB unpacked');
-      if (buf.readUInt32LE(local) !== 0x04034b50) throw unreadable();
-      const start = local + 30 + buf.readUInt16LE(local + 26) + buf.readUInt16LE(local + 28);
-      const raw = buf.subarray(start, start + packed);
-      if (method === 0) out.set(name, raw);
-      else if (method === 8) out.set(name, inflateRawSync(raw, { maxOutputLength: MAX_UNZIPPED_BYTES }));
-      else throw unreadable();
+    for (const name of new Set(names)) {
+      const entry = directory.get(name);
+      if (!entry) continue;
+      if (buf.readUInt32LE(entry.local) !== 0x04034b50) throw unreadable();
+      const start = entry.local + 30 + buf.readUInt16LE(entry.local + 26) + buf.readUInt16LE(entry.local + 28);
+      const raw = buf.subarray(start, start + entry.packed);
+      let data: Buffer;
+      if (entry.method === 0) data = raw;
+      else if (entry.method === 8) {
+        if (budget.left <= 0) throw tooLarge('40 MB unpacked');
+        try {
+          data = inflateRawSync(raw, { maxOutputLength: budget.left });
+        } catch (err) {
+          if ((err as { code?: string }).code === 'ERR_BUFFER_TOO_LARGE') throw tooLarge('40 MB unpacked');
+          throw err;
+        }
+      } else throw unreadable();
+      budget.left -= data.length;
+      if (budget.left < 0) throw tooLarge('40 MB unpacked');
+      out.set(name, data);
     }
     return out;
   } catch (err) {
     if (err instanceof UserError) throw err;
     throw unreadable();
+  }
+}
+
+/**
+ * The elements named `tag` in a piece of XML, in order: their attributes and
+ * inner text. It walks the text once with indexOf, so a file full of opening
+ * tags that never close costs one pass, not one pass per tag.
+ */
+function* elements(xml: string, tag: string): Generator<{ attrs: string; inner: string }> {
+  const open = `<${tag}`;
+  const close = `</${tag}>`;
+  let from = 0;
+  for (;;) {
+    const at = xml.indexOf(open, from);
+    if (at < 0) return;
+    const next = xml[at + open.length];
+    // <c> is not <col>, <row> is not <rowBreaks>.
+    if (next !== '>' && next !== '/' && next !== ' ' && next !== '\t' && next !== '\n' && next !== '\r') {
+      from = at + open.length;
+      continue;
+    }
+    const startEnd = xml.indexOf('>', at + open.length);
+    if (startEnd < 0) return;
+    const selfClosing = xml[startEnd - 1] === '/';
+    const attrs = xml.slice(at + open.length, selfClosing ? startEnd - 1 : startEnd);
+    if (selfClosing) {
+      yield { attrs, inner: '' };
+      from = startEnd + 1;
+      continue;
+    }
+    const end = xml.indexOf(close, startEnd + 1);
+    if (end < 0) return;
+    yield { attrs, inner: xml.slice(startEnd + 1, end) };
+    from = end + close.length;
   }
 }
 
@@ -142,7 +204,9 @@ function attribute(tag: string, name: string): string | undefined {
 
 /** Text of all <t> elements inside a piece of XML: a shared string may be split in runs. */
 function texts(xml: string): string {
-  return [...xml.matchAll(/<t(?:\s[^>]*)?>([\s\S]*?)<\/t>/g)].map((m) => unescapeXml(m[1]!)).join('');
+  let out = '';
+  for (const t of elements(xml, 't')) out += unescapeXml(t.inner);
+  return out;
 }
 
 function columnIndex(ref: string): number {
@@ -158,32 +222,41 @@ function csvField(value: string): string {
 
 /** The sheets of an Excel workbook as rows of text cells, up to maxRows rows each. */
 export function readWorkbook(buf: Buffer, maxRows: number, maxSheets = MAX_SHEETS): { name: string; rows: string[][]; total: number }[] {
-  const files = unzip(buf, (n) => n === 'xl/workbook.xml' || n === 'xl/_rels/workbook.xml.rels' || n === 'xl/sharedStrings.xml' || /^xl\/worksheets\/[^/]+\.xml$/.test(n));
-  const workbook = files.get('xl/workbook.xml')?.toString('utf8');
+  const budget = { left: MAX_UNZIPPED_BYTES };
+  const head = unzip(buf, ['xl/workbook.xml', 'xl/_rels/workbook.xml.rels', 'xl/sharedStrings.xml'], budget);
+  const workbook = head.get('xl/workbook.xml')?.toString('utf8');
   if (!workbook) throw new UserError('Attach an image (PNG, JPEG, GIF or WebP), a PDF, an Excel workbook (.xlsx) or a CSV file.', 'invalid', 'file.unsupported');
   const rels = new Map<string, string>();
-  for (const m of (files.get('xl/_rels/workbook.xml.rels')?.toString('utf8') ?? '').matchAll(/<Relationship\b[^>]*>/g)) {
-    const id = attribute(m[0], 'Id');
-    const target = attribute(m[0], 'Target');
+  for (const r of elements(head.get('xl/_rels/workbook.xml.rels')?.toString('utf8') ?? '', 'Relationship')) {
+    const id = attribute(` ${r.attrs}`, 'Id');
+    const target = attribute(` ${r.attrs}`, 'Target');
     if (id && target) rels.set(id, target.startsWith('/') ? target.slice(1) : `xl/${target.replace(/^\.\//, '')}`);
   }
-  const shared = [...(files.get('xl/sharedStrings.xml')?.toString('utf8') ?? '').matchAll(/<si>([\s\S]*?)<\/si>/g)].map((m) => texts(m[1]!));
-  const sheets = [...workbook.matchAll(/<sheet\b[^>]*>/g)].map((m) => ({ name: attribute(m[0], 'name') ?? 'Sheet', rel: attribute(m[0], 'r:id') ?? '' }));
+  const shared: string[] = [];
+  for (const si of elements(head.get('xl/sharedStrings.xml')?.toString('utf8') ?? '', 'si')) shared.push(texts(si.inner));
+  const sheets = [...elements(workbook, 'sheet')]
+    .slice(0, maxSheets)
+    .map((s) => ({ name: attribute(` ${s.attrs}`, 'name') ?? 'Sheet', path: rels.get(attribute(` ${s.attrs}`, 'r:id') ?? '') ?? '' }));
+  // Only the sheets that will be read are unpacked.
+  const files = unzip(buf, sheets.map((s) => s.path).filter((p) => /^xl\/worksheets\/[^/]+\.xml$/.test(p)), budget);
   const out: { name: string; rows: string[][]; total: number }[] = [];
-  for (const sheet of sheets.slice(0, maxSheets)) {
-    const xml = files.get(rels.get(sheet.rel) ?? '')?.toString('utf8');
+  for (const sheet of sheets) {
+    const xml = files.get(sheet.path)?.toString('utf8');
     if (!xml) continue;
     const rows: string[][] = [];
     let total = 0;
-    for (const row of xml.matchAll(/<row\b[^>]*?(?:\/>|>([\s\S]*?)<\/row>)/g)) {
+    for (const row of elements(xml, 'row')) {
       const cells: string[] = [];
-      for (const cell of (row[1] ?? '').matchAll(/<c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g)) {
-        const attrs = cell[1] ?? '';
-        const col = columnIndex(attribute(` ${attrs}`, 'r') ?? '');
+      for (const cell of elements(row.inner, 'c')) {
+        const attrs = ` ${cell.attrs}`;
+        const ref = attribute(attrs, 'r');
+        // Some writers leave out the cell reference: the cell is then the next one.
+        const col = ref === undefined ? cells.length : columnIndex(ref);
         if (col < 0 || col >= MAX_COLUMNS) continue;
-        const inner = cell[2] ?? '';
-        const kind = attribute(` ${attrs}`, 't');
-        const raw = /<v>([\s\S]*?)<\/v>/.exec(inner)?.[1];
+        const inner = cell.inner;
+        const kind = attribute(attrs, 't');
+        const v = elements(inner, 'v').next();
+        const raw = v.done ? undefined : v.value.inner;
         let value = '';
         if (kind === 's') value = shared[Number(raw)] ?? '';
         else if (kind === 'inlineStr') value = texts(inner);

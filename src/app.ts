@@ -7,6 +7,7 @@ import {
 } from '@modelcontextprotocol/hono';
 import { Hono, type Context } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
+import { compress } from 'hono/compress';
 import { MAX_UPLOAD_BYTES } from './files.js';
 import { MAX_IMPORT_BYTES } from './imports.js';
 import { authenticate, type Principal } from './auth.js';
@@ -74,11 +75,24 @@ export function createApp(input: McpServices, options: AppOptions) {
     if (IMPORT_PATH.test(c.req.path)) return importLimit(c, next);
     return apiLimit(c, next);
   });
+  // Answers of the web API are compressed (data and CSV downloads shrink several
+  // times); the assistant's event stream is left alone so it keeps flowing.
+  app.use('/api/*', compress({ contentTypeFilter: /^(application\/json|text\/csv)/ }));
   const mcp = createMcpHandler((ctx) => buildMcpServer(services, principalOf(ctx.authInfo)), {
     onerror: (err) => console.error('[mcp]', err.message),
   });
 
-  app.get('/health', (c) => c.json({ ok: true, ...SERVER_INFO }));
+  // Healthy means the platform's own database answers too, within two seconds.
+  app.get('/health', async (c) => {
+    const db = await Promise.race([
+      services.db.query('SELECT 1').then(
+        () => true,
+        () => false,
+      ),
+      new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 2_000).unref()),
+    ]);
+    return c.json({ ok: db, database: db, ...SERVER_INFO }, db ? 200 : 503);
+  });
 
   app.all('/mcp', async (c) => {
     const token = bearer(c.req.header('authorization'));
