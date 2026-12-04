@@ -13,7 +13,7 @@ Delivery 1 done: the three phases, administration, password recovery and the Doc
 - The answer streams in as it is written, with short progress notes and each step it takes. The person can stop it at any time.
 - Every draft it saves is marked in the conversation with the blocks it added, changed or removed; the dashboard shows those blocks highlighted, and **Undo** puts back the previous version as a new draft. Nothing is published without a person.
 - Each organization adds its own Anthropic API key (checked with the API, stored encrypted, never shown again) and chooses the model. Each team has a monthly budget in US dollars; the assistant stops when it is spent. Organization admins see what each team spent this month.
-- Conversations are private to their author and stored exactly as sent to the model, so later turns keep the earlier reasoning and reuse the cached prompt.
+- Conversations are private to their author and stored exactly as sent to the model, so later turns keep the earlier reasoning and reuse the cached prompt. The cache lasts an hour, so a pause to read an answer does not mean paying for the whole conversation again.
 - If Claude declines a request, the API retries it on another Claude model (server-side fallback), billed at that model's prices; the admin screen says so.
 
 **Phase 1, MCP server and data**

@@ -220,8 +220,8 @@ describe('a turn', () => {
     for (const p of seen) {
       expect(p.model).toBe('claude-opus-5-5');
       expect(p.thinking).toMatchObject({ type: 'adaptive', display: 'updates' });
-      expect(p.system).toEqual([{ type: 'text', text: CHAT_SYSTEM_PROMPT, cache_control: { type: 'ephemeral' } }]);
-      expect(p.cache_control).toEqual({ type: 'ephemeral' });
+      expect(p.system).toEqual([{ type: 'text', text: CHAT_SYSTEM_PROMPT, cache_control: { type: 'ephemeral', ttl: '1h' } }]);
+      expect(p.cache_control).toEqual({ type: 'ephemeral', ttl: '1h' });
       expect(p.fallbacks).toBe('default');
       expect(p.betas).toContain('server-side-fallback-2026-07-01');
       expect(JSON.stringify(p.tools)).toBe(tools);
@@ -353,6 +353,21 @@ describe('spending', () => {
     expect(seen.length).toBe(calls);
     expect((await ana.req('PUT', '/api/admin/orgs/demo/teams/spain/ai', { limit_usd: null })).status).toBe(200);
     expect((await ana.req('GET', '/api/ai/status')).json).toMatchObject({ limit_usd: 25, default_limit: true });
+  });
+
+  it('prices cache writes by how long they last', () => {
+    const cost = costOf(
+      {
+        input_tokens: 0,
+        output_tokens: 0,
+        cache_read_input_tokens: 1_000_000,
+        cache_creation_input_tokens: 3_000_000,
+        cache_creation: { ephemeral_5m_input_tokens: 1_000_000, ephemeral_1h_input_tokens: 2_000_000 },
+      } as unknown as Parameters<typeof costOf>[0],
+      'claude-opus-5-5',
+    );
+    // Reads $0.20, 5-minute writes $5 and hour-long writes $8 per million tokens.
+    expect(cost.usd).toBeCloseTo(0.2 + 5 + 2 * 8, 6);
   });
 
   it('prices a fallback attempt at its own model', () => {

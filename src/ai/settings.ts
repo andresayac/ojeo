@@ -18,22 +18,23 @@ export const DEFAULT_MODEL: AiModel = 'claude-opus-5-5';
 export const DEFAULT_TEAM_LIMIT_USD = 50;
 export const MAX_LIMIT_USD = 100_000;
 
-/** US dollars per million tokens. Cache writes are the 5-minute kind (1.25 × input). */
+/** US dollars per million tokens. Cache writes cost 1.25 × input for 5 minutes and 2 × input for an hour. */
 interface Price {
   input: number;
   output: number;
   cacheRead: number;
-  cacheWrite: number;
+  cacheWrite5m: number;
+  cacheWrite1h: number;
 }
 const PRICES: Record<string, Price> = {
-  'claude-opus-5-5': { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5 },
-  'claude-sonnet-5-5': { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 },
+  'claude-opus-5-5': { input: 4, output: 20, cacheRead: 0.2, cacheWrite5m: 5, cacheWrite1h: 8 },
+  'claude-sonnet-5-5': { input: 2, output: 10, cacheRead: 0.1, cacheWrite5m: 2.5, cacheWrite1h: 4 },
   // Models a declined request may fall back to.
-  'claude-opus-5': { input: 5, output: 25, cacheRead: 0.5, cacheWrite: 6.25 },
-  'claude-opus-4-8': { input: 5, output: 25, cacheRead: 0.5, cacheWrite: 6.25 },
+  'claude-opus-5': { input: 5, output: 25, cacheRead: 0.5, cacheWrite5m: 6.25, cacheWrite1h: 10 },
+  'claude-opus-4-8': { input: 5, output: 25, cacheRead: 0.5, cacheWrite5m: 6.25, cacheWrite1h: 10 },
 };
 /** Unknown models are counted at the highest known price, so the limit errs on the safe side. */
-const FALLBACK_PRICE: Price = { input: 5, output: 25, cacheRead: 0.5, cacheWrite: 6.25 };
+const FALLBACK_PRICE: Price = { input: 5, output: 25, cacheRead: 0.5, cacheWrite5m: 6.25, cacheWrite1h: 10 };
 
 export interface UsageCost {
   input: number;
@@ -48,6 +49,7 @@ interface TokenCounts {
   output_tokens: number;
   cache_read_input_tokens?: number | null;
   cache_creation_input_tokens?: number | null;
+  cache_creation?: { ephemeral_5m_input_tokens: number; ephemeral_1h_input_tokens: number } | null;
 }
 
 function priced(model: string, u: TokenCounts): UsageCost {
@@ -56,12 +58,15 @@ function priced(model: string, u: TokenCounts): UsageCost {
   const output = u.output_tokens ?? 0;
   const cacheRead = u.cache_read_input_tokens ?? 0;
   const cacheWrite = u.cache_creation_input_tokens ?? 0;
+  // Writes the API does not break down by duration are counted as hour-long ones, the dearer kind.
+  const write5m = Math.min(u.cache_creation?.ephemeral_5m_input_tokens ?? 0, cacheWrite);
+  const write1h = cacheWrite - write5m;
   return {
     input,
     output,
     cacheRead,
     cacheWrite,
-    usd: (input * p.input + output * p.output + cacheRead * p.cacheRead + cacheWrite * p.cacheWrite) / 1_000_000,
+    usd: (input * p.input + output * p.output + cacheRead * p.cacheRead + write5m * p.cacheWrite5m + write1h * p.cacheWrite1h) / 1_000_000,
   };
 }
 

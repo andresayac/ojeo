@@ -161,6 +161,12 @@ export interface TurnInput {
 
 const DASHBOARD_TOOLS = new Set(['save_dashboard', 'edit_dashboard_block']);
 
+/**
+ * Cached for an hour: people read an answer and think before writing again,
+ * and a 5-minute cache would expire between turns and be written again in full.
+ */
+const CACHE = { type: 'ephemeral', ttl: '1h' } as const;
+
 /** The request for one model call. Everything before `messages` is the same on every call. */
 export function buildRequest(model: AiModel, tools: BetaTool[], messages: BetaMessageParam[]): BetaMessageStreamParams {
   const fallbacks = AI_MODELS[model].fallbacks;
@@ -169,11 +175,11 @@ export function buildRequest(model: AiModel, tools: BetaTool[], messages: BetaMe
     max_tokens: MAX_TOKENS,
     thinking: { type: 'adaptive', display: 'updates', block_binding: { prefix_mismatch_behavior: 'drop_block' } },
     output_config: { effort: 'medium' },
-    system: [{ type: 'text', text: CHAT_SYSTEM_PROMPT, cache_control: { type: 'ephemeral' } }],
+    system: [{ type: 'text', text: CHAT_SYSTEM_PROMPT, cache_control: CACHE }],
     tools,
     messages,
     // The growing conversation is cached too, so each step only pays for what is new.
-    cache_control: { type: 'ephemeral' },
+    cache_control: CACHE,
     betas: [BETAS.updates, BETAS.binding, ...(fallbacks ? [BETAS.fallback] : [])],
     ...(fallbacks ? { fallbacks: 'default' as const } : {}),
   };
