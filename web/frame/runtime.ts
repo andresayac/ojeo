@@ -332,33 +332,53 @@ function columnKind(table: Table, column: string): ColumnKind {
 
 type Scope = Map<string, Record<string, unknown>>;
 
+/** A value the object holds itself: a column named "constructor" or "__proto__" never reaches Object's own. */
+function own(obj: object | null | undefined, key: string): unknown {
+  return obj && Object.hasOwn(obj, key) ? (obj as Record<string, unknown>)[key] : undefined;
+}
+
 function lookup(path: string[], scope: Scope, agg?: string): unknown {
   const [head, ...rest] = path;
   if (!head) return undefined;
   if (head === 'filters') {
-    const f = filters[rest[0] ?? ''];
-    return f ? (f as unknown as Record<string, unknown>)[rest[1] ?? ''] : undefined;
+    const f = own(filters, rest[0] ?? '');
+    return f && typeof f === 'object' ? own(f, rest[1] ?? '') : undefined;
   }
   const row = scope.get(head);
-  if (row) return row[rest[0] ?? ''];
+  if (row) return own(row, rest[0] ?? '');
   const table = tables.get(head);
   if (!table || table.error) return undefined;
   const column = rest[0] ?? '';
-  if (agg) return aggregate(table.rows.map((r) => r[column]), agg as Parameters<typeof aggregate>[1]);
-  return table.rows[0]?.[column];
+  if (agg) return aggregate(table.rows.map((r) => own(r, column)), agg as Parameters<typeof aggregate>[1]);
+  return own(table.rows[0], column);
+}
+
+/** What a style may receive from the data: a plain number, or a short word such as #e05a2b or 45.5; anything else is 0. */
+const STYLE_WORD = /^[\w#.%-]{1,40}$/;
+
+function styleValue(value: unknown): string {
+  if (typeof value === 'number') return Number.isFinite(value) ? String(value) : '0';
+  if (typeof value === 'string' || typeof value === 'boolean') {
+    const text = String(value).trim();
+    return STYLE_WORD.test(text) ? text : '0';
+  }
+  return '0';
 }
 
 /**
- * Replaces bindings with formatted values. "style" keeps plain numbers (null
- * becomes 0); "value" keeps plain values (null becomes empty), for inputs.
+ * Replaces bindings with formatted values. "style" never formats (a number in
+ * the viewer's language, 45,5, would break the declaration): numbers stay plain
+ * and other values pass only as one short word, else 0. "value" keeps plain
+ * values (null becomes empty), for inputs.
  */
 function fill(text: string, scope: Scope, mode: 'text' | 'style' | 'value' = 'text'): string {
   BINDING.lastIndex = 0;
   return text.replace(BINDING, (_all, expr: string, pipes: string) => {
     const b = parseBinding(expr, pipes);
-    if (typeof b === 'string') return '';
+    if (typeof b === 'string') return mode === 'style' ? '0' : '';
     const value = lookup(b.path, scope, b.aggregate);
-    if (mode !== 'text' && !b.format) return value === null || value === undefined ? (mode === 'style' ? '0' : '') : String(value);
+    if (mode === 'style') return styleValue(value);
+    if (mode === 'value' && !b.format) return value === null || value === undefined ? '' : String(value);
     let code = currency;
     if (b.currency && 'code' in b.currency) code = b.currency.code;
     else if (b.currency) {
@@ -556,10 +576,10 @@ function drawComponent(el: HTMLElement, theme: Theme) {
       return codes.length > 1 ? null : `${spec.format}:${codes[0] ?? currency}`;
     },
     test: (condition, row) => {
-      const c = parseCondition(condition);
+      const c = typeof condition === 'string' ? parseCondition(condition) : null;
       if (!c) return false;
-      const right = c.right.kind === 'path' ? row[c.right.value[0] ?? ''] : c.right.value;
-      return compare(row[c.left[0] ?? ''], c.op, right);
+      const right = c.right.kind === 'path' ? own(row, c.right.value[0] ?? '') : c.right.value;
+      return compare(own(row, c.left[0] ?? ''), c.op, right);
     },
     theme,
     locale,

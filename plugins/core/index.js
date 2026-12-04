@@ -234,7 +234,7 @@
       card.appendChild(number);
       var drill = ctx.attr('drill');
       if (drill) {
-        var set = {};
+        var set = Object.create(null);
         pairs(ctx.list('drill-set')).forEach(function (p) { set[p[0]] = p[1]; });
         drillable(ctx, number, function () { ctx.drill(drill, set, ctx.attr('label') || ''); });
       }
@@ -424,45 +424,48 @@
         return;
       }
       format = fixed;
+      // Keyed by data values: Maps, so a category called "constructor" or "__proto__" is just a category.
       var categories = [];
-      var index = {};
+      var index = new Map();
       table.rows.forEach(function (r) {
         var key = String(r[x]);
-        if (!(key in index)) {
-          index[key] = categories.length;
+        if (!index.has(key)) {
+          index.set(key, categories.length);
           categories.push(key);
         }
       });
       var lines = [];
       if (split) {
         var y = ys[0];
-        var totals = {};
-        var values = {};
+        var totals = new Map();
+        var values = new Map();
         table.rows.forEach(function (r) {
           var name = r[split] === null || r[split] === undefined || r[split] === '' ? '–' : String(r[split]);
-          if (!values[name]) {
-            values[name] = categories.map(function () { return null; });
-            totals[name] = 0;
+          var line = values.get(name);
+          if (!line) {
+            line = categories.map(function () { return null; });
+            values.set(name, line);
+            totals.set(name, 0);
           }
           var v = ctx.toNumber(r[y]);
-          var i = index[String(r[x])];
-          values[name][i] = (values[name][i] || 0) + (v || 0);
-          totals[name] += v || 0;
+          var i = index.get(String(r[x]));
+          line[i] = (line[i] || 0) + (v || 0);
+          totals.set(name, totals.get(name) + (v || 0));
         });
-        var names = Object.keys(values).sort(function (a, b) { return totals[b] - totals[a]; });
+        var names = Array.from(values.keys()).sort(function (a, b) { return totals.get(b) - totals.get(a); });
         var keep = names.length > MAX_LINES ? names.slice(0, MAX_LINES - 1) : names;
-        keep.forEach(function (name) { lines.push({ name: name, data: values[name] }); });
+        keep.forEach(function (name) { lines.push({ name: name, data: values.get(name) }); });
         if (names.length > keep.length) {
           var other = categories.map(function () { return 0; });
           names.slice(keep.length).forEach(function (name) {
-            values[name].forEach(function (v, i) { other[i] += v || 0; });
+            values.get(name).forEach(function (v, i) { other[i] += v || 0; });
           });
           lines.push({ name: ctx.t('chart.other'), data: other });
         }
       } else {
         ys.forEach(function (col, n) {
           var data = categories.map(function () { return null; });
-          table.rows.forEach(function (r) { data[index[String(r[x])]] = ctx.toNumber(r[col]); });
+          table.rows.forEach(function (r) { data[index.get(String(r[x]))] = ctx.toNumber(r[col]); });
           lines.push({ name: labels[n] || col, data: data });
         });
       }
@@ -511,12 +514,12 @@
       }
       if (direct) option.grid.right = 96;
       chart.setOption(option, true);
-      var byCategory = {};
-      if (!split) table.rows.forEach(function (r) { if (!(String(r[x]) in byCategory)) byCategory[String(r[x])] = r; });
+      var byCategory = new Map();
+      if (!split) table.rows.forEach(function (r) { if (!byCategory.has(String(r[x]))) byCategory.set(String(r[x]), r); });
       pointsOnHover(ctx, chart, 'x', function (i) {
         var key = categories[i];
         if (key === undefined) return null;
-        return { label: dateLabel ? dateLabel(key) : key, column: ys.join(','), row: byCategory[key] };
+        return { label: dateLabel ? dateLabel(key) : key, column: ys.join(','), row: byCategory.get(key) };
       });
       }
       draw();
@@ -533,30 +536,31 @@
       var columns = ctx.list('columns');
       if (!columns.length) columns = table.columns.map(function (col) { return col.name; });
       var headers = ctx.list('headers');
-      var formats = {};
+      // Keyed by column names, which come from the data: no inherited keys.
+      var formats = Object.create(null);
       ctx.list('formats').forEach(function (pair) {
         var i = pair.indexOf(':');
         if (i > 0) formats[pair.slice(0, i).trim()] = pair.slice(i + 1).trim();
       });
-      var numeric = {};
+      var numeric = Object.create(null);
       columns.forEach(function (col) {
         var f = formats[col];
         numeric[col] = ctx.kind(col) === 'number' || Boolean(f && f !== 'text' && f !== 'date' && f !== 'datetime' && f !== 'month');
       });
       var maxRows = ctx.number('max-rows', 50);
       var state = { sort: null, dir: 1, query: '', all: false };
-      var details = {};
+      var details = Object.create(null);
       ctx.list('details').forEach(function (pair) {
         var i = pair.indexOf(':');
         if (i > 0) details[pair.slice(0, i).trim()] = pair.slice(i + 1).trim();
       });
-      var chips = {};
+      var chips = Object.create(null);
       ctx.list('chips').forEach(function (col) { chips[col] = true; });
       var highlight = ctx.attr('highlight');
       // Detail lists: drill-cells says which columns open it and with which value.
       var drill = ctx.attr('drill');
       var drillRow = pairs(ctx.list('drill-row'));
-      var drillCells = {};
+      var drillCells = Object.create(null);
       pairs(ctx.list('drill-cells')).forEach(function (p) { drillCells[p[0]] = p[1]; });
       var drillParam = ctx.attr('drill-param') || 'figure';
       // where: rows to show; total-row: rows shown at the bottom as totals, never sorted or searched.
@@ -572,12 +576,12 @@
         return m ? { name: m[1], num: m[2], den: m[3], factor: m[4] ? Number(m[4]) : 1 } : null;
       }).filter(Boolean);
       function totalOf(rows) {
-        var t = {};
+        var t = Object.create(null);
         sumCols.forEach(function (c) {
           t[c] = rows.reduce(function (acc, r) { return acc + (ctx.toNumber(r[c]) || 0); }, 0);
         });
         // A column of money in several currencies has no total; one in a single currency keeps it.
-        var mixed = {};
+        var mixed = Object.create(null);
         sumCols.forEach(function (c) {
           var spec = formats[c] && formats[c].split(':');
           var codes = currenciesOf(ctx, formats[c], rows);
@@ -596,7 +600,7 @@
         return t;
       }
       // compare="spend:spend_prev:none, cpc:cpc_prev:down": change against the previous period.
-      var compares = {};
+      var compares = Object.create(null);
       ctx.list('compare').forEach(function (item) {
         var parts = item.split(':');
         if (parts.length >= 2) compares[parts[0].trim()] = { previous: parts[1].trim(), better: (parts[2] || 'none').trim() };
@@ -730,7 +734,7 @@
             } else if (drill && !computed && col in drillCells && ctx.toNumber(r[col])) {
               var link = document.createElement('span');
               link.textContent = text;
-              var inputs = {};
+              var inputs = Object.create(null);
               drillRow.forEach(function (p) { inputs[p[0]] = r[p[1]]; });
               inputs[drillParam] = drillCells[col];
               var rowLabel = columns.filter(function (c) { return !numeric[c]; }).map(function (c) { return r[c]; }).filter(Boolean).join(' · ');
@@ -794,15 +798,16 @@
       var drill = ctx.attr('drill');
       /** The values of each level from the top down to a node: the inputs of its detail list. */
       function pathOf(node) {
-        var inputs = {};
+        var inputs = Object.create(null);
         var chain = [];
         for (var n = node; n && n.depth > 0; n = n.parent) chain.unshift(n);
         chain.forEach(function (n, i) { inputs[levels[i]] = n.label; });
         return inputs;
       }
 
-      // Build the tree in the order rows arrive.
-      var root = { label: rootLabel || '', value: 0, children: [], index: {}, depth: 0, key: 'root', rows: [] };
+      // Build the tree in the order rows arrive. Children are found by their label in a Map:
+      // a value such as "constructor" or "__proto__" is a label like any other.
+      var root = { label: rootLabel || '', value: 0, children: [], index: new Map(), depth: 0, key: 'root', rows: [] };
       table.rows.forEach(function (r) {
         var v = ctx.toNumber(r[valueCol]) || 0;
         var node = root;
@@ -812,10 +817,10 @@
           var label = r[col];
           if (label === null || label === undefined || label === '') return;
           label = String(label);
-          var child = node.index[label];
+          var child = node.index.get(label);
           if (!child) {
-            child = { label: label, value: 0, children: [], index: {}, depth: node.depth + 1, key: node.key + '/' + label, parent: node, rows: [] };
-            node.index[label] = child;
+            child = { label: label, value: 0, children: [], index: new Map(), depth: node.depth + 1, key: node.key + '/' + label, parent: node, rows: [] };
+            node.index.set(label, child);
             node.children.push(child);
           }
           child.value += v;
@@ -827,19 +832,19 @@
       // Bars take the color of their branch: the first level that splits into several groups.
       var palette = ctx.theme.series;
       var branchDepth = root.children.length > 1 ? 1 : 2;
-      var branches = {};
+      var branches = new Map();
       var nextColor = 0;
       function colorOf(node) {
         if (node.depth < branchDepth) return ctx.theme.color.accent;
         var b = node;
         while (b.depth > branchDepth) b = b.parent;
-        if (!(b.key in branches)) branches[b.key] = palette[nextColor++ % palette.length];
-        return branches[b.key];
+        if (!branches.has(b.key)) branches.set(b.key, palette[nextColor++ % palette.length]);
+        return branches.get(b.key);
       }
 
-      var collapsed = {};
+      var collapsed = new Set();
       function setDefault(node) {
-        if (node.depth >= openLevels && node.children.length) collapsed[node.key] = true;
+        if (node.depth >= openLevels && node.children.length) collapsed.add(node.key);
         node.children.forEach(setDefault);
       }
       setDefault(root);
@@ -890,10 +895,10 @@
 
       var total = root.value;
       var max = Math.max(total, 1);
-      var mixedCache = {};
+      var mixedCache = new Map();
       function isMixed(node) {
-        if (!(node.key in mixedCache)) mixedCache[node.key] = currenciesOf(ctx, format, node.rows).length > 1;
-        return mixedCache[node.key];
+        if (!mixedCache.has(node.key)) mixedCache.set(node.key, currenciesOf(ctx, format, node.rows).length > 1);
+        return mixedCache.get(node.key);
       }
       function draw() {
         tbody.textContent = '';
@@ -907,12 +912,13 @@
           if (node.children.length) {
             var b = document.createElement('button');
             b.type = 'button';
-            var isOpen = !collapsed[node.key];
+            var isOpen = !collapsed.has(node.key);
             b.textContent = isOpen ? '▾' : '▸';
             b.setAttribute('aria-expanded', String(isOpen));
             b.setAttribute('aria-label', ctx.t(isOpen ? 'tree.collapse' : 'tree.expand', { label: node.label }));
             b.addEventListener('click', function () {
-              collapsed[node.key] = !collapsed[node.key];
+              if (collapsed.has(node.key)) collapsed.delete(node.key);
+              else collapsed.add(node.key);
               draw();
             });
             label.appendChild(b);
@@ -959,21 +965,21 @@
           if (!isMixed(root)) barCell.appendChild(track);
           tr.appendChild(barCell);
           tbody.appendChild(tr);
-          if (!collapsed[node.key]) node.children.forEach(function (child) { addRow(child, depth + 1); });
+          if (!collapsed.has(node.key)) node.children.forEach(function (child) { addRow(child, depth + 1); });
         }
         if (rootLabel) addRow(root, 0);
         else root.children.forEach(function (child) { addRow(child, 0); });
       }
       openAll.addEventListener('click', function () {
-        collapsed = {};
+        collapsed.clear();
         draw();
       });
       closeAll.addEventListener('click', function () {
         function close(node) {
-          if (node.children.length && node !== root) collapsed[node.key] = true;
+          if (node.children.length && node !== root) collapsed.add(node.key);
           node.children.forEach(close);
         }
-        collapsed = {};
+        collapsed.clear();
         close(root);
         draw();
       });
