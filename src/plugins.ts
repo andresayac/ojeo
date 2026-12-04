@@ -83,7 +83,11 @@ export class PluginRegistry {
     }
   }
 
-  /** Reads every plugin folder. Invalid plugins are skipped and reported. */
+  /**
+   * Reads every plugin folder. Invalid plugins are skipped and reported. The
+   * built-in ones load first, so a plugin that reuses one of their tags is the
+   * one skipped, never the built-in component.
+   */
   static load(dir: string, log: (message: string) => void = console.warn): PluginRegistry {
     const plugins: Plugin[] = [];
     const tags = new Set<string>();
@@ -91,10 +95,17 @@ export class PluginRegistry {
       log(`Plugins folder not found: ${dir}`);
       return new PluginRegistry([]);
     }
-    for (const name of readdirSync(dir).sort()) {
+    const names = readdirSync(dir).sort((a, b) => Number(BUILTIN_PLUGINS.has(b)) - Number(BUILTIN_PLUGINS.has(a)) || a.localeCompare(b));
+    for (const name of names) {
       const folder = join(dir, name);
       const manifestFile = join(folder, 'plugin.json');
-      if (!statSync(folder).isDirectory() || !existsSync(manifestFile)) continue;
+      try {
+        // A broken link or an unreadable entry skips that folder, not the start of the server.
+        if (!statSync(folder).isDirectory() || !existsSync(manifestFile)) continue;
+      } catch (err) {
+        log(`Plugin "${name}" skipped: ${err instanceof Error ? err.message : err}`);
+        continue;
+      }
       let parsed: z.infer<typeof Manifest>;
       try {
         const result = Manifest.safeParse(JSON.parse(readFileSync(manifestFile, 'utf8')));
@@ -109,7 +120,10 @@ export class PluginRegistry {
       }
       const problems = checkManifest(parsed);
       if (parsed.name !== name) problems.push(`its folder must be named "${parsed.name}"`);
-      if (!existsSync(join(folder, parsed.entry))) problems.push(`entry file ${parsed.entry} not found`);
+      const root = resolve(folder);
+      const entry = resolve(root, parsed.entry);
+      if (!entry.startsWith(root + sep)) problems.push(`entry file ${parsed.entry} must be inside the plugin's folder`);
+      else if (!existsSync(entry)) problems.push(`entry file ${parsed.entry} not found`);
       for (const c of parsed.components) if (tags.has(c.tag)) problems.push(`component ${c.tag} already defined by another plugin`);
       if (problems.length) {
         log(`Plugin "${name}" skipped: ${problems.join('; ')}`);

@@ -1,6 +1,62 @@
 import type { SecretBox } from '../crypto.js';
 import type { ConnectionRow } from '../admin.js';
+import { UserError } from '../errors.js';
 import type { ConnectionSettings, Connector, ConnectorFactory } from './types.js';
+
+/**
+ * Queries running at once on one connection. The rest wait in a short
+ * queue, in order; a full queue answers at once that the connection is busy,
+ * and a caller that gives up (its signal aborts) leaves the queue.
+ */
+export class Gate {
+  #free: number;
+  readonly #maxWaiting: number;
+  readonly #waiting: { go: () => void }[] = [];
+
+  constructor(size: number, maxWaiting = Math.max(32, size * 8)) {
+    this.#free = Math.max(1, size);
+    this.#maxWaiting = maxWaiting;
+  }
+
+  /** Queries waiting for their turn. */
+  get waiting(): number {
+    return this.#waiting.length;
+  }
+
+  async run<T>(fn: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+    if (signal?.aborted) throw new UserError('The query was cancelled.');
+    if (this.#free > 0) this.#free -= 1;
+    else await this.#wait(signal);
+    try {
+      return await fn();
+    } finally {
+      const next = this.#waiting.shift();
+      if (next) next.go();
+      else this.#free += 1;
+    }
+  }
+
+  #wait(signal?: AbortSignal): Promise<void> {
+    if (this.#waiting.length >= this.#maxWaiting) {
+      throw new UserError('The connection is busy with other queries. Try again in a moment.', 'invalid', 'connection.busy');
+    }
+    return new Promise<void>((resolve, reject) => {
+      const entry = {
+        go: () => {
+          signal?.removeEventListener('abort', leave);
+          resolve();
+        },
+      };
+      const leave = () => {
+        const at = this.#waiting.indexOf(entry);
+        if (at >= 0) this.#waiting.splice(at, 1);
+        reject(new UserError('The query was cancelled.'));
+      };
+      signal?.addEventListener('abort', leave, { once: true });
+      this.#waiting.push(entry);
+    });
+  }
+}
 
 /** One live connector per connection, rebuilt when the connection changes. */
 export class ConnectorPool {
@@ -14,14 +70,15 @@ export class ConnectorPool {
   }
 
   get(conn: ConnectionRow): Connector {
-    const stamp = new Date(conn.updated_at).toISOString();
+    // The team's databases are part of what the connector checks: a change rebuilds it.
+    const stamp = `${new Date(conn.updated_at).toISOString()}|${conn.databases.join(',')}`;
     const hit = this.#cache.get(conn.id);
     if (hit && hit.stamp === stamp) return hit.connector;
     if (hit) void hit.connector.close().catch(() => undefined);
     const factory = this.#factories[conn.kind];
     if (!factory) throw new Error(`No connector for kind "${conn.kind}"`);
     const connector = factory(
-      { ...conn.settings, ...(conn.databases[0] ? { defaultDatabase: conn.databases[0] } : {}) },
+      { ...conn.settings, ...(conn.databases[0] ? { defaultDatabase: conn.databases[0] } : {}), databases: [...conn.databases] },
       this.#box.open(conn.secret),
     );
     this.#cache.set(conn.id, { stamp, connector });

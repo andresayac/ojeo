@@ -4,84 +4,827 @@ import { UserError } from './errors.js';
  * Checks done before a query reaches a database. They are a second line of
  * defence: the real boundary is the connection's credential, which must be
  * read-only and limited to the team's databases.
+ *
+ * The SQL is split into tokens the way ClickHouse's own lexer splits it
+ * (comments with --, #, // and nested block comments, strings with ', ‘’ and
+ * $tag$ heredocs, names with `, " and “”), so that text the database reads as
+ * code is never mistaken for a comment or a string here, and the other way
+ * round. Where the text could be read two ways, the query is refused.
  */
+
+export type SqlDialect = 'clickhouse' | 'duckdb';
 
 const ALLOWED_START = new Set(['SELECT', 'WITH', 'SHOW', 'DESCRIBE', 'DESC', 'EXPLAIN', 'EXISTS']);
 
-// Table functions that read outside the connection (other servers, files, URLs).
+/** Table functions a query may read from: they make rows, they reach no data. */
+export const TABLE_FUNCTIONS = new Set(['numbers', 'numbers_mt', 'zeros', 'zeros_mt', 'generateseries', 'generate_series', 'values', 'view']);
+
+/** Functions that read outside the connection (other servers, files, URLs, other databases), wherever they appear. */
 const EXTERNAL_FN =
-  /\b(url|urlCluster|s3|s3Cluster|gcs|file|fileCluster|hdfs|hdfsCluster|remote|remoteSecure|cluster|clusterAllReplicas|mysql|postgresql|mongodb|redis|sqlite|jdbc|odbc|executable|input|azureBlobStorage|azureBlobStorageCluster|iceberg\w*|deltaLake\w*|hudi\w*|dictionary)\s*\(/i;
+  /^(url|urlcluster|s3|s3cluster|gcs|file|filecluster|hdfs|hdfscluster|remote|remotesecure|cluster|clusterallreplicas|mysql|postgresql|mongodb|redis|sqlite|jdbc|odbc|executable|input|azureblobstorage\w*|iceberg\w*|deltalake\w*|hudi\w*|dictionary|merge|loop|mergetreeindex|mergetreeprojection|oss|cosn|hive|paimon\w*|arrowflight|ytsaurus|catboostevaluate|hascolumnintable)$/;
 
-const SYSTEM_REF =
-  /(?:`|")?\b(system|information_schema)\b(?:`|")?\s*\.\s*(?:`|")?([A-Za-z_]\w*)/gi;
-const SYSTEM_ALLOWED = new Set(['one', 'numbers', 'numbers_mt', 'zeros', 'zeros_mt']);
+/** System tables that only make rows. */
+const SYSTEM_TABLES = new Set(['one', 'numbers', 'numbers_mt', 'zeros', 'zeros_mt']);
+const SYSTEM_DATABASES = new Set(['system', 'information_schema']);
 
-const QUALIFIED_FROM =
-  /\b(?:FROM|JOIN)\s+(?:`([^`]+)`|"([^"]+)"|([A-Za-z_]\w*))\s*\.\s*(?:`[^`]+`|"[^"]+"|[A-Za-z_]\w*)/gi;
+/** Functions whose first argument names a dictionary or a table: database.name. */
+const NAMED_OBJECT_FN = /^(dict\w*|joinget|joingetornull)$/;
+/** Functions that use FROM inside their parentheses: EXTRACT(YEAR FROM d), TRIM(BOTH ' ' FROM s), SUBSTRING(s FROM 2). */
+const FROM_SYNTAX_FN = new Set(['EXTRACT', 'TRIM', 'SUBSTRING', 'OVERLAY']);
+/**
+ * Keywords that end a list of tables after FROM. ClickHouse never takes them
+ * as an alias without AS (checked on 26.9), so "FROM t where, db.x" cannot
+ * hide a table. SELECT is not one: "FROM t select, db.x" reads db.x.
+ */
+const END_OF_TABLES = new Set([
+  'WHERE', 'PREWHERE', 'GROUP', 'ORDER', 'HAVING', 'LIMIT', 'OFFSET', 'UNION', 'EXCEPT', 'INTERSECT', 'WINDOW', 'QUALIFY',
+  'FORMAT', 'INTO', 'ARRAY', 'SETTINGS',
+]);
 
-const PLACEHOLDER = /\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*:\s*([^{}]+?)\s*\}/g;
+// ---------------------------------------------------------------- tokens
+
+type TokenKind = 'word' | 'ident' | 'string' | 'number' | 'symbol' | 'param';
+
+interface Token {
+  kind: TokenKind;
+  /** The token as written. */
+  text: string;
+  /** A word in upper case, a quoted name without its quotes, a parameter's name. */
+  value: string;
+  start: number;
+  end: number;
+  /** The type of a {name:Type} parameter. */
+  type?: string;
+}
+
+const refuse = (message: string) => new UserError(message);
+const WORD_START = /[A-Za-z_]/;
+const WORD_CHAR = /[A-Za-z0-9_$]/;
+const DUCK_WORD_START = /[\p{L}_]/u;
+const DUCK_WORD_CHAR = /[\p{L}\p{N}_$]/u;
+const TWO_CHAR_SYMBOLS = new Set(['::', '==', '!=', '<>', '<=', '>=', '||', '->']);
+
+/** End (exclusive) of a quoted token that starts at `i`, or -1 when it is not closed. */
+function quotedEnd(sql: string, i: number, quote: string, backslash: boolean): number {
+  let j = i + 1;
+  while (j < sql.length) {
+    const c = sql[j];
+    if (backslash && c === '\\') {
+      j += 2;
+      continue;
+    }
+    if (c === quote) {
+      if (sql[j + 1] === quote) {
+        j += 2;
+        continue;
+      }
+      return j + 1;
+    }
+    j += 1;
+  }
+  return -1;
+}
+
+/** The $tag$ that starts at `p` ($$, $a$, $x_1$), if one does. */
+function tagAt(sql: string, p: number): string | undefined {
+  let k = p + 1;
+  while (k < sql.length && /[A-Za-z0-9_]/.test(sql[k]!)) k += 1;
+  return sql[k] === '$' ? sql.slice(p, k + 1) : undefined;
+}
 
 /**
- * Two views of the SQL with the same length: `withIds` blanks string literals
- * and comments; `bare` also blanks quoted identifiers.
+ * $tag$...$tag$ strings (ClickHouse's heredocs, DuckDB's dollar quoting): a
+ * tag opens one when the same tag appears again anywhere after it. Where each
+ * tag appears is indexed once, so a query full of unclosed tags is still read
+ * in time that grows with its length.
  */
-export function scanSql(sql: string): { withIds: string; bare: string } {
-  let withIds = '';
-  let bare = '';
+class Heredocs {
+  readonly #sql: string;
+  #where: Map<string, number[]> | undefined;
+
+  constructor(sql: string) {
+    this.#sql = sql;
+  }
+
+  /** End of the string that starts at `i`, or -1. */
+  end(i: number): number {
+    const tag = tagAt(this.#sql, i);
+    if (!tag) return -1;
+    if (!this.#where) {
+      this.#where = new Map();
+      for (let p = this.#sql.indexOf('$'); p >= 0; p = this.#sql.indexOf('$', p + 1)) {
+        const found = tagAt(this.#sql, p);
+        if (found) {
+          const list = this.#where.get(found);
+          if (list) list.push(p);
+          else this.#where.set(found, [p]);
+        }
+      }
+    }
+    const list = this.#where.get(tag)!;
+    // The first appearance that starts after the opening tag ends.
+    let lo = 0;
+    let hi = list.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (list[mid]! < i + tag.length) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo < list.length ? list[lo]! + tag.length : -1;
+  }
+}
+
+function numberEnd(sql: string, i: number): number {
+  let j = i;
+  const digits = (re: RegExp) => {
+    while (j < sql.length && re.test(sql[j]!)) j += 1;
+  };
+  if (sql[i] === '0' && /[xX]/.test(sql[i + 1] ?? '')) {
+    j = i + 2;
+    digits(/[0-9A-Fa-f]/);
+    if (sql[j] === '.') {
+      j += 1;
+      digits(/[0-9A-Fa-f]/);
+    }
+    if (/[pP]/.test(sql[j] ?? '')) {
+      j += 1;
+      if (/[+-]/.test(sql[j] ?? '')) j += 1;
+      digits(/[0-9]/);
+    }
+    return j;
+  }
+  if (sql[i] === '0' && /[bB]/.test(sql[i + 1] ?? '') && /[01]/.test(sql[i + 2] ?? '')) {
+    j = i + 2;
+    digits(/[01]/);
+    return j;
+  }
+  digits(/[0-9]/);
+  if (sql[j] === '.') {
+    j += 1;
+    digits(/[0-9]/);
+  }
+  if (/[eE]/.test(sql[j] ?? '')) {
+    j += 1;
+    if (/[+-]/.test(sql[j] ?? '')) j += 1;
+    digits(/[0-9]/);
+  }
+  return j;
+}
+
+/** The text inside quotes: a doubled quote is one quote; with backslash escapes, \x is x (approximately). */
+function unquote(raw: string, quote: string, backslash: boolean): string {
+  const inner = raw.slice(1, -1);
+  let out = '';
+  for (let k = 0; k < inner.length; k++) {
+    const c = inner[k]!;
+    if (backslash && c === '\\' && k + 1 < inner.length) {
+      out += inner[k + 1];
+      k += 1;
+    } else if (c === quote && inner[k + 1] === quote) {
+      out += quote;
+      k += 1;
+    } else out += c;
+  }
+  return out;
+}
+
+/**
+ * The tokens of a query, without comments and spaces. ClickHouse's rules:
+ * comments --, # and // to the end of the line, /* nested *\/; strings in
+ * '…' (with \ escapes), ‘…’ and $tag$…$tag$; names in `…`, "…" and “…”.
+ * DuckDB's: comments -- and /* *\/; strings '…' and $tag$…$tag$; names "…".
+ */
+function lex(sql: string, dialect: SqlDialect): Token[] {
+  const ch = dialect === 'clickhouse';
+  const tokens: Token[] = [];
   const n = sql.length;
+  const heredocs = new Heredocs(sql);
   let i = 0;
+  const push = (kind: TokenKind, end: number, value?: string) => {
+    const text = sql.slice(i, end);
+    tokens.push({ kind, text, value: value ?? text, start: i, end });
+    i = end;
+  };
   while (i < n) {
     const c = sql[i]!;
     const d = sql[i + 1];
-    if (c === '-' && d === '-') {
+    if (c === '\0') throw refuse('The SQL contains a NUL character. Remove it and send the query again.');
+    if (/\s/.test(c)) {
+      i += 1;
+      continue;
+    }
+    if ((c === '-' && d === '-') || (ch && c === '#') || (ch && c === '/' && d === '/')) {
       let j = sql.indexOf('\n', i);
-      if (j === -1) j = n;
-      const pad = ' '.repeat(j - i);
-      withIds += pad;
-      bare += pad;
+      if (j < 0) j = n;
+      const cr = sql.slice(i, j).indexOf('\r');
+      if (cr >= 0 && i + cr < j - 1) {
+        throw refuse('A comment in the SQL contains a carriage return (\\r) that does not end the line. Use \\n or \\r\\n line breaks.');
+      }
       i = j;
       continue;
     }
     if (c === '/' && d === '*') {
-      let j = sql.indexOf('*/', i + 2);
-      j = j === -1 ? n : j + 2;
-      const pad = ' '.repeat(j - i);
-      withIds += pad;
-      bare += pad;
-      i = j;
-      continue;
-    }
-    if (c === "'" || c === '"' || c === '`') {
-      let j = i + 1;
-      while (j < n) {
-        const ch = sql[j];
-        if (ch === '\\') {
+      let depth = 1;
+      let j = i + 2;
+      while (j < n && depth > 0) {
+        if (sql[j] === '/' && sql[j + 1] === '*') {
+          depth += 1;
           j += 2;
-          continue;
-        }
-        if (ch === c) {
-          if (sql[j + 1] === c) {
-            j += 2;
-            continue;
-          }
-          j += 1;
-          break;
-        }
-        j += 1;
+        } else if (sql[j] === '*' && sql[j + 1] === '/') {
+          depth -= 1;
+          j += 2;
+        } else j += 1;
       }
-      j = Math.min(j, n);
-      const token = sql.slice(i, j);
-      const blank = token.length >= 2 ? c + ' '.repeat(token.length - 2) + c : c;
-      withIds += c === "'" ? blank : token;
-      bare += blank;
+      if (depth > 0) throw refuse('A /* comment in the SQL is not closed with */.');
       i = j;
       continue;
     }
-    withIds += c;
-    bare += c;
-    i += 1;
+    if (c === "'") {
+      // DuckDB reads backslashes literally, except in E'…' strings.
+      const prev = tokens.at(-1);
+      const escapes = ch || (prev?.end === i && prev.kind === 'word' && prev.value.toUpperCase() === 'E');
+      const j = quotedEnd(sql, i, "'", escapes);
+      if (j < 0) throw refuse('A string in the SQL is not closed: a quote (\') is missing.');
+      push('string', j, unquote(sql.slice(i, j), "'", escapes));
+      continue;
+    }
+    if (c === '"' || (ch && c === '`')) {
+      const j = quotedEnd(sql, i, c, ch);
+      if (j < 0) throw refuse(`A name in the SQL is not closed: a ${c} is missing.`);
+      const raw = sql.slice(i, j);
+      // ClickHouse turns \x into other characters, and a line break in a name could pass for a new line of its parsed query.
+      if (ch && /[\u0000-\u001f\\]/.test(raw)) {
+        throw refuse(`The quoted name ${raw.slice(0, 60)} contains a backslash or a control character. Write names without them.`);
+      }
+      push('ident', j, unquote(raw, c, false));
+      continue;
+    }
+    if (ch && (c === '‘' || c === '“')) {
+      const close = c === '‘' ? '’' : '”';
+      const j = sql.indexOf(close, i + 1);
+      if (j < 0) throw refuse(`A ${c}…${close} quote in the SQL is not closed. Use plain quotes: '…' for text, \`…\` for names.`);
+      const inner = sql.slice(i + 1, j);
+      if (c === '“' && /[\u0000-\u001f]/.test(inner)) throw refuse('A quoted name in the SQL contains a control character. Write names without them.');
+      push(c === '‘' ? 'string' : 'ident', j + 1, inner);
+      continue;
+    }
+    if (c === '$') {
+      const j = heredocs.end(i);
+      if (j >= 0) {
+        const tag = sql.indexOf('$', i + 1) - i + 1;
+        push('string', j, sql.slice(i + tag, j - tag));
+        continue;
+      }
+      if (d !== undefined && /[A-Za-z0-9_]/.test(d)) {
+        let k = i + 1;
+        while (k < n && WORD_CHAR.test(sql[k]!)) k += 1;
+        push('word', k);
+        continue;
+      }
+      push('symbol', i + 1);
+      continue;
+    }
+    if (/[0-9]/.test(c)) {
+      push('number', numberEnd(sql, i));
+      continue;
+    }
+    if (ch ? WORD_START.test(c) : DUCK_WORD_START.test(c)) {
+      let k = i + 1;
+      while (k < n && (ch ? WORD_CHAR : DUCK_WORD_CHAR).test(sql[k]!)) k += 1;
+      const text = sql.slice(i, k);
+      push('word', k, text);
+      continue;
+    }
+    const two = sql.slice(i, i + 2);
+    if (TWO_CHAR_SYMBOLS.has(two)) {
+      push('symbol', i + 2);
+      continue;
+    }
+    // Code points outside the BMP come as two halves: keep them together.
+    push('symbol', i + (c.codePointAt(0)! > 0xffff ? 2 : 1));
   }
-  return { withIds, bare };
+  return tokens;
+}
+
+const isWord = (t: Token | undefined, ...words: string[]) => t?.kind === 'word' && words.includes(t.value.toUpperCase());
+const isSymbol = (t: Token | undefined, s: string) => t?.kind === 'symbol' && t.text === s;
+const isName = (t: Token | undefined): t is Token => t?.kind === 'word' || t?.kind === 'ident';
+const upper = (t: Token | undefined) => (t?.kind === 'word' ? t.value.toUpperCase() : '');
+
+// ---------------------------------------------------------------- parameter types
+
+/** Value types, with the SQL names ClickHouse also takes for them (INT is Int32, TEXT is String, TIMESTAMP is DateTime…). */
+const SIMPLE_VALUE_TYPES =
+  /^(string|uuid|bool|boolean|date|date32|datetime|datetime64|float32|float64|u?int(8|16|32|64|128|256)|decimal(32|64|128|256)?|int|integer|bigint|smallint|tinyint|float|double|real|varchar|text|timestamp)$/;
+const TIME_ZONE = "'[A-Za-z0-9_/+\\-]{1,64}'";
+
+/**
+ * Whether a {name:Type} placeholder carries a value. Parameters never carry
+ * names (Identifier) or anything else ClickHouse would put into the query as code.
+ */
+export function isValueType(type: string): boolean {
+  const t = type.replace(/\s+/g, '');
+  const m = /^([A-Za-z][A-Za-z0-9]*)(?:\((.*)\))?$/.exec(t);
+  if (!m) return false;
+  const name = m[1]!.toLowerCase();
+  const args = m[2];
+  if (args === undefined) return SIMPLE_VALUE_TYPES.test(name) && !/^decimal(32|64|128|256)$/.test(name);
+  switch (name) {
+    case 'nullable':
+    case 'lowcardinality':
+    case 'array':
+      return isValueType(args);
+    case 'fixedstring':
+      return /^\d{1,5}$/.test(args);
+    case 'decimal':
+      return /^\d{1,2}(,\d{1,2})?$/.test(args);
+    case 'decimal32':
+    case 'decimal64':
+    case 'decimal128':
+    case 'decimal256':
+      return /^\d{1,2}$/.test(args);
+    case 'datetime':
+      return new RegExp(`^${TIME_ZONE}$`).test(args);
+    case 'datetime64':
+      return new RegExp(`^\\d(,${TIME_ZONE})?$`).test(args);
+    default:
+      return false;
+  }
+}
+
+interface Placeholder {
+  name: string;
+  type: string;
+  /** Index of the first and last token of {name:Type}. */
+  from: number;
+  to: number;
+  start: number;
+  end: number;
+}
+
+/** Every {name:Type} in the tokens: a name, a colon, a type with balanced parentheses, a closing brace. */
+function placeholderShapes(sql: string, tokens: Token[]): Placeholder[] {
+  const out: Placeholder[] = [];
+  for (let i = 0; i < tokens.length; i++) {
+    if (!isSymbol(tokens[i], '{') || !isName(tokens[i + 1]) || !isSymbol(tokens[i + 2], ':')) continue;
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(tokens[i + 1]!.value)) continue;
+    let depth = 0;
+    let j = i + 3;
+    for (; j < tokens.length; j++) {
+      const t = tokens[j]!;
+      if (isSymbol(t, '(')) depth += 1;
+      else if (isSymbol(t, ')')) depth -= 1;
+      else if (isSymbol(t, '{') || isSymbol(t, ';') || depth < 0) {
+        j = tokens.length;
+        break;
+      } else if (isSymbol(t, '}') && depth === 0) break;
+    }
+    if (j >= tokens.length || j === i + 3) continue;
+    const type = sql.slice(tokens[i + 2]!.end, tokens[j]!.start).trim();
+    // A type starts with a letter: {a: 1} or {a: 'x'} is a DuckDB struct, not a parameter.
+    if (!/^[A-Za-z]/.test(type)) continue;
+    out.push({ name: tokens[i + 1]!.value, type, from: i, to: j, start: tokens[i]!.start, end: tokens[j]!.end });
+  }
+  return out;
+}
+
+/** Replaces each {name:Type} by one 'param' token. ClickHouse placeholders must carry values. */
+function collapseParams(sql: string, tokens: Token[], strict: boolean): Token[] {
+  const shapes = placeholderShapes(sql, tokens);
+  if (!shapes.length) return tokens;
+  const out: Token[] = [];
+  let next = 0;
+  for (const p of shapes) {
+    if (strict && !isValueType(p.type)) {
+      throw refuse(
+        `The parameter {${p.name}:${p.type}} has the type ${p.type}. Parameters can only carry values (String, Int64, Float64, Decimal, Date, DateTime, Bool, UUID, or these in Nullable(…) or Array(…)), never the name of a table, column or database. Write names in the SQL itself.`,
+      );
+    }
+    if (!isValueType(p.type)) continue;
+    out.push(...tokens.slice(next, p.from));
+    out.push({ kind: 'param', text: sql.slice(p.start, p.end), value: p.name, start: p.start, end: p.end, type: p.type });
+    next = p.to + 1;
+  }
+  out.push(...tokens.slice(next));
+  return out;
+}
+
+/**
+ * Query parameters written as {name:Type} that carry a value, outside strings
+ * and comments, read with the dialect's rules. A struct literal such as
+ * DuckDB's {a: 1} is not one.
+ */
+export function findPlaceholders(sql: string, dialect: SqlDialect = 'clickhouse'): Map<string, string> {
+  const found = new Map<string, string>();
+  for (const p of placeholderShapes(sql, lex(sql, dialect))) {
+    if (isValueType(p.type) && !found.has(p.name)) found.set(p.name, p.type);
+  }
+  return found;
+}
+
+/** {name:Type} placeholders whose type is not a value type, such as {t:Identifier}. */
+export function findNameParameters(sql: string, dialect: SqlDialect = 'clickhouse'): { name: string; type: string }[] {
+  return placeholderShapes(sql, lex(sql, dialect))
+    .filter((p) => !isValueType(p.type))
+    .map(({ name, type }) => ({ name, type }));
+}
+
+/**
+ * The SQL with each {name:Type} that carries a value replaced, for connectors
+ * that bind parameters their own way (DuckDB). Text in strings and comments
+ * is left alone.
+ */
+export function replacePlaceholders(sql: string, dialect: SqlDialect, replace: (name: string, type: string) => string): string {
+  let out = '';
+  let at = 0;
+  for (const p of placeholderShapes(sql, lex(sql, dialect))) {
+    if (!isValueType(p.type)) continue;
+    out += sql.slice(at, p.start) + replace(p.name, p.type);
+    at = p.end;
+  }
+  return out + sql.slice(at);
+}
+
+// ---------------------------------------------------------------- read-only checks
+
+function databaseList(databases: readonly string[]): string {
+  return databases.map((d) => `"${d}"`).join(', ') || '(none)';
+}
+
+function notTeamDatabase(db: string, databases: readonly string[]): UserError {
+  return refuse(`This team can only read the databases ${databaseList(databases)}. "${db}" is not one of them.`);
+}
+
+/** A table named database.table: the database must be one of the team's, or a system table that only makes rows. */
+function checkTable(db: string, table: string, databases: readonly string[]): void {
+  const lower = db.toLowerCase();
+  if (SYSTEM_DATABASES.has(lower)) {
+    if (lower === 'system' && SYSTEM_TABLES.has(table)) return;
+    throw refuse(`Reading ${db}.${table} is not allowed. Use the list_tables and describe_table tools to explore the schema.`);
+  }
+  if (!databases.includes(db)) throw notTeamDatabase(db, databases);
+}
+
+/** A name written as 'database.name' in a string, as dictGet and joinGet take it. */
+function splitQualified(text: string): string[] | null {
+  if (/[`"\\\s]/.test(text) || !text) return null;
+  const parts = text.split('.');
+  return parts.length <= 2 && parts.every(Boolean) ? parts : null;
+}
+
+/** Leading "(" and a trailing ";" are fine; any other ";" starts a second statement. */
+function prepare(sql: string, dialect: SqlDialect): { text: string; tokens: Token[] } {
+  let text = sql.trim();
+  if (!text) throw refuse('The SQL is empty.');
+  let tokens = lex(text, dialect);
+  const last = tokens.at(-1);
+  if (isSymbol(last, ';')) {
+    text = (text.slice(0, last!.start) + text.slice(last!.end)).trim();
+    tokens = lex(text, dialect);
+  }
+  if (!tokens.length) throw refuse('The SQL is empty: it only has comments.');
+  if (tokens.some((t) => isSymbol(t, ';'))) throw refuse('Send one statement at a time: remove the ";" between statements.');
+  return { text, tokens };
+}
+
+interface Frame {
+  /** The function whose parentheses these are (upper case), or '' for a subquery or a group. */
+  fn: string;
+  /** FROM words seen directly inside. */
+  froms: number;
+  select: boolean;
+  /** Inside a list of tables after FROM or JOIN, where a comma starts another table. */
+  tables: boolean;
+  /** A SAMPLE clause of the last table, whose OFFSET does not end the list. */
+  sampled?: boolean;
+  /** These parentheses are a table (a subquery, joined tables, a table function's arguments): an alias may follow. */
+  table: boolean;
+  /** Names and aliases of the tables read directly inside. */
+  aliases: Set<string>;
+  parent: Frame | undefined;
+}
+
+/** Words ClickHouse never takes as an alias written without AS. */
+const NOT_ALIAS = new Set([
+  'ALL', 'ANTI', 'ANY', 'ARRAY', 'AS', 'ASOF', 'BETWEEN', 'CROSS', 'FINAL', 'FORMAT', 'FROM', 'FULL', 'GLOBAL', 'GROUP', 'HAVING',
+  'ILIKE', 'INNER', 'INTO', 'JOIN', 'LEFT', 'LIKE', 'LIMIT', 'NOT', 'OFFSET', 'ON', 'ONLY', 'ORDER', 'PREWHERE', 'RIGHT', 'SAMPLE',
+  'SEMI', 'SETTINGS', 'UNION', 'USING', 'WHERE', 'WINDOW', 'QUALIFY', 'WITH', 'INTERSECT', 'EXCEPT', 'PASTE', 'LOCAL', 'NATURAL', 'OUTER',
+]);
+
+class ClickHouseCheck {
+  readonly #t: Token[];
+  readonly #databases: readonly string[];
+  readonly #tablePositions = new Set<number>();
+  /** Opening parentheses that belong to a table. */
+  readonly #tableParens = new Set<number>();
+  /** "IN x.y": a table, unless x names a table of the query in scope (then y is its column). */
+  readonly #inNames: { db: string; table: string; frame: Frame }[] = [];
+
+  constructor(tokens: Token[], databases: readonly string[]) {
+    this.#t = tokens;
+    this.#databases = databases;
+  }
+
+  run(): void {
+    this.#statement();
+    this.#walk();
+    for (const { db, table, frame } of this.#inNames) {
+      if (!SYSTEM_DATABASES.has(db.toLowerCase()) && !this.#databases.includes(db)) {
+        let scope: Frame | undefined = frame;
+        while (scope && !scope.aliases.has(db)) scope = scope.parent;
+        if (scope) continue;
+      }
+      checkTable(db, table, this.#databases);
+    }
+  }
+
+  /** The alias after a table that ends before token k, recorded in the frame that reads it. */
+  #alias(k: number, frame: Frame | undefined): void {
+    if (!frame) return;
+    const t = this.#t;
+    const a = isWord(t[k], 'AS') ? t[k + 1] : t[k];
+    if (a && (a.kind === 'ident' || (a.kind === 'word' && (isWord(t[k], 'AS') || !NOT_ALIAS.has(upper(a)))))) frame.aliases.add(a.value);
+  }
+
+  #mustBeTeamDatabase(t: Token | undefined): void {
+    if (!t) return;
+    if (t.kind === 'param') throw refuse('A database cannot come from a parameter. Write its name in the SQL.');
+    if (!isName(t)) return;
+    const db = t.value;
+    if (SYSTEM_DATABASES.has(db.toLowerCase())) throw refuse(`Reading ${db} is not allowed. Use the list_tables and describe_table tools to explore the schema.`);
+    if (!this.#databases.includes(db)) throw notTeamDatabase(db, this.#databases);
+  }
+
+  /** The kind of statement, and the places where SHOW, DESCRIBE and EXISTS name a database or a table. */
+  #statement(): void {
+    const t = this.#t;
+    let s = 0;
+    while (isSymbol(t[s], '(')) s += 1;
+    const first = t[s];
+    const word = upper(first);
+    if (!ALLOWED_START.has(word)) {
+      throw refuse(
+        `Only read queries are allowed (SELECT, WITH, SHOW, DESCRIBE, EXPLAIN). This one starts with "${first?.text.slice(0, 20) ?? ''}".`,
+      );
+    }
+    this.#statementAt(s);
+  }
+
+  #statementAt(s: number): void {
+    const t = this.#t;
+    switch (upper(t[s])) {
+      case 'SHOW':
+        this.#show(s + 1);
+        return;
+      case 'DESCRIBE':
+      case 'DESC': {
+        const k = isWord(t[s + 1], 'TABLE') ? s + 2 : s + 1;
+        this.#tablePositions.add(k);
+        return;
+      }
+      case 'EXISTS': {
+        let k = s + 1;
+        if (isWord(t[k], 'TEMPORARY')) k += 1;
+        if (isWord(t[k], 'DATABASE')) {
+          this.#mustBeTeamDatabase(t[k + 1]);
+          return;
+        }
+        if (isWord(t[k], 'TABLE', 'VIEW', 'DICTIONARY')) k += 1;
+        this.#tablePositions.add(k);
+        return;
+      }
+      case 'EXPLAIN': {
+        let k = s + 1;
+        while (isWord(t[k], 'AST', 'SYNTAX', 'QUERY', 'TREE', 'PLAN', 'PIPELINE', 'ESTIMATE', 'TABLE', 'OVERRIDE', 'CURRENT', 'TRANSACTION')) k += 1;
+        // EXPLAIN's own options: name = value, …
+        while (isName(t[k]) && isSymbol(t[k + 1], '=')) {
+          k += 3;
+          if (isSymbol(t[k], ',')) k += 1;
+        }
+        while (isSymbol(t[k], '(')) k += 1;
+        if (!t[k]) return;
+        const inner = upper(t[k]);
+        if (inner === 'SELECT' || inner === 'WITH') return;
+        if (inner === 'SHOW' || inner === 'DESCRIBE' || inner === 'DESC' || inner === 'EXISTS') {
+          this.#statementAt(k);
+          return;
+        }
+        throw refuse('EXPLAIN only explains read queries (SELECT, WITH, SHOW, DESCRIBE).');
+      }
+    }
+  }
+
+  #show(k: number): void {
+    const t = this.#t;
+    while (isWord(t[k], 'FULL', 'EXTENDED')) k += 1;
+    const what = upper(t[k]);
+    if (what === 'TABLES') {
+      if (isWord(t[k + 1], 'FROM', 'IN')) this.#mustBeTeamDatabase(t[k + 2]);
+      return;
+    }
+    if (['COLUMNS', 'FIELDS', 'INDEX', 'INDEXES', 'INDICES', 'KEYS'].includes(what)) {
+      if (!isWord(t[k + 1], 'FROM', 'IN')) return;
+      const end = this.#tableAt(k + 2);
+      if (isWord(t[end], 'FROM', 'IN')) this.#mustBeTeamDatabase(t[end + 1]);
+      return;
+    }
+    if (what === 'CREATE') {
+      let j = k + 1;
+      if (isWord(t[j], 'TEMPORARY')) j += 1;
+      if (isWord(t[j], 'DATABASE')) {
+        this.#mustBeTeamDatabase(t[j + 1]);
+        return;
+      }
+      if (isWord(t[j], 'TABLE', 'VIEW', 'DICTIONARY')) j += 1;
+      else if (!(isName(t[j]) && (t[j + 1] === undefined || isSymbol(t[j + 1], '.')))) {
+        throw refuse('Only SHOW CREATE TABLE, VIEW or DICTIONARY is allowed.');
+      }
+      this.#tablePositions.add(j);
+      return;
+    }
+    if (what === 'DATABASES') {
+      throw refuse(`SHOW DATABASES is not allowed: this team reads the databases ${databaseList(this.#databases)}. Use list_tables to see their tables.`);
+    }
+    throw refuse('Only SHOW TABLES, SHOW COLUMNS and SHOW CREATE TABLE are allowed. To explore the data use list_tables and describe_table.');
+  }
+
+  /**
+   * A table where the query reads one: a name, database.name, a table
+   * function from the allowed list, or parentheses (a subquery or joined
+   * tables). Returns the index after it.
+   */
+  #tableAt(j: number, frame?: Frame): number {
+    const t = this.#t;
+    const tok = t[j];
+    if (!tok) return j;
+    if (isSymbol(tok, '(')) {
+      // (SELECT …) is a subquery; (a JOIN b ON …) starts with a table.
+      if (!isWord(t[j + 1], 'SELECT', 'WITH', 'EXPLAIN')) this.#tablePositions.add(j + 1);
+      this.#tableParens.add(j);
+      return j;
+    }
+    if (tok.kind === 'param') throw refuse('A table cannot come from a parameter. Write its name in the SQL.');
+    if (tok.kind === 'string') throw refuse(`Name a table, not a string: ${tok.text.slice(0, 60)} cannot be read as a table.`);
+    if (!isName(tok)) return j;
+    if (tok.kind === 'word' && ['SELECT', 'WITH'].includes(upper(tok))) return j;
+    if (isSymbol(t[j + 1], '(')) {
+      const fn = tok.value.toLowerCase();
+      if (!TABLE_FUNCTIONS.has(fn)) {
+        throw refuse(
+          `The table function ${tok.value}() is not allowed: queries may only read the databases of this connection. Table functions that only make rows are allowed: numbers, zeros, generateSeries, values, view.`,
+        );
+      }
+      this.#tableParens.add(j + 1);
+      return j + 1;
+    }
+    const parts: string[] = [tok.value];
+    let k = j + 1;
+    while (isSymbol(t[k], '.')) {
+      const part = t[k + 1];
+      if (part?.kind === 'param') throw refuse('A table cannot come from a parameter. Write its name in the SQL.');
+      if (!isName(part)) break;
+      parts.push(part.value);
+      k += 2;
+    }
+    if (isSymbol(t[k], '(')) throw refuse(`${parts.join('.')}(…) cannot be read as a table: table functions are written without a database.`);
+    if (parts.length > 2) throw refuse(`${parts.join('.')} is not a table name: write tables as table or database.table.`);
+    if (parts.length === 2) checkTable(parts[0]!, parts[1]!, this.#databases);
+    frame?.aliases.add(parts.at(-1)!);
+    this.#alias(k, frame);
+    return k;
+  }
+
+  #walk(): void {
+    const t = this.#t;
+    const root: Frame = { fn: '', froms: 0, select: false, tables: false, table: false, aliases: new Set(), parent: undefined };
+    const frames: Frame[] = [root];
+    for (let i = 0; i < t.length; i++) {
+      const tok = t[i]!;
+      const frame = frames.at(-1)!;
+      const prev = t[i - 1];
+      if (this.#tablePositions.has(i)) this.#tableAt(i, frame);
+
+      if (tok.kind === 'symbol') {
+        if (tok.text === '(') {
+          frames.push({
+            fn: isName(prev) && !isSymbol(t[i - 2], '.') ? prev.value.toUpperCase() : '',
+            froms: 0,
+            select: false,
+            tables: false,
+            table: this.#tableParens.has(i),
+            aliases: new Set(),
+            parent: frame,
+          });
+        } else if (tok.text === ')') {
+          if (frames.length > 1) {
+            const closed = frames.pop()!;
+            // (SELECT …) AS s, numbers(10) n: the alias belongs to the query around them.
+            if (closed.table) this.#alias(i + 1, frames.at(-1));
+          }
+        } else if (tok.text === ',' && frame.tables) {
+          this.#tablePositions.add(i + 1);
+        }
+        continue;
+      }
+
+      // A word after "." or "AS" is a name (db.settings, x AS from), not a keyword.
+      if (tok.kind === 'word' && !isSymbol(prev, '.') && !isWord(prev, 'AS')) {
+        const w = upper(tok);
+        // SAMPLE 1/10 OFFSET 1/2 belongs to the table before it: "FROM t SAMPLE 1/10 OFFSET 1/2, db.x" goes on listing tables.
+        if (w === 'SAMPLE' && frame.tables) frame.sampled = true;
+        else if (w === 'OFFSET' && frame.sampled) frame.sampled = false;
+        else if (END_OF_TABLES.has(w)) frame.tables = false;
+        switch (w) {
+          case 'FROM': {
+            const distinct = isWord(prev, 'DISTINCT') && (isWord(t[i - 2], 'IS') || (isWord(t[i - 2], 'NOT') && isWord(t[i - 3], 'IS')));
+            if (distinct) break;
+            if (FROM_SYNTAX_FN.has(frame.fn) && frame.froms === 0 && !frame.select) {
+              frame.froms += 1;
+              break;
+            }
+            frame.froms += 1;
+            frame.tables = true;
+            this.#tablePositions.add(i + 1);
+            break;
+          }
+          case 'JOIN':
+            if (isWord(prev, 'ARRAY')) {
+              // ARRAY JOIN takes columns, not tables.
+              frame.tables = false;
+            } else {
+              frame.tables = true;
+              this.#tablePositions.add(i + 1);
+            }
+            break;
+          case 'SELECT':
+            frame.select = true;
+            break;
+          case 'SETTINGS':
+            // The clause is SETTINGS name = value; a column named settings is not followed by "name =".
+            if (isName(t[i + 1]) && (isSymbol(t[i + 2], '=') || isSymbol(t[i + 2], '=='))) {
+              throw refuse('The SETTINGS clause is not allowed: limits and settings belong to the connection. Remove it and try again.');
+            }
+            break;
+          case 'INTO':
+            if (isWord(t[i + 1], 'OUTFILE')) throw refuse('INTO OUTFILE is not allowed: results are returned to you, not written to files.');
+            break;
+          case 'IN': {
+            // The right side of IN is a list, a subquery or a table: "IN db.t" and "IN (db.t)" read a table.
+            if (frame.fn === 'POSITION') break;
+            let k = i + 1;
+            let open = 0;
+            while (isSymbol(t[k], '(')) {
+              k += 1;
+              open += 1;
+            }
+            if (isName(t[k]) && isSymbol(t[k + 1], '.') && isName(t[k + 2]) && !isSymbol(t[k + 3], '(') && !isSymbol(t[k + 3], '.')) {
+              if (open === 0 || isSymbol(t[k + 3], ')')) this.#inNames.push({ db: t[k]!.value, table: t[k + 2]!.value, frame });
+            }
+            break;
+          }
+        }
+      }
+
+      if (isName(tok)) {
+        // system.x and information_schema.x anywhere: as a table, after IN, in a function.
+        if (!isSymbol(prev, '.') && SYSTEM_DATABASES.has(tok.value.toLowerCase()) && isSymbol(t[i + 1], '.') && isName(t[i + 2])) {
+          checkTable(tok.value, t[i + 2]!.value, this.#databases);
+        }
+        if (isSymbol(t[i + 1], '(') && !isSymbol(prev, '.')) this.#functionCall(i);
+      }
+    }
+  }
+
+  /** A function call at token i: external functions are refused; dictGet and joinGet must name a team's database. */
+  #functionCall(i: number): void {
+    const t = this.#t;
+    const fn = t[i]!.value;
+    const lower = fn.toLowerCase();
+    if (EXTERNAL_FN.test(lower)) {
+      throw refuse(`The function ${fn}() is not allowed: queries may only read the databases of this connection.`);
+    }
+    if (!NAMED_OBJECT_FN.test(lower)) return;
+    // The first argument: everything up to the first comma or the closing parenthesis.
+    // A name is at most three tokens: a longer argument is an expression, refused below.
+    const arg: Token[] = [];
+    let depth = 0;
+    for (let k = i + 2; k < t.length && arg.length <= 3; k++) {
+      const a = t[k]!;
+      if (depth === 0 && (isSymbol(a, ',') || isSymbol(a, ')'))) break;
+      if (isSymbol(a, '(')) depth += 1;
+      if (isSymbol(a, ')')) depth -= 1;
+      arg.push(a);
+    }
+    let parts: string[] | null = null;
+    // A backslash in the string could turn into a dot: \x2E.
+    if (arg.length === 1 && arg[0]!.kind === 'string') parts = arg[0]!.text.includes('\\') ? null : splitQualified(arg[0]!.value);
+    else if (arg.length === 1 && isName(arg[0])) parts = [arg[0]!.value];
+    else if (arg.length === 3 && isName(arg[0]) && isSymbol(arg[1], '.') && isName(arg[2])) parts = [arg[0]!.value, arg[2]!.value];
+    if (!parts) {
+      throw refuse(`${fn}() must name its ${lower.startsWith('dict') ? 'dictionary' : 'table'} directly, as 'name' or 'database.name', not with an expression or a parameter.`);
+    }
+    if (parts.length === 2) checkTable(parts[0]!, parts[1]!, this.#databases);
+  }
 }
 
 /**
@@ -89,49 +832,8 @@ export function scanSql(sql: string): { withIds: string; bare: string } {
  * given databases. Returns the SQL ready to run (trimmed, no trailing `;`).
  */
 export function checkReadOnlySql(sql: string, databases: readonly string[]): string {
-  const text = sql.trim().replace(/;\s*$/, '').trim();
-  if (!text) throw new UserError('The SQL is empty.');
-  const { withIds, bare } = scanSql(text);
-
-  if (bare.includes(';')) {
-    throw new UserError('Send one statement at a time: remove the ";" between statements.');
-  }
-  const first = /^[\s(]*([A-Za-z]+)/.exec(bare)?.[1]?.toUpperCase();
-  if (!first || !ALLOWED_START.has(first)) {
-    throw new UserError(
-      `Only read queries are allowed (SELECT, WITH, SHOW, DESCRIBE, EXPLAIN). This one starts with "${first ?? text.slice(0, 20)}".`,
-    );
-  }
-  if (/\bINTO\s+OUTFILE\b/i.test(bare)) {
-    throw new UserError('INTO OUTFILE is not allowed: results are returned to you, not written to files.');
-  }
-  if (/\bSETTINGS\b/i.test(bare)) {
-    throw new UserError(
-      'The SETTINGS clause is not allowed: limits and settings belong to the connection. Remove it and try again.',
-    );
-  }
-  const fn = EXTERNAL_FN.exec(bare);
-  if (fn) {
-    throw new UserError(
-      `The table function ${fn[1]}() is not allowed: queries may only read the databases of this connection.`,
-    );
-  }
-  for (const m of withIds.matchAll(SYSTEM_REF)) {
-    const table = (m[2] ?? '').toLowerCase();
-    if ((m[1] ?? '').toLowerCase() === 'system' && SYSTEM_ALLOWED.has(table)) continue;
-    throw new UserError(
-      `Reading ${m[1]}.${m[2]} is not allowed. Use the list_tables and describe_table tools to explore the schema.`,
-    );
-  }
-  for (const m of withIds.matchAll(QUALIFIED_FROM)) {
-    const db = m[1] ?? m[2] ?? m[3] ?? '';
-    if (db.toLowerCase() === 'system') continue;
-    if (!databases.includes(db)) {
-      throw new UserError(
-        `This team can only read the databases ${databases.map((d) => `"${d}"`).join(', ') || '(none)'}. "${db}" is not one of them.`,
-      );
-    }
-  }
+  const { text, tokens } = prepare(sql, 'clickhouse');
+  new ClickHouseCheck(collapseParams(text, tokens, true), databases).run();
   return text;
 }
 
@@ -141,23 +843,160 @@ export function checkReadOnlySql(sql: string, databases: readonly string[]): str
  * anything outside the team's own tables.
  */
 export function checkFileSql(sql: string): string {
-  const text = sql.trim().replace(/;\s*$/, '').trim();
-  if (!text) throw new UserError('The SQL is empty.');
-  const { bare } = scanSql(text);
-  if (bare.includes(';')) throw new UserError('Send one statement at a time: remove the ";" between statements.');
-  const first = /^[\s(]*([A-Za-z]+)/.exec(bare)?.[1]?.toUpperCase();
-  if (!first || !['SELECT', 'WITH', 'FROM'].includes(first)) {
-    throw new UserError(`Only read queries are allowed on imported files (SELECT, WITH or FROM). This one starts with "${first ?? text.slice(0, 20)}".`);
+  const { text, tokens } = prepare(sql, 'duckdb');
+  let s = 0;
+  while (isSymbol(tokens[s], '(')) s += 1;
+  const first = upper(tokens[s]);
+  if (!['SELECT', 'WITH', 'FROM'].includes(first)) {
+    throw refuse(`Only read queries are allowed on imported files (SELECT, WITH or FROM). This one starts with "${tokens[s]?.text.slice(0, 20) ?? ''}".`);
   }
   return text;
 }
 
-/** ClickHouse query parameters written as {name:Type}, outside strings and comments. */
-export function findPlaceholders(sql: string): Map<string, string> {
-  const { withIds } = scanSql(sql);
-  const found = new Map<string, string>();
-  for (const m of withIds.matchAll(PLACEHOLDER)) {
-    if (m[1] && m[2] && !found.has(m[1])) found.set(m[1], m[2].trim());
+// ---------------------------------------------------------------- the parsed query
+
+/**
+ * Checks the tree ClickHouse parsed (the lines of `EXPLAIN AST <query>`, run
+ * with the query's parameters): one read statement, no SETTINGS clause,
+ * tables only in the team's databases, table functions from the allowed
+ * list, and dictionaries and IN tables in the team's databases. It sees the
+ * query exactly as the server does, parameters included, so it backs the
+ * text checks above where they could be read another way.
+ */
+export function checkParsedQuery(lines: readonly string[], databases: readonly string[]): void {
+  interface Node {
+    type: string;
+    detail: string;
+    alias?: string;
+    declared: number;
+    children: Node[];
+    parent?: Node;
   }
-  return found;
+  const unreadable = () => refuse('The query could not be checked: ClickHouse read it in a way the platform does not expect. Simplify it and try again.');
+  const roots: Node[] = [];
+  const stack: { depth: number; node: Node }[] = [];
+  for (const line of lines) {
+    const m = /^( *)([A-Za-z][A-Za-z0-9_]*)(.*)$/.exec(line);
+    if (!m) throw unreadable();
+    const depth = m[1]!.length;
+    let rest = m[3]!;
+    let declared = 0;
+    const children = / \(children (\d+)\)$/.exec(rest);
+    if (children) {
+      declared = Number(children[1]);
+      rest = rest.slice(0, children.index);
+    }
+    let alias: string | undefined;
+    const at = rest.lastIndexOf(' (alias ');
+    if (at >= 0 && rest.endsWith(')')) {
+      alias = rest.slice(at + 8, -1);
+      rest = rest.slice(0, at);
+    }
+    const node: Node = { type: m[2]!, detail: rest.replace(/^ /, ''), declared, children: [], ...(alias !== undefined ? { alias } : {}) };
+    while (stack.length && stack.at(-1)!.depth >= depth) stack.pop();
+    const parent = stack.at(-1);
+    if (parent) {
+      if (depth !== parent.depth + 1) throw unreadable();
+      node.parent = parent.node;
+      parent.node.children.push(node);
+    } else {
+      if (depth !== 0) throw unreadable();
+      roots.push(node);
+    }
+    stack.push({ depth, node });
+  }
+  if (roots.length !== 1) throw unreadable();
+  const root = roots[0]!;
+  // Every node has the children it says it has: a name holding a line break cannot add lines.
+  const counts = (n: Node): void => {
+    if (n.children.length !== n.declared) throw unreadable();
+    n.children.forEach(counts);
+  };
+  counts(root);
+
+  const allowedRoot = /^(SelectWithUnionQuery|SelectQuery|Explain|DescribeQuery|Show[A-Za-z]*|Exists[A-Za-z]*)$/;
+  if (!allowedRoot.test(root.type)) throw refuse('Only read queries are allowed (SELECT, WITH, SHOW, DESCRIBE, EXPLAIN).');
+
+  const all: Node[] = [];
+  const collect = (n: Node) => {
+    all.push(n);
+    n.children.forEach(collect);
+  };
+  collect(root);
+
+  // ClickHouse prints database.table with the names as they are: with a dot inside a name, the parts cannot be told apart.
+  const qualified = (name: string): string[] => {
+    const parts = name.split('.');
+    if (parts.length > 2 || parts.some((p) => !p)) {
+      throw refuse(`The name ${name} has more than one dot, so the platform cannot tell its database from its table. Use names without dots.`);
+    }
+    return parts;
+  };
+  /** Whether a SELECT around node n reads a table named or aliased `name`. */
+  const inScope = (n: Node, name: string): boolean => {
+    for (let p = n.parent; p; p = p.parent) {
+      if (p.type !== 'SelectQuery') continue;
+      for (const list of p.children.filter((c) => c.type === 'TablesInSelectQuery')) {
+        for (const element of list.children) {
+          for (const expression of element.children.filter((c) => c.type === 'TableExpression')) {
+            for (const table of expression.children) {
+              if (table.alias === name) return true;
+              if (table.type === 'TableIdentifier' && table.detail.split('.').at(-1) === name) return true;
+            }
+          }
+        }
+      }
+    }
+    return false;
+  };
+  /** A string literal as printed; with escapes in it, its exact value is not checked and the caller refuses it. */
+  const literal = (n: Node | undefined): string | undefined => {
+    if (n?.type !== 'Literal' || n.detail.includes('\\')) return undefined;
+    const m = /^'([^']*)'$/.exec(n.detail);
+    return m?.[1];
+  };
+
+  for (const n of all) {
+    switch (n.type) {
+      case 'Set':
+        // EXPLAIN's own options are a Set directly under it; anywhere else it is a SETTINGS clause.
+        if (!(n.parent === root && root.type === 'Explain')) {
+          throw refuse('The SETTINGS clause is not allowed: limits and settings belong to the connection. Remove it and try again.');
+        }
+        break;
+      case 'TableIdentifier': {
+        const parts = qualified(n.detail);
+        if (parts.length === 2) checkTable(parts[0]!, parts[1]!, databases);
+        break;
+      }
+      case 'TableExpression':
+        for (const c of n.children) {
+          if (c.type === 'Function' && !TABLE_FUNCTIONS.has(c.detail.toLowerCase())) {
+            throw refuse(`The table function ${c.detail}() is not allowed: queries may only read the databases of this connection.`);
+          }
+        }
+        break;
+      case 'Function': {
+        const fn = n.detail.toLowerCase();
+        if (EXTERNAL_FN.test(fn)) throw refuse(`The function ${n.detail}() is not allowed: queries may only read the databases of this connection.`);
+        const args = n.children.find((c) => c.type === 'ExpressionList')?.children ?? [];
+        if (NAMED_OBJECT_FN.test(fn)) {
+          const first = args[0];
+          const name = first?.type === 'Identifier' ? first.detail : literal(first);
+          const parts = name === undefined ? null : splitQualified(name);
+          if (!parts) throw refuse(`${n.detail}() must name its dictionary or table directly, as 'name' or 'database.name'.`);
+          if (parts.length === 2) checkTable(parts[0]!, parts[1]!, databases);
+        }
+        // "IN x.y" reads the table y of the database x, unless x names a table of the query in scope (then y is its column).
+        if (/^(global)?(not)?(null)?in$/.test(fn) && args[1]?.type === 'Identifier' && args[1].detail.includes('.')) {
+          const db = args[1].detail.split('.')[0]!;
+          if (SYSTEM_DATABASES.has(db.toLowerCase()) || !(databases.includes(db) || inScope(n, db))) {
+            const parts = qualified(args[1].detail);
+            checkTable(parts[0]!, parts[1]!, databases);
+          }
+        }
+        break;
+      }
+    }
+  }
 }

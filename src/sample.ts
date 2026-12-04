@@ -3,6 +3,7 @@ import { Dashboards, type PlatformServices } from './dashboards/service.js';
 import type { ParamDef } from './params.js';
 import { importTable, sampleTables } from './imports.js';
 import { UserError } from './errors.js';
+import { previousRange } from './shared/template.js';
 import { Workspace } from './workspace.js';
 
 /**
@@ -14,15 +15,25 @@ import { Workspace } from './workspace.js';
 
 export const SAMPLE_DASHBOARD = 'sample-sales';
 
-const PERIOD: ParamDef[] = [
-  { name: 'from', type: 'date', default: '2026-01-01' },
-  { name: 'to', type: 'date', default: '2026-12-31' },
-];
 const CHANNELS: ParamDef = { name: 'channels', type: 'string[]', default: [], description: 'Sales channels; none means all.' };
 const IN_PERIOD = 'order_date BETWEEN {from:Date} AND {to:Date}';
 const IN_CHANNELS = '(len({channels:Array(String)}) = 0 OR list_contains({channels:Array(String)}, channel))';
 
-const DATASETS: { name: string; description: string; sql: string; parameters: ParamDef[] }[] = [
+/**
+ * The sample's datasets. Their default period is the last 30 days up to
+ * `today`, as the rows end today, and the period before is the one the
+ * dashboard compares with.
+ */
+export function sampleDatasets(today = new Date()): { name: string; description: string; sql: string; parameters: ParamDef[] }[] {
+  const day = (offset: number) => new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate() + offset)).toISOString().slice(0, 10);
+  const from = day(-29);
+  const to = day(0);
+  const previous = previousRange(from, to);
+  const PERIOD: ParamDef[] = [
+    { name: 'from', type: 'date', default: from },
+    { name: 'to', type: 'date', default: to },
+  ];
+  return [
   {
     name: 'sample_sales_totals',
     description: 'Sample data. Orders, revenue, average order and returns in a period and in the period it is compared with.',
@@ -41,8 +52,8 @@ FROM sample_orders
 WHERE ${IN_CHANNELS}`,
     parameters: [
       ...PERIOD,
-      { name: 'previous_from', type: 'date', default: '2025-01-01' },
-      { name: 'previous_to', type: 'date', default: '2025-12-31' },
+      { name: 'previous_from', type: 'date', default: previous.previous_from },
+      { name: 'previous_to', type: 'date', default: previous.previous_to },
       CHANNELS,
     ],
   },
@@ -95,7 +106,8 @@ GROUP BY channel
 ORDER BY sessions DESC`,
     parameters: PERIOD,
   },
-];
+  ];
+}
 
 const period = { from: '{{filters.period.from}}', to: '{{filters.period.to}}' };
 const filtered = { ...period, channels: '{{filters.channel}}' };
@@ -139,15 +151,16 @@ const DASHBOARD = {
 
 /**
  * Loads the sample into the team: imports its tables (replacing earlier
- * sample tables), saves its datasets and, unless the team already has it,
- * its dashboard as a draft of the person who loaded it.
+ * sample tables), saves the datasets the team does not have (one it has,
+ * perhaps changed, stays as it is) and, unless the team already has it, its
+ * dashboard as a draft of the person who loaded it.
  */
-export async function loadSample(services: PlatformServices, who: Principal) {
+export async function loadSample(services: PlatformServices, who: Principal, today = new Date()) {
   if (!services.files) throw new UserError('Imported files are not available on this installation.', 'invalid', 'import.unavailable');
   if (who.role === 'viewer') throw new UserError('Viewers cannot load sample data. Ask an editor or a team lead.', 'forbidden', 'import.viewer');
   let connection = '';
   const tables: string[] = [];
-  for (const t of sampleTables()) {
+  for (const t of sampleTables(today)) {
     const saved = await importTable(services.db, services.files, services.pool, who, {
       table: t.name,
       fileName: t.fileName,
@@ -160,9 +173,15 @@ export async function loadSample(services: PlatformServices, who: Principal) {
     tables.push(saved.name);
   }
   const ws = new Workspace(services, who);
-  for (const d of DATASETS) await ws.saveDataset({ ...d, connection });
+  const datasets = sampleDatasets(today);
+  const have = new Set(
+    (
+      await services.db.query<{ name: string }>('SELECT name FROM datasets WHERE team_id = $1 AND name = ANY($2)', [who.teamId, datasets.map((d) => d.name)])
+    ).map((r) => r.name),
+  );
+  for (const d of datasets) if (!have.has(d.name)) await ws.saveDataset({ ...d, connection });
   // A team that already has the sample dashboard (perhaps changed, or archived) keeps it.
   const existing = await services.db.query('SELECT 1 FROM dashboards WHERE team_id = $1 AND slug = $2', [who.teamId, SAMPLE_DASHBOARD]);
   if (!existing.length) await new Dashboards(services, who).save({ name: SAMPLE_DASHBOARD, doc: DASHBOARD, source: 'web' });
-  return { connection, tables, datasets: DATASETS.map((d) => d.name), dashboard: SAMPLE_DASHBOARD, created: !existing.length };
+  return { connection, tables, datasets: datasets.map((d) => d.name), dashboard: SAMPLE_DASHBOARD, created: !existing.length };
 }

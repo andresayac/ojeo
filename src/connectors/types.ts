@@ -5,6 +5,11 @@ export interface ConnectionSettings {
   username: string;
   /** Unqualified table names resolve against this database. */
   defaultDatabase?: string;
+  /**
+   * The databases the team chose. When set, a connector that can ask its
+   * server how it parsed a query checks the tables it names against them.
+   */
+  databases?: readonly string[];
   /** Per-query time limit. */
   timeoutMs: number;
   /** Rows returned at most by one query. */
@@ -27,9 +32,14 @@ export interface TableInfo {
   comment: string;
 }
 
+/** Bytes of result one query may return: what a dashboard loads, and what a tool hands to the assistant. */
+export const RESULT_BYTES = { dashboard: 20 * 1024 * 1024, tool: 2 * 1024 * 1024 };
+
 export interface QueryOptions {
   params?: Record<string, unknown>;
   maxRows: number;
+  /** Bytes of rows read at most (as the server writes them); then the result is cut and marked truncated. Default RESULT_BYTES.dashboard. */
+  maxBytes?: number;
   timeoutMs: number;
   signal?: AbortSignal;
 }
@@ -50,7 +60,7 @@ export interface Connector {
   listDatabases(): Promise<string[]>;
   listTables(databases: readonly string[]): Promise<TableInfo[]>;
   describeTable(database: string, table: string): Promise<ColumnInfo[]>;
-  sampleRows(database: string, table: string, rows: number): Promise<QueryResult>;
+  sampleRows(database: string, table: string, rows: number, options?: { maxBytes?: number; signal?: AbortSignal }): Promise<QueryResult>;
   /** Runs SQL that has already passed the read-only checks. */
   query(sql: string, options: QueryOptions): Promise<QueryResult>;
   close(): Promise<void>;
