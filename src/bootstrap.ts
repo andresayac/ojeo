@@ -44,7 +44,13 @@ export async function ensureInstallationAdmin(
     user = { id: created.id, is_admin: false, has_password: false };
     lines.push(`Created ${email} as installation admin.`);
   }
+  // ADMIN_EMAIL creates the first admin. Once the installation has admins, a revoked
+  // address stays revoked even if it is still named in the configuration.
   if (!user.is_admin) {
+    if (admins.length) {
+      lines.push(`${email} (ADMIN_EMAIL) is not an installation admin and the installation already has some: it was left as it is.`);
+      return lines;
+    }
     await db.query('UPDATE users SET is_admin = true WHERE id = $1', [user.id]);
     if (!lines.length) lines.push(`${email} is now an installation admin.`);
   }
@@ -52,15 +58,14 @@ export async function ensureInstallationAdmin(
     const reset = await createPasswordReset(db, email, BOOTSTRAP_LINK_HOURS * 60);
     if (reset) {
       const url = `${options.publicUrl}/reset/${reset.token}`;
-      const mailed = await trySend(
-        options.mailer,
-        resetMail({ to: email, url, expiresAt: reset.expiresAt }, options.mail ?? { locale: 'en-US', timeZone: 'UTC' }),
+      // Not awaited: an unreachable mail server must not hold the start for minutes.
+      void trySend(options.mailer, resetMail({ to: email, url, expiresAt: reset.expiresAt }, options.mail ?? { locale: 'en-US', timeZone: 'UTC' })).then(
+        (mailed) => mailed && console.log(`The link to choose the password of ${email} was also sent by email.`),
       );
       lines.push(
         `Open this link to choose the password of ${email} (valid ${BOOTSTRAP_LINK_HOURS} h, once; restart for a new one):`,
         `  ${url}`,
       );
-      if (mailed) lines.push(`The link was also sent to ${email}.`);
     }
   }
   return lines;

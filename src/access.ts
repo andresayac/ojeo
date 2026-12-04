@@ -2,8 +2,9 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import type { Db } from './db.js';
 import { hashToken } from './crypto.js';
 import { UserError } from './errors.js';
-import { createUser, MIN_PASSWORD_LENGTH, ROLES, setPassword, type Role } from './admin.js';
+import { checkPassword, createUser, isEmail, keepOneLead, ROLES, storePasswordHash, type Role } from './admin.js';
 import { hashPassword } from './sessions.js';
+import { Limiter, MAX_EMAIL_LENGTH } from './limiter.js';
 
 /**
  * Who administers what, invitations and password recovery.
@@ -12,7 +13,6 @@ import { hashPassword } from './sessions.js';
  * their organization. Team lead: their team. People join by invitation.
  */
 
-const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 export const INVITATION_DAYS = 7;
 export const RESET_MINUTES = 60;
 
@@ -23,7 +23,7 @@ function newSecret() {
 
 function normalizeEmail(email: string): string {
   const e = email.trim().toLowerCase();
-  if (!EMAIL.test(e)) throw new UserError(`Invalid email: ${email}`, 'invalid', 'email.invalid', { p1: email });
+  if (!isEmail(e)) throw new UserError(`Invalid email: ${email.slice(0, 80)}`, 'invalid', 'email.invalid', { p1: email.slice(0, 80) });
   return e;
 }
 
@@ -86,8 +86,18 @@ export async function canManageTeam(db: Db, userId: string, teamId: string): Pro
 }
 
 export async function setInstallationAdmin(db: Db, input: { email: string; admin: boolean }) {
-  const rows = await db.query('UPDATE users SET is_admin = $2 WHERE email = $1 RETURNING id', [normalizeEmail(input.email), input.admin]);
-  if (!rows.length) throw new UserError(`Nobody has the email ${input.email}.`, 'invalid', 'person.not_found', { p1: input.email });
+  const email = normalizeEmail(input.email);
+  await db.transaction(async (tx) => {
+    if (!input.admin) {
+      // An installation keeps at least one admin; rows are locked so two revokes take turns.
+      const admins = await tx.query<{ email: string }>('SELECT email FROM users WHERE is_admin FOR UPDATE');
+      if (admins.length === 1 && admins[0]!.email === email) {
+        throw new UserError('The installation needs at least one admin. Make someone else admin first.', 'invalid', 'admin.last');
+      }
+    }
+    const rows = await tx.query('UPDATE users SET is_admin = $2 WHERE email = $1 RETURNING id', [email, input.admin]);
+    if (!rows.length) throw new UserError(`Nobody has the email ${input.email}.`, 'invalid', 'person.not_found', { p1: input.email });
+  });
 }
 
 /** Emails of installation admins and of each organization's admins, for the command line. */
@@ -123,17 +133,18 @@ export async function addOrganizationAdmin(db: Db, input: { organization: string
 
 export async function removeOrganizationAdmin(db: Db, input: { organization: string; email: string }) {
   const org = await organizationBySlug(db, input.organization);
-  const admins = await db.query<{ email: string }>(
-    'SELECT u.email FROM organization_admins a JOIN users u ON u.id = a.user_id WHERE a.organization_id = $1',
-    [org.id],
-  );
   const email = normalizeEmail(input.email);
-  if (!admins.some((a) => a.email === email)) throw new UserError(`${email} is not an admin of "${org.slug}".`, 'not_found', 'org.admin_not_found', { p1: email, p2: org.slug });
-  if (admins.length === 1) throw new UserError('An organization needs at least one admin. Add another one first.', 'invalid', 'org.last_admin');
-  await db.query('DELETE FROM organization_admins WHERE organization_id = $1 AND user_id = (SELECT id FROM users WHERE email = $2)', [
-    org.id,
-    email,
-  ]);
+  await db.transaction(async (tx) => {
+    // The organization's row is locked so two admins removing each other take turns.
+    await tx.query('SELECT id FROM organizations WHERE id = $1 FOR UPDATE', [org.id]);
+    const admins = await tx.query<{ email: string }>(
+      'SELECT u.email FROM organization_admins a JOIN users u ON u.id = a.user_id WHERE a.organization_id = $1',
+      [org.id],
+    );
+    if (!admins.some((a) => a.email === email)) throw new UserError(`${email} is not an admin of "${org.slug}".`, 'not_found', 'org.admin_not_found', { p1: email, p2: org.slug });
+    if (admins.length === 1) throw new UserError('An organization needs at least one admin. Add another one first.', 'invalid', 'org.last_admin');
+    await tx.query('DELETE FROM organization_admins WHERE organization_id = $1 AND user_id = (SELECT id FROM users WHERE email = $2)', [org.id, email]);
+  });
 }
 
 // ---------------------------------------------------------------- invitations
@@ -315,40 +326,51 @@ export async function acceptInvitation(
   if (inv.accepted_at) throw new UserError('This invitation was already used.', 'invalid', 'invite.used');
   if (new Date(inv.expires_at).getTime() <= Date.now()) throw new UserError('This invitation expired. Ask for a new one.', 'invalid', 'invite.expired');
 
-  let userId: string;
+  let hash: string | undefined;
   if ('userId' in as) {
     if (as.email.toLowerCase() !== inv.email) {
       throw new UserError(`This invitation is for ${inv.email}. Sign out and sign in with that email to accept it.`, 'forbidden', 'invite.wrong_account', { p1: inv.email });
     }
-    userId = as.userId;
   } else {
     const existing = await db.query('SELECT 1 FROM users WHERE email = $1', [inv.email]);
     if (existing.length) throw new UserError(`There is already an account for ${inv.email}. Sign in to accept the invitation.`, 'invalid', 'invite.account_exists', { p1: inv.email });
-    if (as.password.length < MIN_PASSWORD_LENGTH) throw new UserError(`The password needs at least ${MIN_PASSWORD_LENGTH} characters.`, 'invalid', 'password.short', { p1: MIN_PASSWORD_LENGTH });
-    // Hash before taking the invitation, so a slow hash never leaves it half used.
-    const hash = await hashPassword(as.password);
-    userId = (await createUser(db, { email: inv.email, name: as.name })).id;
-    await db.query('UPDATE users SET password_hash = $2 WHERE id = $1', [userId, hash]);
+    checkPassword(as.password);
+    // Hashing takes a moment: it happens before the transaction, which then only writes.
+    hash = await hashPassword(as.password);
   }
 
-  // Only one acceptance wins, even with two tabs.
-  const taken = await db.query('UPDATE invitations SET accepted_at = now() WHERE id = $1 AND accepted_at IS NULL RETURNING id', [inv.id]);
-  if (!taken.length) throw new UserError('This invitation was already used.', 'invalid', 'invite.used');
-
-  if (inv.kind === 'team') {
-    await db.query(
-      `INSERT INTO team_members (team_id, user_id, role) VALUES ($1, $2, $3)
-       ON CONFLICT (team_id, user_id) DO UPDATE SET role = EXCLUDED.role`,
-      [inv.team_id, userId, inv.role],
+  // One transaction: the account, the invitation taken and the membership all happen, or none.
+  return db.transaction(async (tx) => {
+    // Only one acceptance wins, even with two tabs; one withdrawn or expired meanwhile no longer counts.
+    const taken = await tx.query(
+      'UPDATE invitations SET accepted_at = now() WHERE id = $1 AND accepted_at IS NULL AND revoked_at IS NULL AND expires_at > now() RETURNING id',
+      [inv.id],
     );
-    await db.query('UPDATE users SET last_team_id = $2 WHERE id = $1', [userId, inv.team_id]);
-  } else {
-    await db.query('INSERT INTO organization_admins (organization_id, user_id) VALUES ($1, $2) ON CONFLICT DO NOTHING', [
-      inv.organization_id,
-      userId,
-    ]);
-  }
-  return { userId, teamId: inv.team_id };
+    if (!taken.length) throw new UserError('This invitation was already used.', 'invalid', 'invite.used');
+    let userId: string;
+    if ('userId' in as) userId = as.userId;
+    else {
+      userId = (await createUser(tx, { email: inv.email, name: as.name })).id;
+      await tx.query('UPDATE users SET password_hash = $2 WHERE id = $1', [userId, hash]);
+    }
+    if (inv.kind === 'team') {
+      const current = await tx.query<{ role: Role }>('SELECT role FROM team_members WHERE team_id = $1 AND user_id = $2', [inv.team_id, userId]);
+      // An invitation as viewer or editor never takes the lead role away from the team's last lead.
+      if (current[0]?.role === 'lead' && inv.role !== 'lead') await keepOneLead(tx, inv.team_id!, userId);
+      await tx.query(
+        `INSERT INTO team_members (team_id, user_id, role) VALUES ($1, $2, $3)
+         ON CONFLICT (team_id, user_id) DO UPDATE SET role = EXCLUDED.role`,
+        [inv.team_id, userId, inv.role],
+      );
+      await tx.query('UPDATE users SET last_team_id = $2 WHERE id = $1', [userId, inv.team_id]);
+    } else {
+      await tx.query('INSERT INTO organization_admins (organization_id, user_id) VALUES ($1, $2) ON CONFLICT DO NOTHING', [
+        inv.organization_id,
+        userId,
+      ]);
+    }
+    return { userId, teamId: inv.team_id };
+  });
 }
 
 // ------------------------------------------------------------- password reset
@@ -374,21 +396,13 @@ export async function createPasswordReset(
   return { token, email: user.email, expiresAt };
 }
 
-/** Brake on recovery emails: a few per address and hour. */
-const resetRequests = new Map<string, number[]>();
-const RESETS_PER_HOUR = 3;
+/** Brake on recovery emails: three per address and hour, in a bounded map. */
+const resetRequests = new Limiter(3, 3_600_000);
 
 export function allowResetRequest(email: string): boolean {
   const key = email.trim().toLowerCase();
-  const now = Date.now();
-  const recent = (resetRequests.get(key) ?? []).filter((t) => now - t < 3_600_000);
-  if (recent.length >= RESETS_PER_HOUR) {
-    resetRequests.set(key, recent);
-    return false;
-  }
-  recent.push(now);
-  resetRequests.set(key, recent);
-  return true;
+  if (!key || key.length > MAX_EMAIL_LENGTH) return false;
+  return resetRequests.take(key);
 }
 
 export async function readPasswordReset(db: Db, token: string): Promise<{ email: string } | null> {
@@ -403,14 +417,18 @@ export async function readPasswordReset(db: Db, token: string): Promise<{ email:
 
 /** Sets the new password and closes the person's open sessions. */
 export async function resetPassword(db: Db, token: string, password: string): Promise<{ email: string }> {
-  if (password.length < MIN_PASSWORD_LENGTH) throw new UserError(`The password needs at least ${MIN_PASSWORD_LENGTH} characters.`, 'invalid', 'password.short', { p1: MIN_PASSWORD_LENGTH });
+  checkPassword(password);
   const found = await readPasswordReset(db, token);
   if (!found) throw new UserError('This link does not work anymore. Ask for a new one.', 'invalid', 'reset.invalid');
-  const taken = await db.query(
-    'UPDATE password_resets SET used_at = now() WHERE token_hash = $1 AND used_at IS NULL AND expires_at > now() RETURNING id',
-    [hashToken(token)],
-  );
-  if (!taken.length) throw new UserError('This link does not work anymore. Ask for a new one.', 'invalid', 'reset.invalid');
-  await setPassword(db, { email: found.email, password });
+  // Hashing takes a moment: it happens first, so the link is never used up by a password that was not saved.
+  const hash = await hashPassword(password);
+  await db.transaction(async (tx) => {
+    const taken = await tx.query<{ user_id: string }>(
+      'UPDATE password_resets SET used_at = now() WHERE token_hash = $1 AND used_at IS NULL AND expires_at > now() RETURNING user_id',
+      [hashToken(token)],
+    );
+    if (!taken[0]) throw new UserError('This link does not work anymore. Ask for a new one.', 'invalid', 'reset.invalid');
+    await storePasswordHash(tx, { id: taken[0].user_id, email: found.email }, hash);
+  });
   return found;
 }

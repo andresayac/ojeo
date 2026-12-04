@@ -17,11 +17,11 @@ describe('configuration', () => {
     expect(c.publicUrl).toBe('https://dashboards.example.com');
   });
 
-  it('keeps explicit host names, and needs no list on localhost', () => {
-    expect(loadConfig({ HOST: '0.0.0.0', ALLOWED_HOSTS: 'a.example.com, b.example.com', SECRET_KEY: KEY }).allowedHosts).toEqual([
-      'a.example.com',
-      'b.example.com',
-    ]);
+  it('adds extra host names to the defaults, and needs no list on localhost', () => {
+    // ALLOWED_HOSTS adds names: the public address and localhost (the container's health check) keep answering.
+    expect(
+      loadConfig({ HOST: '0.0.0.0', PUBLIC_URL: 'https://dash.example.com', ALLOWED_HOSTS: 'A.example.com, b.example.com:8443', SECRET_KEY: KEY }).allowedHosts,
+    ).toEqual(['dash.example.com', 'localhost', '127.0.0.1', 'a.example.com', 'b.example.com']);
     expect(loadConfig({ HOST: '127.0.0.1', SECRET_KEY: KEY }).allowedHosts).toBeUndefined();
     expect(loadConfig({ HOST: '0.0.0.0', SECRET_KEY: KEY }).allowedHosts).toEqual(['localhost', '127.0.0.1']);
   });
@@ -65,7 +65,13 @@ describe('first installation admin', () => {
     expect(admin[0]).toEqual({ is_admin: true, name: 'Root' });
   });
 
-  it('promotes an existing person and stays quiet once they have a password', async () => {
+  it('promotes an existing person only while the installation has no admin, then stays quiet', async () => {
+    // root@demo.com is an admin already: a revoked or replaced ADMIN_EMAIL is not promoted again.
+    const refused = await ensureInstallationAdmin(world.db, { admin: { email: 'ana@demo.com' }, publicUrl: 'http://x' });
+    expect(refused[0]).toMatch(/not an installation admin and the installation already has some/);
+    expect((await world.db.query<{ is_admin: boolean }>('SELECT is_admin FROM users WHERE email = $1', ['ana@demo.com']))[0]?.is_admin).toBe(false);
+
+    await world.db.query('UPDATE users SET is_admin = false');
     const lines = await ensureInstallationAdmin(world.db, { admin: { email: 'ana@demo.com' }, publicUrl: 'http://x' });
     expect(lines).toEqual(['ana@demo.com is now an installation admin.']);
     expect(await ensureInstallationAdmin(world.db, { admin: { email: 'ana@demo.com' }, publicUrl: 'http://x' })).toEqual([]);

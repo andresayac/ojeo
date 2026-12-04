@@ -4,6 +4,7 @@ import { hashToken } from './crypto.js';
 import type { Db } from './db.js';
 import { UserError } from './errors.js';
 import { hashPassword, verifyPassword } from './sessions.js';
+import { Limiter, MAX_PASSWORD_LENGTH } from './limiter.js';
 
 /**
  * Share links: a published dashboard opens, read-only and with its filters,
@@ -141,21 +142,23 @@ export async function countShareUse(db: Db, linkId: string) {
 // ---- passwords --------------------------------------------------------------
 
 const unlocked = new Map<string, { linkId: string; expires: number }>();
-const failures = new Map<string, { count: number; since: number }>();
+/**
+ * Password attempts per link. Each attempt counts when it starts, before the
+ * password is checked, so guesses sent all at once get no more tries than
+ * guesses sent one by one.
+ */
+const attempts = new Limiter(MAX_FAILURES, FAILURE_WINDOW_MS);
 
 /** Checks a link's password and returns a key that keeps it open in this browser for a while. */
 export async function unlockShareLink(link: ShareLinkRow, password: string): Promise<string> {
   if (!link.password_hash) return '';
-  const f = failures.get(link.id);
-  if (f && Date.now() - f.since < FAILURE_WINDOW_MS && f.count >= MAX_FAILURES) {
+  if (password.length > MAX_PASSWORD_LENGTH || !attempts.take(link.id)) {
     throw new UserError('Too many wrong passwords. Try again in a few minutes.', 'invalid', 'share.locked');
   }
   if (!(await verifyPassword(password, link.password_hash))) {
-    const fresh = !f || Date.now() - f.since >= FAILURE_WINDOW_MS;
-    failures.set(link.id, { count: fresh ? 1 : f.count + 1, since: fresh ? Date.now() : f.since });
     throw new UserError('That is not the password of this link.', 'invalid', 'share.wrong_password');
   }
-  failures.delete(link.id);
+  attempts.clear(link.id);
   const key = randomBytes(24).toString('base64url');
   unlocked.set(key, { linkId: link.id, expires: Date.now() + UNLOCK_MS });
   if (unlocked.size > 5_000) {

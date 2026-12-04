@@ -20,7 +20,18 @@ export interface MailLocale {
 }
 
 export function createSmtpMailer(options: { smtpUrl: string; from: string }): Mailer {
-  const transport = createTransport(options.smtpUrl);
+  // A mail server that does not answer gives up after 10 seconds, not nodemailer's two minutes:
+  // inviting someone waits for it.
+  // (nodemailer reads these options from the address's query; settings already in SMTP_URL win.)
+  const url = new URL(options.smtpUrl);
+  for (const [key, value] of [
+    ['connectionTimeout', '10000'],
+    ['greetingTimeout', '10000'],
+    ['socketTimeout', '20000'],
+  ] as const) {
+    if (!url.searchParams.has(key)) url.searchParams.set(key, value);
+  }
+  const transport = createTransport(url.toString());
   return {
     async send(message) {
       await transport.sendMail({ from: options.from, to: message.to, subject: message.subject, text: message.text });

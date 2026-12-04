@@ -26,7 +26,8 @@ export function toCsv(columns: { name: string }[], rows: unknown[][], locale: st
     if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`;
     return quote(s);
   };
-  const lines = [columns.map((c) => quote(c.name)).join(sep), ...rows.map((r) => r.map(cell).join(sep))];
+  // Headers come from query aliases and page settings: they get the same formula guard as cells.
+  const lines = [columns.map((c) => cell(c.name)).join(sep), ...rows.map((r) => r.map(cell).join(sep))];
   return `﻿${lines.join('\r\n')}\r\n`;
 }
 

@@ -2,7 +2,7 @@ import type { Hono } from 'hono';
 import { audit } from '../audit.js';
 import { UserError } from '../errors.js';
 import { deleteCookie, getCookie } from 'hono/cookie';
-import { createOrganization, createTeam, issueToken, listTokens, revokeToken, setMember } from '../admin.js';
+import { createOrganization, createTeam, issueToken, listTokens, revokeToken } from '../admin.js';
 import {
   acceptInvitation,
   addOrganizationAdmin,
@@ -40,6 +40,9 @@ import {
 } from '../shares.js';
 import { TouchEditSchema } from '../dashboards/touch.js';
 
+/** Routes that do not act on the active team, so a window showing another team may call them. */
+const TEAM_FREE_PATH = /^\/api\/(auth|shared|me|invitations|setup|admin)(\/|$)/;
+
 /** JSON API used by the web app. Every call is scoped to the session's active team. */
 
 export interface ApiOptions {
@@ -64,10 +67,32 @@ export function apiRoutes(root: Hono, services: McpServices, options: ApiOptions
       if (!origin || (origin !== own && !allowedOrigins.has(origin))) {
         return c.json({ error: 'Cross-site request refused.' }, 403);
       }
+      // A body that says it is JSON and is not is refused, instead of being read as
+      // empty: a cut-off request must not turn settings off or clear them.
+      if ((c.req.header('content-type') ?? '').includes('application/json')) {
+        const text = await c.req.text();
+        if (text.trim()) {
+          try {
+            JSON.parse(text);
+          } catch {
+            return c.json({ error: 'The request body is not valid JSON.', code: 'request.bad_json' }, 400);
+          }
+        }
+      }
     }
     const token = getCookie(c, SESSION_COOKIE);
-    const session = token ? await readSession(db, token) : null;
+    const session = token && token.length <= 100 ? await readSession(db, token) : null;
     if (session) c.set('session', session);
+    // The active team lives on the session, shared by every window of the browser.
+    // A window that still shows another team says which one it means; it is told
+    // instead of acting on a team it is not showing.
+    const shown = c.req.header('x-team');
+    if (shown && session && !TEAM_FREE_PATH.test(c.req.path)) {
+      const active = session.principal ? `${session.principal.organizationSlug}/${session.principal.teamSlug}` : '';
+      if (shown !== active) {
+        return c.json({ error: 'Your active team changed in another window. The page reloads with that team.', code: 'team.changed' }, 409);
+      }
+    }
     await next();
   });
 
@@ -77,10 +102,14 @@ export function apiRoutes(root: Hono, services: McpServices, options: ApiOptions
     const b = await body(c);
     const email = typeof b['email'] === 'string' ? b['email'] : '';
     const password = typeof b['password'] === 'string' ? b['password'] : '';
-    const result = email && password ? await signIn(db, email, password) : null;
-    if (!result) return c.json({ error: 'Wrong email or password.' }, 401);
-    setSessionCookie(c, result, secure);
-    return c.json({ ok: true });
+    try {
+      const result = email && password ? await signIn(db, email, password) : null;
+      if (!result) return c.json({ error: 'Wrong email or password.' }, 401);
+      setSessionCookie(c, result, secure);
+      return c.json({ ok: true });
+    } catch (err) {
+      return fail(c, err);
+    }
   });
 
   /** Public: whether this installation sends email, so the sign-in page offers recovery. */
@@ -183,17 +212,16 @@ export function apiRoutes(root: Hono, services: McpServices, options: ApiOptions
       }
       if (s.teams.length) throw new UserError('You already work in a team.', 'invalid', 'setup.done');
       const b = await body(c);
-      const org = await createOrganization(db, { name: str(b, 'organization') ?? '' });
-      await addOrganizationAdmin(db, { organization: org.slug, email: s.email });
-      const team = await createTeam(db, { organization: org.slug, name: str(b, 'team') ?? '' });
-      await setMember(db, { team: `${org.slug}/${team.slug}`, email: s.email, role: 'lead' });
-      const ids = await db.query<{ org_id: string; team_id: string }>(
-        'SELECT o.id AS org_id, t.id AS team_id FROM teams t JOIN organizations o ON o.id = t.organization_id WHERE o.slug = $1 AND t.slug = $2',
-        [org.slug, team.slug],
-      );
-      const { org_id: organizationId, team_id: teamId } = ids[0]!;
-      await db.query('UPDATE sessions SET active_team_id = $2 WHERE id = $1', [s.sessionId, teamId]);
-      await db.query('UPDATE users SET last_team_id = $2 WHERE id = $1', [s.userId, teamId]);
+      // All of it or nothing: a refused team name must not leave an organization behind.
+      const { org, team, organizationId, teamId } = await db.transaction(async (tx) => {
+        const org = await createOrganization(tx, { name: str(b, 'organization') ?? '' });
+        await addOrganizationAdmin(tx, { organization: org.slug, email: s.email });
+        const team = await createTeam(tx, { organization: org.slug, name: str(b, 'team') ?? '' });
+        await tx.query('INSERT INTO team_members (team_id, user_id, role) VALUES ($1, $2, $3)', [team.id, s.userId, 'lead']);
+        await tx.query('UPDATE sessions SET active_team_id = $2 WHERE id = $1', [s.sessionId, team.id]);
+        await tx.query('UPDATE users SET last_team_id = $2 WHERE id = $1', [s.userId, team.id]);
+        return { org, team, organizationId: org.id, teamId: team.id };
+      });
       await audit(db, { organizationId, teamId, actorId: s.userId, action: 'setup', target: `${org.slug}/${team.slug}`, details: { organization: org.name, team: team.name } });
       return c.json({ organization: org.slug, team: `${org.slug}/${team.slug}` });
     } catch (err) {
@@ -462,7 +490,8 @@ export function apiRoutes(root: Hono, services: McpServices, options: ApiOptions
       const d = await ctx.dashboards.forSharing(c.req.param('name'));
       const who = ctx.session.principal!;
       const b = await body(c);
-      const days = Number(b['expires_days']);
+      // Only a number counts: null, "" or false would read as 0, "until revoked".
+      const days = typeof b['expires_days'] === 'number' ? b['expires_days'] : Number.NaN;
       const link = await createShareLink(db, who, d.id, {
         expiresDays: Number.isInteger(days) ? days : -1,
         password: str(b, 'password'),

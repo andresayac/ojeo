@@ -4,7 +4,8 @@ import { newToken, type SecretBox } from './crypto.js';
 import { UserError } from './errors.js';
 import type { ConnectionSettings } from './connectors/types.js';
 import type { PluginRegistry } from './plugins.js';
-import { hashPassword } from './sessions.js';
+import { clearSignInBrake, hashPassword } from './sessions.js';
+import { MAX_EMAIL_LENGTH, MAX_PASSWORD_LENGTH } from './limiter.js';
 
 /**
  * Administration of organizations, teams, areas, people, tokens, connections
@@ -16,19 +17,41 @@ export const ROLES: readonly Role[] = ['lead', 'editor', 'viewer'];
 
 const SLUG = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const CONNECTION_NAME = /^[a-z0-9][a-z0-9_-]{0,47}$/;
-const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+/** Dots split the domain, so each part of the pattern has one way to match: checking stays linear. */
+export const EMAIL = /^[^\s@]+@[^\s@.]+(?:\.[^\s@.]+)+$/;
 export const MIN_PASSWORD_LENGTH = 10;
+/** Longest name of a person, organization, team or area. */
+export const MAX_NAME_LENGTH = 120;
+
+/** True for an email address the platform accepts (it also bounds the length before matching). */
+export function isEmail(email: string): boolean {
+  return email.length <= MAX_EMAIL_LENGTH && EMAIL.test(email);
+}
 
 export const CONNECTION_DEFAULTS = { timeoutMs: 60_000, maxRows: 10_000, maxConcurrent: 4 };
 
-export function slugify(text: string): string {
-  return text
+/**
+ * An id from a name: lower-case Latin letters, digits and hyphens. A name with
+ * none of them (營銷, Продажи) gets `fallback` with a few random characters.
+ */
+export function slugify(text: string, fallback = 'item'): string {
+  const slug = text
     .normalize('NFD')
     .replace(/[̀-ͯ]/g, '')
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 48);
+    .slice(0, 48)
+    .replace(/^-+|-+$/g, '');
+  return slug || `${fallback}-${randomUUID().slice(0, 6)}`;
+}
+
+function checkName(name: string, what: string, code: string): string {
+  const trimmed = name.trim();
+  if (!trimmed) throw new UserError(`The ${what} needs a name.`, 'invalid', code);
+  if (trimmed.length > MAX_NAME_LENGTH) {
+    throw new UserError(`The name is too long (at most ${MAX_NAME_LENGTH} characters).`, 'invalid', 'name.too_long', { p1: MAX_NAME_LENGTH });
+  }
+  return trimmed;
 }
 
 function isUniqueViolation(err: unknown): boolean {
@@ -75,9 +98,8 @@ async function isMember(db: Db, teamId: string, userId: string): Promise<boolean
 }
 
 export async function createOrganization(db: Db, input: { name: string; slug?: string }) {
-  const name = input.name.trim();
-  if (!name) throw new UserError('The organization needs a name.', 'invalid', 'org.name_required');
-  const slug = checkSlug(input.slug ?? slugify(name));
+  const name = checkName(input.name, 'organization', 'org.name_required');
+  const slug = checkSlug(input.slug ?? slugify(name, 'org'));
   const id = randomUUID();
   try {
     await db.query('INSERT INTO organizations (id, slug, name) VALUES ($1, $2, $3)', [id, slug, name]);
@@ -89,11 +111,10 @@ export async function createOrganization(db: Db, input: { name: string; slug?: s
 }
 
 export async function createTeam(db: Db, input: { organization: string; name: string; slug?: string }) {
-  const name = input.name.trim();
-  if (!name) throw new UserError('The team needs a name.', 'invalid', 'team.name_required');
+  const name = checkName(input.name, 'team', 'team.name_required');
   const orgs = await db.query<{ id: string }>('SELECT id FROM organizations WHERE slug = $1', [input.organization]);
   if (!orgs[0]) throw new UserError(`Organization "${input.organization}" does not exist.`, 'invalid', 'org.not_found', { p1: input.organization });
-  const slug = checkSlug(input.slug ?? slugify(name));
+  const slug = checkSlug(input.slug ?? slugify(name, 'team'));
   const id = randomUUID();
   try {
     await db.query('INSERT INTO teams (id, organization_id, slug, name) VALUES ($1, $2, $3, $4)', [id, orgs[0].id, slug, name]);
@@ -108,8 +129,7 @@ export async function createTeam(db: Db, input: { organization: string; name: st
 export async function renameTeam(db: Db, input: { team: string; slug?: string; name?: string }) {
   const team = await findTeam(db, input.team);
   const slug = input.slug === undefined ? team.slug : checkSlug(input.slug);
-  const name = input.name === undefined ? team.name : input.name.trim();
-  if (!name) throw new UserError('The team needs a name.', 'invalid', 'team.name_required');
+  const name = input.name === undefined ? team.name : checkName(input.name, 'team', 'team.name_required');
   try {
     await db.query('UPDATE teams SET slug = $1, name = $2 WHERE id = $3', [slug, name, team.id]);
   } catch (err) {
@@ -121,9 +141,8 @@ export async function renameTeam(db: Db, input: { team: string; slug?: string; n
 
 export async function createUser(db: Db, input: { email: string; name: string }) {
   const email = input.email.trim().toLowerCase();
-  const name = input.name.trim();
-  if (!EMAIL.test(email)) throw new UserError(`Invalid email: ${input.email}`, 'invalid', 'email.invalid', { p1: input.email });
-  if (!name) throw new UserError('The person needs a name.', 'invalid', 'person.name_required');
+  if (!isEmail(email)) throw new UserError(`Invalid email: ${input.email.slice(0, 80)}`, 'invalid', 'email.invalid', { p1: input.email.slice(0, 80) });
+  const name = checkName(input.name, 'person', 'person.name_required');
   const id = randomUUID();
   try {
     await db.query('INSERT INTO users (id, email, name) VALUES ($1, $2, $3)', [id, email, name]);
@@ -134,51 +153,91 @@ export async function createUser(db: Db, input: { email: string; name: string })
   return { id, email, name };
 }
 
-export async function setPassword(db: Db, input: { email: string; password: string }) {
-  if (input.password.length < MIN_PASSWORD_LENGTH) {
+export function checkPassword(password: string): void {
+  if (password.length < MIN_PASSWORD_LENGTH) {
     throw new UserError(`The password needs at least ${MIN_PASSWORD_LENGTH} characters.`, 'invalid', 'password.short', { p1: MIN_PASSWORD_LENGTH });
   }
+  if (password.length > MAX_PASSWORD_LENGTH) {
+    throw new UserError(`The password is too long (at most ${MAX_PASSWORD_LENGTH} characters).`, 'invalid', 'password.long', { p1: MAX_PASSWORD_LENGTH });
+  }
+}
+
+/**
+ * Stores a new password hash. A new password closes every open session and
+ * revokes the person's personal tokens: whoever held the old password, or a
+ * session with it, keeps nothing that still works. Run it inside a transaction.
+ */
+export async function storePasswordHash(tx: Db, user: { id: string; email: string }, hash: string): Promise<void> {
+  await tx.query('UPDATE users SET password_hash = $2 WHERE id = $1', [user.id, hash]);
+  await tx.query('DELETE FROM sessions WHERE user_id = $1', [user.id]);
+  await tx.query('UPDATE api_tokens SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL', [user.id]);
+  clearSignInBrake(user.email);
+}
+
+export async function setPassword(db: Db, input: { email: string; password: string }) {
+  checkPassword(input.password);
   const userId = await findUserId(db, input.email);
-  await db.query('UPDATE users SET password_hash = $2 WHERE id = $1', [userId, await hashPassword(input.password)]);
-  // A new password closes every open session.
-  await db.query('DELETE FROM sessions WHERE user_id = $1', [userId]);
+  // Hashing takes a moment: it happens before the transaction, which then only writes.
+  const hash = await hashPassword(input.password);
+  await db.transaction((tx) => storePasswordHash(tx, { id: userId, email: input.email.trim().toLowerCase() }, hash));
 }
 
 export async function setMember(db: Db, input: { team: string; email: string; role: Role }) {
   if (!ROLES.includes(input.role)) throw new UserError(`The role must be one of: ${ROLES.join(', ')}.`, 'invalid', 'role.invalid', { p1: ROLES.join(', ') });
   const team = await findTeam(db, input.team);
   const userId = await findUserId(db, input.email);
-  if (input.role !== 'lead') await keepOneLead(db, team.id, userId);
-  await db.query(
-    `INSERT INTO team_members (team_id, user_id, role) VALUES ($1, $2, $3)
-     ON CONFLICT (team_id, user_id) DO UPDATE SET role = EXCLUDED.role`,
-    [team.id, userId, input.role],
-  );
+  await db.transaction(async (tx) => {
+    if (input.role !== 'lead') await keepOneLead(tx, team.id, userId);
+    await tx.query(
+      `INSERT INTO team_members (team_id, user_id, role) VALUES ($1, $2, $3)
+       ON CONFLICT (team_id, user_id) DO UPDATE SET role = EXCLUDED.role`,
+      [team.id, userId, input.role],
+    );
+  });
   return { team: `${team.organizationSlug}/${team.slug}`, email: input.email, role: input.role };
 }
 
-/** A team always keeps at least one lead: refuses to demote or remove the last one. */
-async function keepOneLead(db: Db, teamId: string, userId: string) {
-  const leads = await db.query<{ user_id: string }>(`SELECT user_id FROM team_members WHERE team_id = $1 AND role = 'lead'`, [teamId]);
+/**
+ * A team always keeps at least one lead: refuses to demote or remove the last
+ * one. It locks the team's row first, so two leads demoting each other at the
+ * same moment take turns and the second one is refused. Call it in a transaction.
+ */
+export async function keepOneLead(tx: Db, teamId: string, userId: string) {
+  await tx.query('SELECT id FROM teams WHERE id = $1 FOR UPDATE', [teamId]);
+  const leads = await tx.query<{ user_id: string }>(`SELECT user_id FROM team_members WHERE team_id = $1 AND role = 'lead'`, [teamId]);
   if (leads.length === 1 && leads[0]!.user_id === userId) {
     throw new UserError('A team needs at least one lead. Make someone else lead first.', 'invalid', 'team.last_lead');
   }
 }
 
+/**
+ * Takes a person out of a team. What worked through their membership ends for
+ * good, instead of coming back if they are added again: their personal tokens
+ * for the team, the share links they created in it, their areas there, and
+ * invitations for their email to the team that are still open.
+ */
 export async function removeMember(db: Db, input: { team: string; email: string }) {
   const team = await findTeam(db, input.team);
   const userId = await findUserId(db, input.email);
-  await keepOneLead(db, team.id, userId);
-  const rows = await db.query('DELETE FROM team_members WHERE team_id = $1 AND user_id = $2 RETURNING user_id', [team.id, userId]);
-  if (!rows.length) throw new UserError(`${input.email} is not a member of "${input.team}".`, 'invalid', 'member.not_found', { p1: input.email, p2: input.team });
-  await db.query('DELETE FROM area_members WHERE user_id = $1 AND area_id IN (SELECT id FROM areas WHERE team_id = $2)', [userId, team.id]);
+  await db.transaction(async (tx) => {
+    await keepOneLead(tx, team.id, userId);
+    const rows = await tx.query('DELETE FROM team_members WHERE team_id = $1 AND user_id = $2 RETURNING user_id', [team.id, userId]);
+    if (!rows.length) throw new UserError(`${input.email} is not a member of "${input.team}".`, 'invalid', 'member.not_found', { p1: input.email, p2: input.team });
+    await tx.query('DELETE FROM area_members WHERE user_id = $1 AND area_id IN (SELECT id FROM areas WHERE team_id = $2)', [userId, team.id]);
+    await tx.query('UPDATE api_tokens SET revoked_at = now() WHERE user_id = $1 AND team_id = $2 AND revoked_at IS NULL', [userId, team.id]);
+    await tx.query('UPDATE share_links SET revoked_at = now() WHERE created_by = $1 AND team_id = $2 AND revoked_at IS NULL', [userId, team.id]);
+    await tx.query(
+      `UPDATE invitations SET revoked_at = now()
+        WHERE team_id = $1 AND email = $2 AND accepted_at IS NULL AND revoked_at IS NULL`,
+      [team.id, input.email.trim().toLowerCase()],
+    );
+  });
 }
 
 export async function createArea(db: Db, input: { team: string; name: string; slug?: string }) {
   const team = await findTeam(db, input.team);
-  const name = input.name.trim();
-  if (!name) throw new UserError('The area needs a name.', 'invalid', 'area.name_required');
-  const slug = checkSlug(input.slug ?? slugify(name));
+  const name = checkName(input.name, 'area', 'area.name_required');
+  const slug = checkSlug(input.slug ?? slugify(name, 'area'));
   try {
     await db.query('INSERT INTO areas (id, team_id, slug, name) VALUES ($1, $2, $3, $4)', [randomUUID(), team.id, slug, name]);
   } catch (err) {
@@ -370,8 +429,7 @@ async function findArea(db: Db, teamId: string, slug: string) {
 export async function renameArea(db: Db, input: { team: string; area: string; name: string }) {
   const team = await findTeam(db, input.team);
   const area = await findArea(db, team.id, input.area);
-  const name = input.name.trim();
-  if (!name) throw new UserError('The area needs a name.', 'invalid', 'area.name_required');
+  const name = checkName(input.name, 'area', 'area.name_required');
   await db.query('UPDATE areas SET name = $2 WHERE id = $1', [area.id, name]);
 }
 
@@ -436,6 +494,11 @@ export function connectionUrl(value: string): string {
   }
   if (url.protocol !== 'http:' && url.protocol !== 'https:') throw new UserError('The address must start with http:// or https://.', 'invalid', 'connection.url_scheme');
   if (url.username || url.password) throw new UserError('Do not put a user or password inside the address.', 'invalid', 'connection.url_credentials');
+  // Link-local addresses hold cloud metadata services (credentials of the machine itself), never a database.
+  const host = url.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+  if (/^169\.254\./.test(host) || /^fe[89ab][0-9a-f]:/.test(host) || host === 'metadata.google.internal' || host === 'fd00:ec2::254') {
+    throw new UserError('That address is reserved for the machine itself, not for a database.', 'invalid', 'connection.url_reserved');
+  }
   return url.toString().replace(/\/$/, '');
 }
 
@@ -479,13 +542,14 @@ export async function connectionHealth(db: Db, connectionId: string) {
     errors: number;
     median_ms: number | null;
   }>(
-    `SELECT max(created_at) FILTER (WHERE error IS NULL) AS last_ok_at,
-            max(created_at) FILTER (WHERE error IS NOT NULL) AS last_error_at,
-            count(*) FILTER (WHERE created_at > now() - interval '24 hours')::int AS queries,
-            count(*) FILTER (WHERE created_at > now() - interval '24 hours' AND error IS NOT NULL)::int AS errors,
-            percentile_cont(0.5) WITHIN GROUP (ORDER BY duration_ms)
-              FILTER (WHERE created_at > now() - interval '24 hours' AND error IS NULL) AS median_ms
-       FROM query_log WHERE connection_id = $1`,
+    // The last good and bad queries walk the (connection, time) index from the newest;
+    // the counts read the last day only. Nothing scans the connection's whole history.
+    `SELECT (SELECT created_at FROM query_log WHERE connection_id = $1 AND error IS NULL ORDER BY created_at DESC LIMIT 1) AS last_ok_at,
+            (SELECT created_at FROM query_log WHERE connection_id = $1 AND error IS NOT NULL ORDER BY created_at DESC LIMIT 1) AS last_error_at,
+            count(*)::int AS queries,
+            count(*) FILTER (WHERE error IS NOT NULL)::int AS errors,
+            percentile_cont(0.5) WITHIN GROUP (ORDER BY duration_ms) FILTER (WHERE error IS NULL) AS median_ms
+       FROM query_log WHERE connection_id = $1 AND created_at > now() - interval '24 hours'`,
     [connectionId],
   );
   const iso = (v: Date | string | null | undefined) => (v ? new Date(v).toISOString() : null);
