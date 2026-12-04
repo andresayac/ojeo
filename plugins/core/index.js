@@ -1,5 +1,5 @@
 /*
- * Core components: pt-kpi, pt-bar-chart, pt-line-chart and pt-table.
+ * Core components: pt-kpi, pt-bar-chart, pt-line-chart, pt-table and pt-tree.
  * Runs inside the sandboxed dashboard frame and uses the same plugin
  * contract as any other plugin: window.platform.defineComponent(tag, { render(ctx) }).
  */

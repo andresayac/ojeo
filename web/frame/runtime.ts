@@ -1,11 +1,13 @@
 /**
  * Runs inside the sandboxed dashboard frame (opaque origin, no network).
- * The parent page sends {type:'render', html, data, filters, theme, locale, tab};
+ * The parent page sends {type:'render', html, data, filters, theme, locale, tab, rev};
  * this script turns the template into DOM and asks plugin components to draw.
  * The frame can only ask the parent for two things: open a detail list
  * ({type:'drill'}) and download a data source ({type:'download'}). In
  * selection mode it also tells the parent what the person clicked
  * ({type:'select'}): which numbered element of the page, and the data it shows.
+ * In edit mode it sends each change ({type:'edit', edit, rev}) with the rev of
+ * the drawing it was made on. A drawing that throws is reported as {type:'error'}.
  */
 import '@fontsource-variable/geist/index.css';
 import '@fontsource/space-grotesk/500.css';
