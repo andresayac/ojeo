@@ -164,8 +164,17 @@ describe('the team file store', () => {
       commaDecimals: false,
       replace: false,
     });
+    // The type is in the code, so the web app translates the whole sentence; the params carry no English word.
     expect(saved.warnings).toEqual([
-      expect.objectContaining({ column: 'day', count: 1, example: '2026-02-30', code: 'import.values_left_empty', message: expect.stringMatching(/1 value\(s\) of "day" could not be read as dates/) }),
+      expect.objectContaining({
+        column: 'day',
+        type: 'dates',
+        count: 1,
+        example: '2026-02-30',
+        code: 'import.values_left_empty.dates',
+        params: { p1: 1, p2: 'day', p4: '2026-02-30' },
+        message: expect.stringMatching(/1 value\(s\) of "day" could not be read as dates/),
+      }),
     ]);
     const thousands = await importTable(world.db, world.files, world.services.pool, ana, {
       table: 'amounts',

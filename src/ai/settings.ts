@@ -105,7 +105,10 @@ interface OrganizationAiRow {
 export interface AiSettingsView {
   configured: boolean;
   key_hint: string | null;
-  model: AiModel;
+  /** The model the organization chose, as stored: it may be one the platform no longer offers. */
+  model: string;
+  /** The platform no longer offers that model: the assistant stops until an admin chooses another one. */
+  model_retired: boolean;
   team_monthly_limit_usd: number;
   updated_at: string | null;
   models: { id: AiModel; label: string }[];
@@ -113,9 +116,28 @@ export interface AiSettingsView {
 
 const MODEL_LIST = (Object.keys(AI_MODELS) as AiModel[]).map((id) => ({ id, label: AI_MODELS[id].label }));
 
-function asModel(value: string): AiModel {
-  return value in AI_MODELS ? (value as AiModel) : DEFAULT_MODEL;
+/**
+ * The id as a model the platform offers, or null when it offers no such
+ * model (any more). Nothing is put in its place: a dearer or different model
+ * is the organization's choice, never a silent default.
+ */
+export function offeredModel(value: string | null | undefined): AiModel | null {
+  return value && Object.hasOwn(AI_MODELS, value) ? (value as AiModel) : null;
 }
+
+/** For people using the assistant: the organization's model is gone until an admin chooses another one. */
+export function retiredModelError(model: string): UserError {
+  return new UserError(
+    `The assistant's model (${model}) is no longer offered. An organization admin needs to choose another one in Administration.`,
+    'invalid',
+    'ai.model_retired',
+    { p1: model },
+  );
+}
+
+/** For the admin saving the settings: the stored model is gone, so one must be chosen. */
+const chooseModel = (model: string) =>
+  new UserError(`The model "${model}" is no longer offered. Choose another one.`, 'invalid', 'ai.choose_model', { p1: model });
 
 async function settingsRow(db: Db, organizationId: string): Promise<OrganizationAiRow | undefined> {
   const rows = await db.query<OrganizationAiRow>('SELECT * FROM organization_ai WHERE organization_id = $1', [organizationId]);
@@ -124,14 +146,25 @@ async function settingsRow(db: Db, organizationId: string): Promise<Organization
 
 export async function readAiSettings(db: Db, organizationId: string): Promise<AiSettingsView> {
   const r = await settingsRow(db, organizationId);
+  const model = r?.model ?? DEFAULT_MODEL;
   return {
     configured: Boolean(r),
     key_hint: r?.key_hint ?? null,
-    model: asModel(r?.model ?? DEFAULT_MODEL),
+    model,
+    model_retired: !offeredModel(model),
     team_monthly_limit_usd: r?.team_monthly_limit_usd ?? DEFAULT_TEAM_LIMIT_USD,
     updated_at: r ? new Date(r.updated_at).toISOString() : null,
     models: MODEL_LIST,
   };
+}
+
+/**
+ * The model an organization chose, and whether the platform still offers it;
+ * null when it has no settings. Server side, without the key.
+ */
+export async function organizationModel(db: Db, organizationId: string): Promise<{ chosen: string; model: AiModel | null } | null> {
+  const rows = await db.query<{ model: string }>('SELECT model FROM organization_ai WHERE organization_id = $1', [organizationId]);
+  return rows[0] ? { chosen: rows[0].model, model: offeredModel(rows[0].model) } : null;
 }
 
 function checkLimit(value: unknown): number {
@@ -161,13 +194,15 @@ export async function saveAiSettings(
   const current = await settingsRow(db, input.organizationId);
   const key = input.apiKey?.trim() ? checkKeyShape(input.apiKey) : undefined;
   if (!current && !key) throw new UserError('Enter the API key.', 'invalid', 'ai.key_required');
-  if (input.model !== undefined && !(input.model in AI_MODELS)) {
-    throw new UserError(`Unknown model "${input.model}".`, 'invalid', 'ai.bad_model', { p1: input.model });
+  const model = input.model ?? current?.model ?? DEFAULT_MODEL;
+  if (!offeredModel(model)) {
+    // The model it had is gone (the form sends it back as it was): it has to choose again, whatever else changes.
+    if (model === current?.model) throw chooseModel(model);
+    throw new UserError(`Unknown model "${model}".`, 'invalid', 'ai.bad_model', { p1: model });
   }
   const limit = input.teamMonthlyLimitUsd === undefined ? (current?.team_monthly_limit_usd ?? DEFAULT_TEAM_LIMIT_USD) : checkLimit(input.teamMonthlyLimitUsd);
   const sealed = key ? box.seal(key) : current!.api_key_sealed;
   const hint = key ? keyHint(key) : current!.key_hint;
-  const model = input.model ?? current?.model ?? DEFAULT_MODEL;
   await db.query(
     `INSERT INTO organization_ai (organization_id, api_key_sealed, key_hint, model, team_monthly_limit_usd, updated_by, updated_at)
      VALUES ($1, $2, $3, $4, $5, $6, now())
@@ -188,11 +223,17 @@ export async function setTeamAiLimit(db: Db, teamId: string, limit: unknown): Pr
   await db.query('UPDATE teams SET ai_monthly_limit_usd = $2 WHERE id = $1', [teamId, value]);
 }
 
-/** The key and model to use for an organization, or null when it has none. Server side only. */
+/**
+ * The key and model to use for an organization, or null when it has none.
+ * Server side only. A model the platform no longer offers stops the
+ * assistant, saying so, until an admin chooses another one.
+ */
 export async function aiCredentials(db: Db, box: SecretBox, organizationId: string): Promise<{ apiKey: string; model: AiModel } | null> {
   const r = await settingsRow(db, organizationId);
   if (!r) return null;
-  return { apiKey: box.open(r.api_key_sealed), model: asModel(r.model) };
+  const model = offeredModel(r.model);
+  if (!model) throw retiredModelError(r.model);
+  return { apiKey: box.open(r.api_key_sealed), model };
 }
 
 // ---------------------------------------------------------------- usage
@@ -203,6 +244,8 @@ const MONTH_START = `(date_trunc('month', now() AT TIME ZONE $2) AT TIME ZONE $2
 export interface TeamUsage {
   /** The organization has a key. */
   enabled: boolean;
+  /** The organization's model is no longer offered: the assistant answers nothing until an admin chooses another one. */
+  model_retired: boolean;
   used_usd: number;
   limit_usd: number;
   /** True when the team follows the organization's limit. */
@@ -210,9 +253,9 @@ export interface TeamUsage {
 }
 
 export async function teamUsage(db: Db, input: { teamId: string; timeZone: string }): Promise<TeamUsage> {
-  const rows = await db.query<{ used: number | null; own: number | null; org: number | null; configured: boolean }>(
+  const rows = await db.query<{ used: number | null; own: number | null; org: number | null; configured: boolean; model: string | null }>(
     `SELECT (SELECT sum(cost_usd) FROM ai_usage WHERE team_id = t.id AND created_at >= ${MONTH_START}) AS used,
-            t.ai_monthly_limit_usd AS own, a.team_monthly_limit_usd AS org, a.organization_id IS NOT NULL AS configured
+            t.ai_monthly_limit_usd AS own, a.team_monthly_limit_usd AS org, a.organization_id IS NOT NULL AS configured, a.model
        FROM teams t LEFT JOIN organization_ai a ON a.organization_id = t.organization_id
       WHERE t.id = $1`,
     [input.teamId, input.timeZone],
@@ -221,6 +264,7 @@ export async function teamUsage(db: Db, input: { teamId: string; timeZone: strin
   const own = r?.own ?? null;
   return {
     enabled: Boolean(r?.configured),
+    model_retired: Boolean(r?.configured) && !offeredModel(r?.model),
     used_usd: Number(r?.used ?? 0),
     limit_usd: own ?? r?.org ?? DEFAULT_TEAM_LIMIT_USD,
     default_limit: own === null,

@@ -1,6 +1,8 @@
 import Anthropic from '@anthropic-ai/sdk';
 import { audit } from '../audit.js';
 import type {
+  BetaContentBlock,
+  BetaInputTransformation,
   BetaMessage,
   BetaMessageParam,
   BetaMessageStreamParams,
@@ -31,7 +33,17 @@ import {
   SUBMIT_ANALYSIS_TOOL,
   type AnalysisAnswer,
 } from './analysis.js';
-import { AI_MODELS, costOf, recordUsage, teamUsage, type AiModel } from './settings.js';
+import {
+  AI_MODELS,
+  costOf,
+  DEFAULT_MODEL,
+  offeredModel,
+  organizationModel,
+  recordUsage,
+  retiredModelError,
+  teamUsage,
+  type AiModel,
+} from './settings.js';
 import {
   CREATE_SYSTEM_PROMPT,
   PLANNING_BUDGET,
@@ -85,7 +97,40 @@ const BETAS = {
   binding: 'thinking-binding-controls-2026-08-01',
   /** A declined request is retried by the API on the recommended fallback model. */
   fallback: 'server-side-fallback-2026-07-01',
+  /** Old tool results are cleared from what the model reads once a conversation is long (server side: the stored conversation stays as sent). */
+  contextEditing: 'context-management-2025-06-27',
+  /** What came before is summarized by the API before a conversation outgrows the model's context window. */
+  compaction: 'compact-2026-01-12',
 } as const;
+
+/**
+ * Long conversations. Every turn sends the whole stored conversation, so the
+ * API trims what the model reads instead: past CLEAR_TOOL_RESULTS_AT tokens it
+ * clears old tool results (query rows, dashboard documents read earlier),
+ * keeping the latest ones, in steps of at least CLEAR_AT_LEAST so the cached
+ * conversation is written again rarely; past COMPACT_AT it summarizes what
+ * came before, well inside the 1M-token window and leaving room for a whole
+ * dashboard document. Neither edits the stored conversation: the API applies
+ * them to its own copy, and preserved reasoning stays valid.
+ */
+export const CLEAR_TOOL_RESULTS_AT = 150_000;
+const CLEAR_AT_LEAST = 50_000;
+/** Tool calls whose results are kept when older ones are cleared. */
+const KEEP_TOOL_USES = 6;
+/** Tools whose results are instructions or reference the model goes on following: never cleared. */
+const KEEP_RESULTS_OF = ['get_workspace', 'read_guide', 'get_dashboard_guide', 'list_components'];
+export const COMPACT_AT = 400_000;
+/** A conversation whose request reaches this many tokens is long: the person is told, once a turn. */
+export const LONG_CONVERSATION_TOKENS = 150_000;
+
+/** How many tokens a request was, as sent: what the model read plus the old tool results the API cleared from it. */
+export function requestTokens(message: Pick<BetaMessage, 'usage' | 'context_management'>): number {
+  const u = message.usage;
+  const cleared = (message.context_management?.applied_edits ?? []).reduce((n, e) => n + ('cleared_input_tokens' in e ? e.cleared_input_tokens : 0), 0);
+  return (u.input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0) + cleared;
+}
+
+const CONTEXT_FULL = 'This conversation has grown too long for the assistant. Start a new conversation to go on, and tell it what to pick up from this one.';
 
 /** What the web app receives while a turn runs. */
 export type ChatEvent =
@@ -101,57 +146,113 @@ export type ChatEvent =
   | { type: 'change'; dashboard: string; title: string; from: number; to: number; blocks: BlockChanges }
   | { type: 'usage'; used_usd: number; limit_usd: number }
   | { type: 'notice'; code: NoticeCode; message: string }
-  | { type: 'error'; code: string; message: string }
+  /** params: the values in the message, for the web app's translation (as in the API's errors). */
+  | { type: 'error'; code: string; message: string; params?: Record<string, string | number> }
   | { type: 'done'; turn: number };
 
-export type NoticeCode = 'refusal' | 'limit' | 'max_steps' | 'truncated' | 'stopped' | 'fallback' | 'budget';
+export type NoticeCode =
+  | 'refusal'
+  | 'limit'
+  | 'max_steps'
+  | 'truncated'
+  | 'stopped'
+  | 'fallback'
+  | 'budget'
+  | 'model_changed'
+  | 'long_conversation'
+  | 'compacted'
+  | 'context_full';
 
 export interface StreamHandlers {
   onBlock(kind: 'text' | 'progress' | 'tool', block: { id?: string; name?: string }): void;
   onText(delta: string): void;
   onThinking(delta: string): void;
-  /** The usage so far, as the stream reports it: billed even when the call is stopped or breaks off. */
+  /**
+   * The usage so far: billed even when the call is stopped or breaks off. The
+   * API reports the final output count only at the end, so for a call that
+   * does not finish the last value is an estimate from what streamed.
+   */
   onUsage?(usage: BetaUsage): void;
 }
 
 /** One streamed model call. Replaced by a fake in tests. */
 export type ModelCall = (params: BetaMessageStreamParams, on: StreamHandlers, signal: AbortSignal) => Promise<BetaMessage>;
 
+/** Output tokens that many streamed characters stand for, roughly: about three characters a token. */
+export const streamedTokens = (chars: number) => Math.ceil(chars / 3);
+
+/**
+ * The usage of a call that did not finish: what the API reported (its input
+ * and cache counts are final from the start), with the output counted as the
+ * larger of the reported count and an estimate from the characters streamed.
+ * Hidden reasoning streams no text, so the estimate is a lower bound.
+ */
+export function unfinishedUsage(reported: BetaUsage, streamedChars: number): BetaUsage {
+  return { ...reported, output_tokens: Math.max(reported.output_tokens ?? 0, streamedTokens(streamedChars)) };
+}
+
 /** The real model: Claude through the official SDK, with the organization's key. */
 export function anthropicModel(apiKey: string): ModelCall {
-  const client = new Anthropic({ apiKey, maxRetries: 2 });
+  return streamingModel(new Anthropic({ apiKey, maxRetries: 2 }));
+}
+
+/** Streams each model call through this client: the web app gets every block as it starts, and the loop the usage as it grows. */
+export function streamingModel(client: Anthropic): ModelCall {
   return async (params, on, signal) => {
     const stream = client.beta.messages.stream(params, { signal });
     let usage: BetaUsage | null = null;
+    /** Characters of text, progress notes and tool input received, for a call that does not finish. */
+    let streamed = 0;
     stream.on('streamEvent', (event) => {
-      if (event.type === 'message_start') {
-        usage = { ...event.message.usage };
-        on.onUsage?.(usage);
-        return;
+      switch (event.type) {
+        case 'message_start':
+          usage = { ...event.message.usage };
+          on.onUsage?.(usage);
+          return;
+        case 'message_delta': {
+          if (!usage) return;
+          // Counts in message_delta are totals so far; missing ones keep their earlier value.
+          const delta = Object.fromEntries(Object.entries(event.usage).filter(([, v]) => v !== null && v !== undefined));
+          usage = { ...usage, ...delta } as BetaUsage;
+          on.onUsage?.(usage);
+          return;
+        }
+        case 'content_block_delta': {
+          const d = event.delta;
+          if (d.type === 'text_delta') streamed += d.text.length;
+          else if (d.type === 'thinking_delta') streamed += d.thinking.length;
+          else if (d.type === 'input_json_delta') streamed += d.partial_json.length;
+          return;
+        }
+        case 'content_block_start': {
+          const block = event.content_block;
+          if (block.type === 'text') on.onBlock('text', {});
+          else if (block.type === 'thinking') on.onBlock('progress', {});
+          else if (block.type === 'tool_use') on.onBlock('tool', { id: block.id, name: block.name });
+          return;
+        }
       }
-      if (event.type === 'message_delta' && usage) {
-        // Counts in message_delta are totals so far; missing ones keep their earlier value.
-        const delta = Object.fromEntries(Object.entries(event.usage).filter(([, v]) => v !== null && v !== undefined));
-        usage = { ...usage, ...delta } as BetaUsage;
-        on.onUsage?.(usage);
-        return;
-      }
-      if (event.type !== 'content_block_start') return;
-      const block = event.content_block;
-      if (block.type === 'text') on.onBlock('text', {});
-      else if (block.type === 'thinking') on.onBlock('progress', {});
-      else if (block.type === 'tool_use') on.onBlock('tool', { id: block.id, name: block.name });
     });
     stream.on('text', (delta) => on.onText(delta));
     stream.on('thinking', (delta) => on.onThinking(delta));
-    return stream.finalMessage();
+    try {
+      return await stream.finalMessage();
+    } catch (err) {
+      // Stopped or broken off: the output so far is estimated from what streamed, since its final count never came.
+      if (usage) on.onUsage?.(unfinishedUsage(usage, streamed));
+      throw err;
+    }
   };
 }
 
-/** Checks a key without spending: reading a model's description needs a valid key. */
+/**
+ * Checks a key without spending: reading a model's description needs a valid
+ * key. Any model the platform offers will do, so a model it no longer offers
+ * is not what decides whether the key works.
+ */
 export async function checkApiKey(apiKey: string, model: string): Promise<{ ok: true } | { ok: false; reason: 'rejected' | 'unreachable' | 'other'; message: string }> {
   try {
-    await new Anthropic({ apiKey, maxRetries: 1, timeout: 15_000 }).models.retrieve(model);
+    await new Anthropic({ apiKey, maxRetries: 1, timeout: 15_000 }).models.retrieve(offeredModel(model) ?? DEFAULT_MODEL);
     return { ok: true };
   } catch (err) {
     if (err instanceof Anthropic.AuthenticationError || err instanceof Anthropic.PermissionDeniedError) {
@@ -300,6 +401,7 @@ const CACHE = { type: 'ephemeral', ttl: '1h' } as const;
 /** The request for one model call. Everything before `messages` is the same on every call. */
 export function buildRequest(model: AiModel, tools: BetaTool[], messages: BetaMessageParam[], system = CHAT_SYSTEM_PROMPT): BetaMessageStreamParams {
   const fallbacks = AI_MODELS[model].fallbacks;
+  const names = new Set(tools.map((t) => t.name));
   return {
     model,
     max_tokens: MAX_TOKENS,
@@ -310,9 +412,76 @@ export function buildRequest(model: AiModel, tools: BetaTool[], messages: BetaMe
     messages,
     // The growing conversation is cached too, so each step only pays for what is new.
     cache_control: CACHE,
-    betas: [BETAS.updates, BETAS.binding, ...(fallbacks ? [BETAS.fallback] : [])],
+    // The same settings on every request, so they never change what is cached.
+    context_management: {
+      edits: [
+        {
+          type: 'clear_tool_uses_20250919',
+          trigger: { type: 'input_tokens', value: CLEAR_TOOL_RESULTS_AT },
+          keep: { type: 'tool_uses', value: KEEP_TOOL_USES },
+          clear_at_least: { type: 'input_tokens', value: CLEAR_AT_LEAST },
+          exclude_tools: KEEP_RESULTS_OF.filter((n) => names.has(n)),
+        },
+        { type: 'compact_20260112', trigger: { type: 'input_tokens', value: COMPACT_AT } },
+      ],
+    },
+    betas: [BETAS.updates, BETAS.binding, BETAS.contextEditing, BETAS.compaction, ...(fallbacks ? [BETAS.fallback] : [])],
     ...(fallbacks ? { fallbacks: 'default' as const } : {}),
   };
+}
+
+/** Calls to tools the API runs itself; their results come back in the same answer. */
+const SERVER_CALLS = new Set<string>(['server_tool_use', 'mcp_tool_use']);
+
+/**
+ * What of an answer goes back to the model, and so is stored. When Claude
+ * declined and the API had another model answer, a `fallback` block marks
+ * each switch, and what the declined attempt wrote before the last switch
+ * must not be echoed: its reasoning, its tool calls and anything else
+ * internal are left out, while its text, the switch points (in place) and
+ * server-tool calls paired with their results stay. Only the tool calls that
+ * remain are run.
+ */
+export function replayable(content: BetaContentBlock[]): BetaContentBlock[] {
+  const boundary = content.findLastIndex((b) => b.type === 'fallback');
+  if (boundary < 0) return content;
+  const before = content.slice(0, boundary);
+  const idOf = (b: BetaContentBlock) => (SERVER_CALLS.has(b.type) ? (b as { id: string }).id : null);
+  const resultOf = (b: BetaContentBlock) => ('tool_use_id' in b && typeof b.tool_use_id === 'string' ? b.tool_use_id : null);
+  const calls = new Set(before.map(idOf).filter((id): id is string => id !== null));
+  const answered = new Set(before.map(resultOf).filter((id): id is string => id !== null));
+  const keep = (b: BetaContentBlock) => {
+    if (b.type === 'text' || b.type === 'fallback' || b.type === 'compaction') return true;
+    const call = idOf(b);
+    if (call !== null) return answered.has(call);
+    const result = resultOf(b);
+    return result !== null && calls.has(result);
+  };
+  return [...before.filter(keep), ...content.slice(boundary)];
+}
+
+/** Why the API dropped reasoning it was sent back, for the log. */
+const DROP_REASONS: Record<string, string> = {
+  prefix_binding_mismatch: 'the conversation before it changed since it was written; stored conversations must only grow, so this is a bug',
+  model_binding_mismatch: 'another model wrote it (a fallback answer or a model change)',
+  organization_binding_mismatch: 'it was written under another Anthropic organization (the API key was replaced by one of another account)',
+  end_user_binding_mismatch: 'it was written for another end user',
+};
+
+/**
+ * A warning for the log when the API reports reasoning it dropped (or let
+ * through although it failed its check), null when there is nothing new. The
+ * request asks the API to drop such blocks instead of failing, which would
+ * otherwise hide that the cached conversation is written again from there.
+ */
+export function droppedReasoningWarning(list: BetaInputTransformation[] | null | undefined, seen: Set<string>): string | null {
+  const fresh = (list ?? []).filter((t) => (t.type === 'thinking_dropped' || t.type === 'thinking_mismatch_allowed') && !seen.has(`${t.type} ${t.path}`));
+  if (!fresh.length) return null;
+  for (const t of fresh) seen.add(`${t.type} ${t.path}`);
+  const lines = fresh.map(
+    (t) => `${t.path} ${t.type === 'thinking_dropped' ? 'dropped' : 'let through although it failed the check'}: ${t.reason} (${DROP_REASONS[t.reason] ?? 'a reason this platform does not know'})`,
+  );
+  return `the API set aside earlier reasoning, and the cached conversation is written again from there: ${lines.join('; ')}`;
 }
 
 function apiErrorEvent(err: unknown): Extract<ChatEvent, { type: 'error' }> {
@@ -324,7 +493,18 @@ function apiErrorEvent(err: unknown): Extract<ChatEvent, { type: 'error' }> {
   if (err instanceof Anthropic.InternalServerError || (err instanceof Anthropic.APIError && err.status === undefined && (err.type === 'overloaded_error' || err.type === 'api_error'))) {
     return { type: 'error', code: 'ai.unavailable', message: 'The API is busy or unavailable. Try again in a minute.' };
   }
+  // The request as a whole is over the API's size limit (32 MB): files and long results add up.
+  if (err instanceof Anthropic.ContentTooLargeError) {
+    console.error('[ai] request too large', err.message);
+    return {
+      type: 'error',
+      code: 'ai.request_too_large',
+      message: 'This conversation is too large to send to the assistant, with its files and long results. Start a new conversation, with fewer or smaller files.',
+    };
+  }
   if (err instanceof Anthropic.BadRequestError) {
+    // More than the model's context window. The API gives this case no code of its own, only these words.
+    if (/prompt is too long/i.test(err.apiMessage ?? err.message)) return { type: 'error', code: 'ai.context_full', message: CONTEXT_FULL };
     console.error('[ai] request refused', err.message);
     return { type: 'error', code: 'ai.bad_request', message: 'The API refused the request. If it happens again, start a new conversation.' };
   }
@@ -345,9 +525,31 @@ function apiErrorEvent(err: unknown): Extract<ChatEvent, { type: 'error' }> {
 export async function runTurn(deps: TurnDeps, input: TurnInput, emit: (e: ChatEvent) => void, signal: AbortSignal): Promise<void> {
   const { services, who, conversations } = deps;
   const conv = input.conversation;
-  const model = conv.model as AiModel;
   const turn = (await conversations.lastTurn(conv.id)) + 1;
   emit({ type: 'turn', turn, conversation: conv.id });
+
+  // A conversation keeps the model it started with, while the platform offers it.
+  let offered = offeredModel(conv.model);
+  if (!offered) {
+    // Its model is gone: it goes on with the organization's current one. The API drops,
+    // unbilled, the earlier reasoning the new model cannot read, and the cache starts
+    // again once, as it would in a new conversation; the person keeps what was said.
+    const current = await organizationModel(services.db, who.organizationId);
+    if (!current?.model) {
+      const err = retiredModelError(current?.chosen ?? conv.model);
+      emit({ type: 'error', code: err.code!, message: err.message, ...(err.params ? { params: err.params } : {}) });
+      emit({ type: 'done', turn });
+      return;
+    }
+    offered = current.model;
+    await conversations.update(conv.id, { model: offered });
+    emit({
+      type: 'notice',
+      code: 'model_changed',
+      message: "This conversation's model is no longer offered, so it goes on with the organization's current model. Earlier reasoning is not carried over.",
+    });
+  }
+  const model: AiModel = offered;
 
   const limitReached = async (): Promise<boolean> => {
     const usage = await teamUsage(services.db, { teamId: who.teamId, timeZone: services.timeZone });
@@ -433,6 +635,10 @@ export async function runTurn(deps: TurnDeps, input: TurnInput, emit: (e: ChatEv
   let messages = [...(await conversations.messages(conv.id)), ...(refs.length ? await conversations.withFiles(conv.id, opening) : opening)];
   /** Tools this turn used and how many times, for the audit log. */
   const toolsUsed = new Map<string, number>();
+  /** Reasoning the API reported setting aside in this turn, each logged once. */
+  const setAside = new Set<string>();
+  /** The person was told in this turn that the conversation is long. */
+  let toldLong = false;
   let retries = 0;
 
   try {
@@ -528,8 +734,24 @@ export async function runTurn(deps: TurnDeps, input: TurnInput, emit: (e: ChatEv
       const cost = costOf(message.usage, model);
       spent += cost.usd;
       await recordUsage(services.db, { organizationId: who.organizationId, teamId: who.teamId, userId: who.userId, conversationId: conv.id, model, cost });
+      const warning = droppedReasoningWarning(message.input_transformations, setAside);
+      if (warning) console.warn(`[ai] conversation ${conv.id}, turn ${turn}: ${warning}`);
       if (message.content.some((b) => b.type === 'fallback')) {
         emit({ type: 'notice', code: 'fallback', message: 'Another model answered this request after the first one declined it.' });
+      }
+      if (message.content.some((b) => b.type === 'compaction')) {
+        emit({
+          type: 'notice',
+          code: 'compacted',
+          message: 'This conversation is so long that its earlier part was summarized for the assistant, and details from it may be lost. For a new topic, start a new conversation.',
+        });
+      } else if (!toldLong && requestTokens(message) >= LONG_CONVERSATION_TOKENS) {
+        toldLong = true;
+        emit({
+          type: 'notice',
+          code: 'long_conversation',
+          message: 'This conversation is getting long: each answer costs more, and older tool results are left out of what the assistant reads. For a new topic, start a new conversation.',
+        });
       }
 
       if (message.stop_reason === 'refusal') {
@@ -537,7 +759,12 @@ export async function runTurn(deps: TurnDeps, input: TurnInput, emit: (e: ChatEv
         emit({ type: 'notice', code: 'refusal', message: 'The model declined this request. Try asking in a different way.' });
         break;
       }
-      const toolUses = message.content.filter((b): b is BetaToolUseBlock => b.type === 'tool_use');
+      // After a fallback, what the declined attempt wrote before the switch is neither sent back nor run.
+      const content = replayable(message.content);
+      for (const b of message.content) {
+        if (b.type === 'tool_use' && !content.includes(b)) emit({ type: 'tool_done', id: b.id, ok: false });
+      }
+      const toolUses = content.filter((b): b is BetaToolUseBlock => b.type === 'tool_use');
       if (message.stop_reason === 'max_tokens' && toolUses.length) {
         // A cut-off tool call can look valid; never run it.
         emit({ type: 'notice', code: 'truncated', message: 'The answer was too long and was cut off. Ask for a smaller change.' });
@@ -546,13 +773,21 @@ export async function runTurn(deps: TurnDeps, input: TurnInput, emit: (e: ChatEv
       // A note sent with this request is stored with the answer to it.
       const noted: BetaMessageParam[] = pendingNote ? [pendingNote] : [];
       pendingNote = null;
-      if (message.stop_reason === 'pause_turn') {
-        await store([...noted, { role: 'assistant', content: message.content }]);
-        messages = [...messages, { role: 'assistant', content: message.content }];
+      if (message.stop_reason === 'model_context_window_exceeded') {
+        // The conversation filled the model's context window during the answer. A cut-off tool call is
+        // never run; a text answer cut short is kept, as with max_tokens.
+        if (!toolUses.length) await store([...noted, { role: 'assistant', content }]);
+        emit({ type: 'notice', code: 'context_full', message: CONTEXT_FULL });
+        break;
+      }
+      // Paused by the API (a long turn, or after summarizing the conversation): sent back as it is to go on.
+      if (message.stop_reason === 'pause_turn' || message.stop_reason === 'compaction') {
+        await store([...noted, { role: 'assistant', content }]);
+        messages = [...messages, { role: 'assistant', content }];
         continue;
       }
       if (!toolUses.length) {
-        await store([...noted, { role: 'assistant', content: message.content }]);
+        await store([...noted, { role: 'assistant', content }]);
         if (message.stop_reason === 'max_tokens') {
           emit({ type: 'notice', code: 'truncated', message: 'The answer was too long and was cut off.' });
         }
@@ -577,7 +812,7 @@ export async function runTurn(deps: TurnDeps, input: TurnInput, emit: (e: ChatEv
       }
       const stepMessages: BetaMessageParam[] = [
         ...noted,
-        { role: 'assistant', content: message.content },
+        { role: 'assistant', content },
         { role: 'user', content: results },
       ];
       await store(stepMessages);
