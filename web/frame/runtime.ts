@@ -106,6 +106,8 @@ export interface ComponentContext {
   toNumber(value: unknown): number | null;
   /** Combines values: sum, avg, min, max, count, first or last (the default, and for unknown names: first). */
   aggregate(values: unknown[], fn?: string): unknown;
+  /** Whether a format is one the platform knows ("num", "money:EUR", "money:currency"…), to refuse a wrong one clearly. */
+  isFormat(format: string): boolean;
   /** Evaluates a condition such as "leads == 0" against one row of data. */
   test(condition: string, row: Record<string, unknown>): boolean;
   /**
@@ -160,6 +162,8 @@ const ALLOWED_TAGS = new Set([
   'header', 'footer', 'article', 'details', 'summary', 'sup', 'sub', 'mark',
 ]);
 const TEMPLATE_ATTRS = new Set(['data-each', 'data-if', 'data-when', 'data-when-style', 'data-block', 'data-width', 'data-tab']);
+/** The class the frame gives every component element (it is not part of the page). */
+const COMPONENT_CLASS = 'pt-component';
 
 /** Text of the components' own controls, by language. */
 const MESSAGES: Record<string, Record<string, string>> = {
@@ -207,6 +211,8 @@ const MESSAGES: Record<string, Record<string, string>> = {
     'chart.bar': 'Bar chart',
     'chart.points': '{n} points, from {from} to {to}',
     'chart.categories': '{n} categories, from {from} to {to}',
+    'chart.onePoint': 'One point, {at}',
+    'chart.oneCategory': 'One category, {at}',
     'chart.series': '{name}: first {first}, last {last}, lowest {min} ({minAt}), highest {max} ({maxAt})',
     'delta.up': 'Up {value}',
     'delta.down': 'Down {value}',
@@ -217,6 +223,11 @@ const MESSAGES: Record<string, Record<string, string>> = {
     'drill.hint': 'Show the rows behind this figure',
     'component.missing': 'The component <{tag}> is not available.',
     'component.failed': 'This component failed to draw: {message}',
+    'attr.column': '{attribute}: "{column}" is not a column of the data source.',
+    'attr.format': '{attribute}: "{format}" is not a format.',
+    'attr.ratio': 'ratios: "{item}" is not valid. Write name=numerator/denominator with columns from totals, e.g. ctr=clicks/impressions*100.',
+    'attr.compare': 'compare: "{item}" is not valid. Write column:previous_column:better, with better up, down or none.',
+    'attr.pair': '{attribute}: "{item}" is not valid. Write pairs separated by a colon, e.g. {example}.',
     'snapshot.empty': 'Nothing is drawn yet.',
     'snapshot.tooBig': 'This page has too many parts ({n}) to save as an image. Save it as PDF, or download its data as CSV.',
     'snapshot.tooTall': 'This page is too long to save as an image. Save it as PDF.',
@@ -266,6 +277,8 @@ const MESSAGES: Record<string, Record<string, string>> = {
     'chart.bar': 'Gráfico de barras',
     'chart.points': '{n} puntos, de {from} a {to}',
     'chart.categories': '{n} categorías, de {from} a {to}',
+    'chart.onePoint': 'Un punto, {at}',
+    'chart.oneCategory': 'Una categoría, {at}',
     'chart.series': '{name}: primero {first}, último {last}, mínimo {min} ({minAt}), máximo {max} ({maxAt})',
     'delta.up': 'Sube {value}',
     'delta.down': 'Baja {value}',
@@ -276,6 +289,11 @@ const MESSAGES: Record<string, Record<string, string>> = {
     'drill.hint': 'Ver las filas que hay detrás de esta cifra',
     'component.missing': 'El componente <{tag}> no está disponible.',
     'component.failed': 'Este componente no se pudo dibujar: {message}',
+    'attr.column': '{attribute}: "{column}" no es una columna de los datos.',
+    'attr.format': '{attribute}: "{format}" no es un formato.',
+    'attr.ratio': 'ratios: "{item}" no es válido. Escribe nombre=numerador/denominador con columnas de totals, p. ej. ctr=clicks/impressions*100.',
+    'attr.compare': 'compare: "{item}" no es válido. Escribe columna:columna_anterior:mejor, con mejor up, down o none.',
+    'attr.pair': '{attribute}: "{item}" no es válido. Escribe pares separados por dos puntos, p. ej. {example}.',
     'snapshot.empty': 'Todavía no hay nada dibujado.',
     'snapshot.tooBig': 'Esta página tiene demasiadas partes ({n}) para guardarla como imagen. Guárdala como PDF o descarga sus datos en CSV.',
     'snapshot.tooTall': 'Esta página es demasiado larga para guardarla como imagen. Guárdala como PDF.',
@@ -325,8 +343,17 @@ function makeDrillable(el: HTMLElement, open: () => void) {
 const registry = new Map<string, ComponentImpl>();
 window.platform = {
   version: 1,
+  // A plugin that registers wrongly is told so in the console, rather than its component silently missing.
   defineComponent(tag, impl) {
-    if (/^pt-[a-z][a-z0-9-]*$/.test(tag) && impl && typeof impl.render === 'function') registry.set(tag, impl);
+    if (typeof tag !== 'string' || !/^pt-[a-z][a-z0-9-]*$/.test(tag)) {
+      console.warn(`defineComponent: "${String(tag)}" is not a component name; use pt- and lower-case letters, digits and dashes.`);
+    } else if (!impl || typeof impl.render !== 'function') {
+      console.warn(`defineComponent: <${tag}> needs an object with a render(ctx) function.`);
+    } else if (registry.has(tag)) {
+      console.warn(`defineComponent: <${tag}> is already defined; the first definition stays.`);
+    } else {
+      registry.set(tag, impl);
+    }
   },
 };
 
@@ -658,6 +685,8 @@ function renderElement(src: Element, scope: Scope): Node[] {
   }
   if (style) el.setAttribute('style', style);
   if (isComponent) {
+    // Every component is a block, whatever plugin it comes from: the style sheet targets this class.
+    el.classList.add(COMPONENT_CLASS);
     pending.push(el);
     return [el];
   }
@@ -736,6 +765,7 @@ function drawComponent(el: HTMLElement, theme: Theme) {
     },
     toNumber,
     aggregate: (values, fn) => aggregate(Array.isArray(values) ? values : [], fn && isAggregate(fn) ? fn : 'first'),
+    isFormat: (format) => specOf(format) !== null,
     format: componentFormat,
     currencies: (format, rows) => formatCurrencies(specOf(format), rows).slice(),
     resolveFormat: (format, rows) => {
@@ -824,8 +854,6 @@ function drawSkeleton(el: HTMLElement) {
     return d;
   };
   el.textContent = '';
-  // A component from a plugin may not say how it is laid out; its placeholder needs a block.
-  if (getComputedStyle(el).display === 'inline') el.style.display = 'block';
   if (tag === 'pt-kpi') {
     const card = box('kpi');
     const label = document.createElement('span');
@@ -951,6 +979,19 @@ function sourcesOf(el: HTMLElement): string[] {
   return [...out];
 }
 
+/** A component's attributes as the page wrote them (filled in), without the class the frame adds. */
+function pageAttributes(el: Element): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const a of Array.from(el.attributes)) {
+    if (a.name !== 'class') out[a.name] = a.value;
+    else {
+      const kept = a.value.split(/\s+/).filter((c) => c && c !== COMPONENT_CLASS).join(' ');
+      if (kept) out['class'] = kept;
+    }
+  }
+  return out;
+}
+
 function sendSelection() {
   const el = chain[chainIndex];
   if (!el) return;
@@ -971,7 +1012,7 @@ function sendSelection() {
       text: text.slice(0, 300),
       rows: (drawnRows.get(el) ?? []).map((r) => plainRow(r)),
       sources: sourcesOf(el),
-      attributes: el.tagName.toLowerCase().startsWith('pt-') ? Object.fromEntries(Array.from(el.attributes).map((a) => [a.name, a.value])) : {},
+      attributes: el.tagName.toLowerCase().startsWith('pt-') ? pageAttributes(el) : {},
       ...(point ? { point: { ...point.point, row: plainRow(point.point.row) } } : {}),
       // Wider selections the person can switch to: the numbered ancestors, from the block down.
       path: [

@@ -66,6 +66,32 @@
     return p;
   }
 
+  /**
+   * Text attributes (formats, choices, ratios, compare…) are only checked for
+   * length before saving: a wrong column or format there is said clearly here,
+   * and the frame shows it in the component's error box, instead of a blank.
+   */
+  function fail(ctx, key, vars) {
+    throw new Error(ctx.t(key, vars));
+  }
+
+  function columnSet(table) {
+    var set = new Set();
+    table.columns.forEach(function (c) { set.add(c.name); });
+    return set;
+  }
+
+  function checkColumn(ctx, known, attribute, column) {
+    if (!known.has(column)) fail(ctx, 'attr.column', { attribute: attribute, column: column });
+  }
+
+  /** A format the platform knows, whose currency column (money:currency) is in the data. */
+  function checkFormat(ctx, known, attribute, format) {
+    if (!ctx.isFormat(format)) fail(ctx, 'attr.format', { attribute: attribute, format: format });
+    var m = /^money0?\s*:\s*([^:]+)$/.exec(format);
+    if (m && !/^[A-Z]+$/.test(m[1].trim())) checkColumn(ctx, known, attribute, m[1].trim().split('.').pop());
+  }
+
   /** "a:b, c:d" -> [["a","b"],["c","d"]]; a lone "a" pairs with itself. */
   function pairs(list) {
     return list.map(function (item) {
@@ -222,6 +248,18 @@
     chart.on('globalout', function () { ctx.hover(null); });
   }
 
+  /**
+   * A text from the data, as ECharts gets it. ECharts measures texts with a cache
+   * kept in a plain object keyed by the text: "__proto__" writes into every object
+   * of the frame, and "constructor" or "toString" corrupt the cache, so that
+   * every chart after it fails. Such a text gets an invisible word joiner: it
+   * reads the same and is just another key.
+   */
+  function chartText(text) {
+    var s = String(text);
+    return Object.prototype.hasOwnProperty.call(Object.prototype, s) ? s + '⁠' : s;
+  }
+
   function startChart(ctx) {
     var echarts = ctx.libs.echarts;
     if (!echarts) {
@@ -246,7 +284,9 @@
   function describe(ctx, chart, kind, labels, lines, format) {
     var title = ctx.attr('title');
     var parts = [ctx.t(kind) + (title ? ': ' + title : '')];
-    if (labels.length) {
+    if (labels.length === 1) {
+      parts.push(ctx.t(kind === 'chart.line' ? 'chart.onePoint' : 'chart.oneCategory', { at: labels[0] }));
+    } else if (labels.length) {
       parts.push(ctx.t(kind === 'chart.line' ? 'chart.points' : 'chart.categories', {
         n: ctx.format(labels.length, 'int'),
         from: labels[0],
@@ -382,7 +422,7 @@
       var series = ys.map(function (col, i) {
         var last = i === ys.length - 1;
         return {
-          name: labels[i] || col,
+          name: chartText(labels[i] || col),
           type: 'bar',
           stack: stacked ? 'total' : undefined,
           barMaxWidth: horizontal ? 22 : 28,
@@ -409,7 +449,7 @@
       };
       var categoryAxis = {
         type: 'category',
-        data: categories,
+        data: categories.map(chartText),
         inverse: horizontal,
         axisLine: { lineStyle: { color: c.line } },
         axisTick: { show: false },
@@ -427,7 +467,7 @@
       }
       if (showLabels) option.grid.right = 56;
       chart.setOption(option);
-      describe(ctx, chart, 'chart.bar', categories, series, format);
+      describe(ctx, chart, 'chart.bar', categories, ys.map(function (col, i) { return { name: labels[i] || col, data: series[i].data }; }), format);
       pointsOnHover(ctx, chart, horizontal ? 'y' : 'x', function (i) {
         return rows[i] ? { label: categories[i], column: ys.join(','), row: rows[i] } : null;
       });
@@ -457,9 +497,13 @@
       var labels = ctx.list('labels');
       var format = ctx.attr('format');
       // choices="spend:Spend:eur, clicks:Clicks:int": a switch picks which column is drawn.
+      var known = columnSet(table);
       var choices = ctx.list('choices').map(function (item) {
         var parts = item.split(':');
-        return { column: parts[0].trim(), label: (parts[1] || parts[0]).trim(), format: parts.slice(2).join(':').trim() || format };
+        var choice = { column: parts[0].trim(), label: (parts[1] || parts[0]).trim(), format: parts.slice(2).join(':').trim() || format };
+        checkColumn(ctx, known, 'choices', choice.column);
+        if (choice.format) checkFormat(ctx, known, 'choices', choice.format);
+        return choice;
       });
       addTitle(ctx);
       if (!table.rows.length) return empty(ctx);
@@ -561,16 +605,18 @@
       var direct = lines.length >= 2 && lines.length <= 4;
       var area = ctx.bool('area', false) && lines.length === 1;
       var dateLabel = dateLabels(ctx, x, categories);
+      var labelAt = function (i) { return dateLabel ? dateLabel(categories[i]) : categories[i]; };
       var option = baseOption(ctx);
       if (lines.length === 1) option.color = [ctx.theme.single || ctx.theme.series[0]];
       option.xAxis = {
         type: 'category',
-        data: categories,
+        data: categories.map(chartText),
         boundaryGap: false,
         axisLine: { lineStyle: { color: c.line } },
         axisTick: { show: false },
         axisLabel: { color: c.muted, hideOverlap: true, formatter: dateLabel || undefined },
       };
+      if (dateLabel) option.xAxis.axisPointer = { label: { formatter: function (p) { return dateLabel(p.value); } } };
       option.yAxis = {
         type: 'value',
         axisLabel: { formatter: axisFormat(ctx, format), color: c.muted, hideOverlap: true },
@@ -580,7 +626,7 @@
         // A line needs two points: a lone point is drawn as a dot, or nothing would show.
         var points = line.data.filter(function (v) { return v !== null && v !== undefined; }).length;
         return {
-          name: line.name,
+          name: chartText(line.name),
           type: 'line',
           data: line.data,
           showSymbol: points < 2,
@@ -595,23 +641,19 @@
       option.tooltip.trigger = 'axis';
       option.tooltip.axisPointer = { type: 'line', lineStyle: { color: c.muted, type: 'dashed' } };
       option.tooltip.valueFormatter = function (v) { return ctx.format(v, format); };
-      if (dateLabel) {
-        option.tooltip.formatter = undefined;
-        option.xAxis.axisPointer = { label: { formatter: function (p) { return dateLabel(p.value); } } };
-      }
       if (lines.length > 1) {
         option.legend = legend(ctx);
         option.grid.top = 36;
       }
       if (direct) option.grid.right = 96;
       chart.setOption(option, true);
-      describe(ctx, chart, 'chart.line', dateLabel ? categories.map(dateLabel) : categories, lines, format);
+      describe(ctx, chart, 'chart.line', categories.map(function (_, i) { return labelAt(i); }), lines, format);
       var byCategory = new Map();
       if (!split) table.rows.forEach(function (r) { if (!byCategory.has(String(r[x]))) byCategory.set(String(r[x]), r); });
       pointsOnHover(ctx, chart, 'x', function (i) {
         var key = categories[i];
         if (key === undefined) return null;
-        return { label: dateLabel ? dateLabel(key) : key, column: ys.join(','), row: byCategory.get(key) };
+        return { label: labelAt(i), column: ys.join(','), row: byCategory.get(key) };
       });
       }
       draw();
@@ -635,11 +677,20 @@
       var columns = ctx.list('columns');
       if (!columns.length) columns = table.columns.map(function (col) { return col.name; });
       var headers = ctx.list('headers');
+      var known = columnSet(table);
+      /** "col:rest" pairs of a text attribute, each checked: the column must be in the data. */
+      function columnPairs(attribute, example) {
+        return ctx.list(attribute).map(function (pair) {
+          var i = pair.indexOf(':');
+          if (i <= 0) fail(ctx, 'attr.pair', { attribute: attribute, item: pair, example: example });
+          return [pair.slice(0, i).trim(), pair.slice(i + 1).trim()];
+        });
+      }
       // Keyed by column names, which come from the data: no inherited keys.
       var formats = Object.create(null);
-      ctx.list('formats').forEach(function (pair) {
-        var i = pair.indexOf(':');
-        if (i > 0) formats[pair.slice(0, i).trim()] = pair.slice(i + 1).trim();
+      columnPairs('formats', 'revenue:money').forEach(function (p) {
+        checkFormat(ctx, known, 'formats', p[1]);
+        formats[p[0]] = p[1];
       });
       var numeric = Object.create(null);
       columns.forEach(function (col) {
@@ -651,9 +702,10 @@
       var cap = Math.max(TABLE_CAP, maxRows);
       var state = { sort: null, dir: 1, query: '', limit: maxRows };
       var details = Object.create(null);
-      ctx.list('details').forEach(function (pair) {
-        var i = pair.indexOf(':');
-        if (i > 0) details[pair.slice(0, i).trim()] = pair.slice(i + 1).trim();
+      columnPairs('details', 'campaign:campaign_id').forEach(function (p) {
+        checkColumn(ctx, known, 'details', p[0]);
+        checkColumn(ctx, known, 'details', p[1]);
+        details[p[0]] = p[1];
       });
       var chips = Object.create(null);
       ctx.list('chips').forEach(function (col) { chips[col] = true; });
@@ -661,8 +713,12 @@
       // Detail lists: drill-cells says which columns open it and with which value.
       var drill = ctx.attr('drill');
       var drillRow = pairs(ctx.list('drill-row'));
+      drillRow.forEach(function (p) { checkColumn(ctx, known, 'drill-row', p[1]); });
       var drillCells = Object.create(null);
-      pairs(ctx.list('drill-cells')).forEach(function (p) { drillCells[p[0]] = p[1]; });
+      pairs(ctx.list('drill-cells')).forEach(function (p) {
+        checkColumn(ctx, known, 'drill-cells', p[0]);
+        drillCells[p[0]] = p[1];
+      });
       var drillParam = ctx.attr('drill-param') || 'figure';
       // where: rows to show; total-row: rows shown at the bottom as totals, never sorted or searched.
       var where = ctx.attr('where');
@@ -672,10 +728,18 @@
       var bodyRows = totalRow ? visible.filter(function (r) { return !ctx.test(totalRow, r); }) : visible;
       // totals: columns added up in a total row over the rows shown (after search); ratios: derived from those sums.
       var sumCols = ctx.list('totals');
+      // A ratio divides sums from totals (or ratios before it): anything else would stay blank.
+      var summed = new Set(sumCols);
       var ratioDefs = ctx.list('ratios').map(function (item) {
-        var m = /^([A-Za-z_]\w*)\s*=\s*([A-Za-z_]\w*)\s*\/\s*([A-Za-z_]\w*)(?:\s*\*\s*([0-9.]+))?$/.exec(item);
-        return m ? { name: m[1], num: m[2], den: m[3], factor: m[4] ? Number(m[4]) : 1 } : null;
-      }).filter(Boolean);
+        var m = /^([A-Za-z_]\w*)\s*=\s*([A-Za-z_]\w*)\s*\/\s*([A-Za-z_]\w*)(?:\s*\*\s*([0-9]+(?:\.[0-9]+)?))?$/.exec(item);
+        if (!m || !summed.has(m[2]) || !summed.has(m[3])) fail(ctx, 'attr.ratio', { item: item });
+        summed.add(m[1]);
+        return { name: m[1], num: m[2], den: m[3], factor: m[4] ? Number(m[4]) : 1 };
+      });
+      // A format may name a column of the data, or a ratio of the total row.
+      Object.keys(formats).forEach(function (col) {
+        if (!summed.has(col)) checkColumn(ctx, known, 'formats', col);
+      });
       function totalOf(rows) {
         var t = Object.create(null);
         sumCols.forEach(function (c) {
@@ -703,8 +767,12 @@
       // compare="spend:spend_prev:none, cpc:cpc_prev:down": change against the previous period.
       var compares = Object.create(null);
       ctx.list('compare').forEach(function (item) {
-        var parts = item.split(':');
-        if (parts.length >= 2) compares[parts[0].trim()] = { previous: parts[1].trim(), better: (parts[2] || 'none').trim() };
+        var parts = item.split(':').map(function (s) { return s.trim(); });
+        var better = parts[2] || 'none';
+        if (parts.length < 2 || parts.length > 3 || ['up', 'down', 'none'].indexOf(better) < 0) fail(ctx, 'attr.compare', { item: item });
+        checkColumn(ctx, known, 'compare', parts[0]);
+        checkColumn(ctx, known, 'compare', parts[1]);
+        compares[parts[0]] = { previous: parts[1], better: better };
       });
 
       var titleEl = addTitle(ctx);

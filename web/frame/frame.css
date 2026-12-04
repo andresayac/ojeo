@@ -141,7 +141,8 @@ ul, ol { margin: 0; padding-left: 20px; }
 .pt-skel-bars.is-up .pt-skel-bar { flex: 1; border-radius: 2px 2px 0 0; }
 
 /* Components */
-pt-kpi, pt-bar-chart, pt-line-chart, pt-table, pt-funnel { display: block; min-width: 0; }
+/* The frame gives every component element this class, whatever plugin it comes from. */
+.pt-component { display: block; min-width: 0; }
 pt-kpi > .kpi { height: 100%; }
 .pt-component-title { font-size: 14px; font-weight: 600; margin: 0 0 8px; }
 .pt-chart { width: 100%; }
