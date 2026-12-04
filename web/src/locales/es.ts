@@ -733,6 +733,17 @@ export const es: Record<MessageKey, string> = {
   'home.areas.one': 'en {n} área',
   'home.areas.other': 'en {n} áreas',
   'home.summaryDrafts.one': '{n} borrador tuyo sin publicar',
+  'ana.recent': 'Preguntas recientes',
+  'ana.new': 'Nueva pregunta',
+  'ana.evidence.copy': 'Copiar la consulta',
+  'ana.evidence.result': 'Resultado · {n} filas',
+  'chat.mode.build': 'Cambiar',
+  'chat.mode.analysis': 'Analizar',
+  'chat.foot.build': 'Solo guarda borradores',
+  'chat.foot.analysis': 'Solo lee datos',
+  'chat.steps.one': '{n} paso',
+  'chat.steps.other': '{n} pasos',
+  'chat.steps.notes': 'Notas',
 };
 
 /**

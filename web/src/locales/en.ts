@@ -731,6 +731,17 @@ export const en = {
   'home.areas.one': 'in {n} area',
   'home.areas.other': 'in {n} areas',
   'home.summaryDrafts.one': '{n} of your drafts unpublished',
+  'ana.recent': 'Recent questions',
+  'ana.new': 'New question',
+  'ana.evidence.copy': 'Copy the query',
+  'ana.evidence.result': 'Result · {n} rows',
+  'chat.mode.build': 'Change',
+  'chat.mode.analysis': 'Analyze',
+  'chat.foot.build': 'Only saves drafts',
+  'chat.foot.analysis': 'Only reads data',
+  'chat.steps.one': '{n} step',
+  'chat.steps.other': '{n} steps',
+  'chat.steps.notes': 'Notes',
 } as const;
 
 export type MessageKey = keyof typeof en;

@@ -3,6 +3,7 @@ import { api, chat, type AnalysisAnswer as Answer, type ChatChange, type Dashboa
 import { navigate } from '../router';
 import { currentLanguage, t, type MessageKey } from '../i18n';
 import { compare, parseCondition } from '../../../src/shared/template';
+import { CopyButton } from '../ui';
 
 /**
  * An analysis answer: the conclusion, findings with how sure they are and the
@@ -137,71 +138,91 @@ export function EvidenceChip({ id, onOpen }: { id: string; onOpen: (id: string) 
   );
 }
 
-/** What a piece of evidence asked and what it returned. */
-export function EvidenceDialog({ conversation, id, onClose }: { conversation: string; id: string; onClose: () => void }) {
+/** What a piece of evidence asked and what it returned: the query, its parameters and the rows. */
+export function EvidenceBody({ conversation, id }: { conversation: string; id: string }) {
   const [evidence, setEvidence] = useState<Evidence | null>(null);
   const [error, setError] = useState('');
   useEffect(() => {
-    loadEvidence(conversation, id).then(setEvidence, (err: Error) => setError(err.message));
+    let live = true;
+    setEvidence(null);
+    setError('');
+    loadEvidence(conversation, id).then(
+      (e) => live && setEvidence(e),
+      (err: Error) => live && setError(err.message),
+    );
+    return () => {
+      live = false;
+    };
   }, [conversation, id]);
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
   const input = evidence?.input ?? {};
   const sql = typeof input['sql'] === 'string' ? input['sql'] : null;
   const dataset = typeof input['name'] === 'string' ? input['name'] : null;
   const params = input['params'] && typeof input['params'] === 'object' ? (input['params'] as Record<string, unknown>) : null;
   const rows = evidence?.rows.slice(0, 100) ?? [];
+  if (error) return <p className="form-error">{error}</p>;
+  if (!evidence) return <p className="muted">{t('app.loading')}</p>;
+  return (
+    <div className="evidence stack">
+      <p className="muted small">{dataset ? t('ana.evidence.dataset', { dataset }) : t('ana.evidence.query')}</p>
+      {sql && <pre className="sel-sql">{sql}</pre>}
+      {sql && (
+        <div className="row">
+          <CopyButton text={sql} label={t('ana.evidence.copy')} />
+        </div>
+      )}
+      {params && Object.keys(params).length > 0 && (
+        <p className="muted small">
+          {t('sel.params')}{' '}
+          {Object.entries(params)
+            .map(([k, v]) => `${k} = ${typeof v === 'string' ? v : JSON.stringify(v)}`)
+            .join(' · ')}
+        </p>
+      )}
+      <p className="subhead">{t('ana.evidence.result', { n: evidence.rows.length })}</p>
+      <div className="table-wrap">
+        <table className="admin-table drill-table">
+          <thead>
+            <tr>
+              {evidence.columns.map((c) => (
+                <th key={c.name}>{c.name}</th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((r, i) => (
+              <tr key={i}>
+                {evidence.columns.map((c, j) => (
+                  <td key={c.name}>{r[j] === null || r[j] === undefined ? '–' : String(r[j])}</td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      {(evidence.truncated || evidence.rows.length > rows.length) && <p className="muted small">{t('ana.evidence.partial', { n: rows.length })}</p>}
+    </div>
+  );
+}
+
+/** A piece of evidence over the page, where there is no side panel for it. */
+export function EvidenceDialog({ conversation, id, onClose }: { conversation: string; id: string; onClose: () => void }) {
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
   return (
     <div className="modal-backdrop" onClick={onClose}>
       <div className="modal" role="dialog" aria-modal="true" aria-labelledby="evidence-title" onClick={(e) => e.stopPropagation()}>
         <div className="modal-head">
-          <div>
-            <h2 id="evidence-title">{t('ana.evidence.title', { id })}</h2>
-            {evidence && <p className="muted small">{dataset ? t('ana.evidence.dataset', { dataset }) : t('ana.evidence.query')}</p>}
-          </div>
+          <h2 id="evidence-title">{t('ana.evidence.title', { id })}</h2>
           <button type="button" className="btn" onClick={onClose}>
             {t('ana.evidence.close')}
           </button>
         </div>
-        {error && <p className="form-error">{error}</p>}
-        {!evidence && !error && <p className="muted">{t('app.loading')}</p>}
-        {evidence && (
-          <div className="modal-body stack">
-            {sql && <pre className="sel-sql">{sql}</pre>}
-            {params && Object.keys(params).length > 0 && (
-              <p className="muted small">
-                {t('sel.params')}{' '}
-                {Object.entries(params)
-                  .map(([k, v]) => `${k} = ${typeof v === 'string' ? v : JSON.stringify(v)}`)
-                  .join(' · ')}
-              </p>
-            )}
-            <div className="table-wrap">
-              <table className="admin-table drill-table">
-                <thead>
-                  <tr>
-                    {evidence.columns.map((c) => (
-                      <th key={c.name}>{c.name}</th>
-                    ))}
-                  </tr>
-                </thead>
-                <tbody>
-                  {rows.map((r, i) => (
-                    <tr key={i}>
-                      {evidence.columns.map((c, j) => (
-                        <td key={c.name}>{r[j] === null || r[j] === undefined ? '–' : String(r[j])}</td>
-                      ))}
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-            {(evidence.truncated || evidence.rows.length > rows.length) && <p className="muted small">{t('ana.evidence.partial', { n: rows.length })}</p>}
-          </div>
-        )}
+        <div className="modal-body">
+          <EvidenceBody conversation={conversation} id={id} />
+        </div>
       </div>
     </div>
   );

@@ -5,7 +5,7 @@ import { currentLanguage, LANGUAGES, pickLanguage, t, type Language } from './i1
 
 /** Small pieces shared by several pages. */
 
-export function CopyButton({ text }: { text: string }) {
+export function CopyButton({ text, label }: { text: string; label?: string }) {
   const [done, setDone] = useState(false);
   return (
     <button
@@ -18,7 +18,7 @@ export function CopyButton({ text }: { text: string }) {
         });
       }}
     >
-      {done ? t('connect.copied') : t('connect.copy')}
+      {done ? t('connect.copied') : (label ?? t('connect.copy'))}
     </button>
   );
 }

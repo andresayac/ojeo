@@ -1,11 +1,12 @@
 import { Fragment, useCallback, useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { ApiError, chat, type AiUsage, type ChatChange, type ChatContext, type ChatEvent, type ChatItem, type ConversationMode } from '../api';
-import { AnalysisAnswer, EvidenceChip, EvidenceDialog } from './AnalysisAnswer';
+import { AnalysisAnswer, EvidenceBody, EvidenceChip, EvidenceDialog } from './AnalysisAnswer';
 import { PlanCard, ProposalList } from './PlanCard';
 import { currentLanguage, relativeTime, t, translateError, type MessageKey } from '../i18n';
-import { navigate } from '../router';
+import { Link, navigate } from '../router';
 import { parseInline, parseMarkdown, type MdBlock } from '../markdown';
-import { formatUsd } from '../ui';
+import { ArrowUp, ChevronRight, Eye, History, Plus, Square, X } from 'lucide-react';
+import { formatUsd, Icon, Popover } from '../ui';
 
 /**
  * The assistant: a conversation next to a dashboard (or on its own page, to
@@ -39,6 +40,29 @@ export interface ChatPanelProps {
   onClose?: (() => void) | undefined;
   /** Inside a panel that already names it: no title of its own. */
   embedded?: boolean | undefined;
+  /** Opens a piece of evidence somewhere else (a side panel) instead of a dialog. */
+  onEvidence?: ((conversation: string, id: string) => void) | undefined;
+  /** The page lists the conversations itself. */
+  hideHistory?: boolean | undefined;
+  /** A conversation was started, or a turn of it ended. */
+  onConversation?: ((id: string) => void) | undefined;
+}
+
+type ToolItem = Extract<LiveItem, { kind: 'tool' }>;
+type ProgressItem = Extract<LiveItem, { kind: 'progress' }>;
+/** What the log draws: the steps of a turn together, everything else one by one. */
+type Unit = { kind: 'steps'; key: number; entries: (ToolItem | ProgressItem)[] } | { kind: 'item'; key: number; item: LiveItem };
+
+function unitsOf(items: LiveItem[]): Unit[] {
+  const units: Unit[] = [];
+  items.forEach((item, i) => {
+    const last = units.at(-1);
+    if (item.kind === 'tool' || item.kind === 'progress') {
+      if (last?.kind === 'steps' && last.entries[0]?.turn === item.turn) last.entries.push(item);
+      else units.push({ kind: 'steps', key: i, entries: [item] });
+    } else units.push({ kind: 'item', key: i, item });
+  });
+  return units;
 }
 
 const TOOL_KEYS = new Set([
@@ -210,6 +234,7 @@ export function ChatPanel(props: ChatPanelProps) {
   const log = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLTextAreaElement>(null);
   const { onChange } = props;
+  const openEvidence = (id: string) => (props.onEvidence && conv ? props.onEvidence(conv, id) : setEvidence(id));
 
   const refreshList = useCallback(async () => {
     const r = await chat.list(props.dashboard).catch(() => null);
@@ -377,6 +402,7 @@ export function ChatPanel(props: ChatPanelProps) {
       setRunning(false);
       abort.current = null;
       void refreshList();
+      if (id) props.onConversation?.(id);
     }
   };
 
@@ -412,7 +438,7 @@ export function ChatPanel(props: ChatPanelProps) {
 
   return (
     <aside className={`chat${props.embedded ? ' embedded' : ''}`} aria-label={title}>
-      <header className="chat-head" hidden={props.embedded && conversations.length === 0 && !conv}>
+      <header className="chat-head" hidden={props.hideHistory || (props.embedded && conversations.length === 0 && !conv)}>
         {!props.embedded && <strong>{title}</strong>}
         {conversations.length > 0 && (
           <label>
@@ -448,16 +474,6 @@ export function ChatPanel(props: ChatPanelProps) {
         {loading && <p className="muted small">{t('app.loading')}</p>}
         {!loading && items.length === 0 && (
           <div className="chat-empty">
-            {!conv && !props.mode && (
-              <div className="seg chat-modes" role="radiogroup" aria-label={t('ana.modes')}>
-                <button type="button" role="radio" aria-checked={newMode === 'build'} onClick={() => setNewMode('build')}>
-                  {t('ana.mode.build')}
-                </button>
-                <button type="button" role="radio" aria-checked={newMode === 'analysis'} onClick={() => setNewMode('analysis')}>
-                  {t('ana.mode.analysis')}
-                </button>
-              </div>
-            )}
             <p>{t(analysis ? 'ana.empty' : props.dashboard ? 'chat.empty.dashboard' : 'chat.empty.new')}</p>
             <div className="stack">
               {suggestions.map((key) => (
@@ -477,7 +493,44 @@ export function ChatPanel(props: ChatPanelProps) {
             <p className="small">{t(analysis ? 'ana.readOnly' : 'chat.drafts')}</p>
           </div>
         )}
-        {items.map((item, i) => {
+        {unitsOf(items).map((unit, u, units) => {
+          if (unit.kind === 'steps') {
+            const live = running && u === units.length - 1;
+            const tools = unit.entries.filter((e): e is ToolItem => e.kind === 'tool');
+            const failed = tools.some((e) => e.ok === false);
+            const n = tools.length;
+            return (
+              <details key={unit.key} className="chat-steps" open={live}>
+                <summary>
+                  <span className={`chat-dot ${live ? 'running' : failed ? 'bad' : 'ok'}`} aria-hidden="true" />
+                  <span>
+                    {live
+                      ? t('chat.thinking')
+                      : n === 0
+                        ? t('chat.steps.notes')
+                        : t(new Intl.PluralRules(currentLanguage()).select(n) === 'one' ? 'chat.steps.one' : 'chat.steps.other', { n })}
+                  </span>
+                </summary>
+                <ol className="chat-step-list">
+                  {unit.entries.map((e, j) =>
+                    e.kind === 'progress' ? (
+                      <li key={j} className="chat-progress">
+                        {e.text}
+                      </li>
+                    ) : (
+                      <li key={j} className="chat-tool">
+                        <span className={`chat-dot ${e.ok === null ? (running ? 'running' : '') : e.ok ? 'ok' : 'bad'}`} aria-hidden="true" />
+                        <span>{toolLabel(e.name)}</span>
+                        {e.evidence && conv && <EvidenceChip id={e.evidence} onOpen={openEvidence} />}
+                        {e.ok === false && <span className="sr-only">{t('chat.tool.failed')}</span>}
+                      </li>
+                    ),
+                  )}
+                </ol>
+              </details>
+            );
+          }
+          const { item, key: i } = unit;
           switch (item.kind) {
             case 'user':
               return (
@@ -500,20 +553,8 @@ export function ChatPanel(props: ChatPanelProps) {
             case 'proposals':
               return <ProposalList key={i} proposals={item.proposals} />;
             case 'progress':
-              return (
-                <p key={i} className="chat-progress">
-                  {item.text}
-                </p>
-              );
             case 'tool':
-              return (
-                <div key={i} className="chat-tool">
-                  <span className={`chat-dot ${item.ok === null ? (running ? 'running' : '') : item.ok ? 'ok' : 'bad'}`} aria-hidden="true" />
-                  <span>{toolLabel(item.name)}</span>
-                  {item.evidence && conv && <EvidenceChip id={item.evidence} onOpen={setEvidence} />}
-                  {item.ok === false && <span className="sr-only">{t('chat.tool.failed')}</span>}
-                </div>
-              );
+              return null;
             case 'analysis':
               return conv ? (
                 <AnalysisAnswer
@@ -521,7 +562,7 @@ export function ChatPanel(props: ChatPanelProps) {
                   answer={item.answer}
                   conversation={conv}
                   locale={props.locale}
-                  onEvidence={setEvidence}
+                  onEvidence={openEvidence}
                   dashboard={props.dashboard}
                   tab={props.context().tab}
                   onPinned={onChange}
@@ -616,29 +657,71 @@ export function ChatPanel(props: ChatPanelProps) {
           maxLength={20000}
         />
         <div className="chat-foot">
-          <span className="muted small">{usage && usage.enabled ? t('chat.usage', { used: formatUsd(usage.used_usd), limit: formatUsd(usage.limit_usd) }) : ''}</span>
+          {!conv && !props.mode ? (
+            <div className="seg chat-modes" role="radiogroup" aria-label={t('ana.modes')}>
+              <button type="button" role="radio" aria-checked={newMode === 'build'} onClick={() => setNewMode('build')}>
+                {t('chat.mode.build')}
+              </button>
+              <button type="button" role="radio" aria-checked={newMode === 'analysis'} onClick={() => setNewMode('analysis')}>
+                {t('chat.mode.analysis')}
+              </button>
+            </div>
+          ) : (
+            <span className="muted small">{t(analysis ? 'chat.foot.analysis' : 'chat.foot.build')}</span>
+          )}
           {running ? (
             <button type="button" className="btn btn-small" onClick={() => abort.current?.abort()}>
+              <Icon icon={Square} />
               {t('chat.stop')}
             </button>
           ) : (
             <button type="submit" className="btn btn-small btn-primary" disabled={!text.trim() || overLimit || loading}>
+              <Icon icon={ArrowUp} />
               {t('chat.send')}
             </button>
           )}
         </div>
+        {usage && usage.enabled && (
+          <p className="chat-usage">
+            <span>{t('chat.usage', { used: formatUsd(usage.used_usd), limit: formatUsd(usage.limit_usd) })}</span>
+            <span className="meter" aria-hidden="true">
+              <i style={{ width: `${Math.min(100, (usage.used_usd / Math.max(usage.limit_usd, 0.01)) * 100)}%` }} />
+            </span>
+          </p>
+        )}
       </form>
       {evidence && conv && <EvidenceDialog conversation={conv} id={evidence} onClose={() => setEvidence(null)} />}
     </aside>
   );
 }
 
-/** The analysis assistant on its own page: questions about the team's data, read-only. */
+/**
+ * The analysis assistant on its own page: questions about the team's data,
+ * read-only, with the queries behind each answer in a panel beside it.
+ */
 export function AnalysisPage({ conversation, locale }: { conversation: string | null; locale: string }) {
   const [usage, setUsage] = useState<AiUsage | null>(null);
+  const [list, setList] = useState<{ id: string; title: string; updated_at: string }[]>([]);
+  const [current, setCurrent] = useState<string | null>(conversation);
+  const [evidence, setEvidence] = useState<{ conversation: string; id: string } | null>(null);
+  const refresh = useCallback(
+    () =>
+      chat.list().then(
+        (r) => setList(r.conversations.filter((c) => c.mode === 'analysis')),
+        () => undefined,
+      ),
+    [],
+  );
   useEffect(() => {
     chat.status().then(setUsage, () => setUsage(null));
-  }, []);
+    void refresh();
+  }, [refresh]);
+  useEffect(() => {
+    if (!evidence) return;
+    const onKey = (e: globalThis.KeyboardEvent) => e.key === 'Escape' && setEvidence(null);
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [evidence]);
   if (usage && !usage.enabled) {
     return (
       <div className="empty">
@@ -647,10 +730,99 @@ export function AnalysisPage({ conversation, locale }: { conversation: string | 
       </div>
     );
   }
+  const title = list.find((c) => c.id === current)?.title;
   return (
-    <section className="page chat-page">
-      <ChatPanel usage={usage} conversation={conversation} context={() => ({})} mode="analysis" locale={locale} />
-    </section>
+    <div className={`ana-page${evidence ? ' has-inspector' : ''}`}>
+      <div className="ana-main">
+        <header className="dash-top">
+          <nav className="crumbs" aria-label={t('dash.crumbs')}>
+            <Link href="/analysis">{t('ana.title')}</Link>
+            {title && (
+              <>
+                <Icon icon={ChevronRight} />
+                <span aria-current="page" className="ellipsis">
+                  {title}
+                </span>
+              </>
+            )}
+          </nav>
+          <div className="dash-actions">
+            <span className="tag">
+              <Icon icon={Eye} />
+              {t('chat.foot.analysis')}
+            </span>
+            {list.length > 0 && (
+              <Popover
+                panelClass="menu recent-menu"
+                label={
+                  <>
+                    <Icon icon={History} />
+                    <span className="btn-label">{t('ana.recent')}</span>
+                  </>
+                }
+              >
+                {(close) => (
+                  <>
+                    <p className="menu-label">{t('ana.recent')}</p>
+                    {list.slice(0, 15).map((c) => (
+                      <button
+                        key={c.id}
+                        type="button"
+                        role="menuitem"
+                        className="menu-item"
+                        aria-current={c.id === current ? 'true' : undefined}
+                        onClick={() => {
+                          close();
+                          navigate(`/analysis?chat=${encodeURIComponent(c.id)}`);
+                        }}
+                      >
+                        <span className="ellipsis">{c.title}</span>
+                        <span className="menu-hint muted small">{relativeTime(c.updated_at)}</span>
+                      </button>
+                    ))}
+                  </>
+                )}
+              </Popover>
+            )}
+            <Link href="/analysis" className="btn btn-primary">
+              <Icon icon={Plus} />
+              <span className="btn-label">{t('ana.new')}</span>
+            </Link>
+          </div>
+        </header>
+        <div className="ana-thread">
+          <ChatPanel
+            embedded
+            hideHistory
+            usage={usage}
+            conversation={conversation}
+            context={() => ({})}
+            mode="analysis"
+            locale={locale}
+            onEvidence={(c, id) => setEvidence({ conversation: c, id })}
+            onConversation={(id) => {
+              setCurrent(id);
+              void refresh();
+            }}
+          />
+        </div>
+      </div>
+      {evidence && (
+        <aside className="inspector" aria-labelledby="evidence-title">
+          <div className="inspector-head">
+            <strong id="evidence-title" className="inspector-title">
+              {t('ana.evidence.title', { id: evidence.id })}
+            </strong>
+            <button type="button" className="btn btn-icon btn-ghost" onClick={() => setEvidence(null)} aria-label={t('ana.evidence.close')} title={t('ana.evidence.close')}>
+              <Icon icon={X} />
+            </button>
+          </div>
+          <div className="inspector-body">
+            <EvidenceBody conversation={evidence.conversation} id={evidence.id} />
+          </div>
+        </aside>
+      )}
+    </div>
   );
 }
 
