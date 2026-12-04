@@ -110,41 +110,81 @@ export interface StreamHandlers {
   onBlock(kind: 'text' | 'progress' | 'tool', block: { id?: string; name?: string }): void;
   onText(delta: string): void;
   onThinking(delta: string): void;
-  /** The usage so far, as the stream reports it: billed even when the call is stopped or breaks off. */
+  /**
+   * The usage so far: billed even when the call is stopped or breaks off. The
+   * API reports the final output count only at the end, so for a call that
+   * does not finish the last value is an estimate from what streamed.
+   */
   onUsage?(usage: BetaUsage): void;
 }
 
 /** One streamed model call. Replaced by a fake in tests. */
 export type ModelCall = (params: BetaMessageStreamParams, on: StreamHandlers, signal: AbortSignal) => Promise<BetaMessage>;
 
+/** Output tokens that many streamed characters stand for, roughly: about three characters a token. */
+export const streamedTokens = (chars: number) => Math.ceil(chars / 3);
+
+/**
+ * The usage of a call that did not finish: what the API reported (its input
+ * and cache counts are final from the start), with the output counted as the
+ * larger of the reported count and an estimate from the characters streamed.
+ * Hidden reasoning streams no text, so the estimate is a lower bound.
+ */
+export function unfinishedUsage(reported: BetaUsage, streamedChars: number): BetaUsage {
+  return { ...reported, output_tokens: Math.max(reported.output_tokens ?? 0, streamedTokens(streamedChars)) };
+}
+
 /** The real model: Claude through the official SDK, with the organization's key. */
 export function anthropicModel(apiKey: string): ModelCall {
-  const client = new Anthropic({ apiKey, maxRetries: 2 });
+  return streamingModel(new Anthropic({ apiKey, maxRetries: 2 }));
+}
+
+/** Streams each model call through this client: the web app gets every block as it starts, and the loop the usage as it grows. */
+export function streamingModel(client: Anthropic): ModelCall {
   return async (params, on, signal) => {
     const stream = client.beta.messages.stream(params, { signal });
     let usage: BetaUsage | null = null;
+    /** Characters of text, progress notes and tool input received, for a call that does not finish. */
+    let streamed = 0;
     stream.on('streamEvent', (event) => {
-      if (event.type === 'message_start') {
-        usage = { ...event.message.usage };
-        on.onUsage?.(usage);
-        return;
+      switch (event.type) {
+        case 'message_start':
+          usage = { ...event.message.usage };
+          on.onUsage?.(usage);
+          return;
+        case 'message_delta': {
+          if (!usage) return;
+          // Counts in message_delta are totals so far; missing ones keep their earlier value.
+          const delta = Object.fromEntries(Object.entries(event.usage).filter(([, v]) => v !== null && v !== undefined));
+          usage = { ...usage, ...delta } as BetaUsage;
+          on.onUsage?.(usage);
+          return;
+        }
+        case 'content_block_delta': {
+          const d = event.delta;
+          if (d.type === 'text_delta') streamed += d.text.length;
+          else if (d.type === 'thinking_delta') streamed += d.thinking.length;
+          else if (d.type === 'input_json_delta') streamed += d.partial_json.length;
+          return;
+        }
+        case 'content_block_start': {
+          const block = event.content_block;
+          if (block.type === 'text') on.onBlock('text', {});
+          else if (block.type === 'thinking') on.onBlock('progress', {});
+          else if (block.type === 'tool_use') on.onBlock('tool', { id: block.id, name: block.name });
+          return;
+        }
       }
-      if (event.type === 'message_delta' && usage) {
-        // Counts in message_delta are totals so far; missing ones keep their earlier value.
-        const delta = Object.fromEntries(Object.entries(event.usage).filter(([, v]) => v !== null && v !== undefined));
-        usage = { ...usage, ...delta } as BetaUsage;
-        on.onUsage?.(usage);
-        return;
-      }
-      if (event.type !== 'content_block_start') return;
-      const block = event.content_block;
-      if (block.type === 'text') on.onBlock('text', {});
-      else if (block.type === 'thinking') on.onBlock('progress', {});
-      else if (block.type === 'tool_use') on.onBlock('tool', { id: block.id, name: block.name });
     });
     stream.on('text', (delta) => on.onText(delta));
     stream.on('thinking', (delta) => on.onThinking(delta));
-    return stream.finalMessage();
+    try {
+      return await stream.finalMessage();
+    } catch (err) {
+      // Stopped or broken off: the output so far is estimated from what streamed, since its final count never came.
+      if (usage) on.onUsage?.(unfinishedUsage(usage, streamed));
+      throw err;
+    }
   };
 }
 

@@ -1,7 +1,12 @@
-import { describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import Anthropic from '@anthropic-ai/sdk';
+import type { BetaUsage } from '@anthropic-ai/sdk/resources/beta/messages/messages';
+import { authenticate, type Principal } from '../src/auth.js';
+import { runTurn, streamingModel, unfinishedUsage, type ChatEvent, type ModelCall } from '../src/ai/agent.js';
+import { Conversations } from '../src/ai/conversations.js';
 import { readUpload } from '../src/files.js';
 import { readSheets } from '../src/xlsx.js';
-import { zip } from './helpers.js';
+import { buildWorld, zip, type World } from './helpers.js';
 
 /**
  * The assistant, continued: attachments read with the hardened workbook
@@ -70,5 +75,114 @@ describe('workbooks attached for the assistant', () => {
     const huge = workbook([{ name: 'Big', xml: `<worksheet><sheetData>${' '.repeat(41 * 1024 * 1024)}</sheetData></worksheet>` }]);
     expect(huge.length).toBeLessThan(1024 * 1024);
     expect(() => readUpload('big.xlsx', new Uint8Array(huge))).toThrow(expect.objectContaining({ code: 'file.too_large', params: { max: '40 MB unpacked' } }));
+  });
+});
+
+// ---------------------------------------------------------------- a world for the loop
+
+let world: World;
+let ana: Principal;
+
+beforeAll(async () => {
+  world = await buildWorld();
+  ana = (await authenticate(world.db, world.tokens.anaSpain))!;
+});
+
+afterAll(async () => {
+  await world?.db.close();
+});
+
+const newConversation = (model = 'claude-opus-5-5') => new Conversations(world.db, ana).create({ model, dashboardId: null });
+
+async function turn(conv: Awaited<ReturnType<typeof newConversation>>, text: string, model: ModelCall, signal = new AbortController().signal) {
+  const events: ChatEvent[] = [];
+  await runTurn({ services: world.services, who: ana, conversations: new Conversations(world.db, ana), model, retryDelay: () => 0 }, { conversation: conv, text }, (e) => events.push(e), signal);
+  return events;
+}
+
+const usageOf = (conversationId: string) =>
+  world.db.query<{ model: string; input_tokens: number; output_tokens: number; cost_usd: number }>(
+    'SELECT model, input_tokens, output_tokens, cost_usd FROM ai_usage WHERE conversation_id = $1 ORDER BY created_at',
+    [conversationId],
+  );
+
+// ---------------------------------------------------------------- an answer that does not finish
+
+/** A client whose API answers with these stream events, then keeps the stream open until the request is aborted. */
+function scriptedClient(events: { type: string }[]): Anthropic {
+  const encoder = new TextEncoder();
+  const fetch = async (_url: unknown, init?: RequestInit) =>
+    new Response(
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          for (const e of events) controller.enqueue(encoder.encode(`event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`));
+          const stop = () => {
+            try {
+              controller.error(new DOMException('The operation was aborted.', 'AbortError'));
+            } catch {
+              // Already closed.
+            }
+          };
+          if (init?.signal?.aborted) stop();
+          else init?.signal?.addEventListener('abort', stop, { once: true });
+        },
+      }),
+      { status: 200, headers: { 'content-type': 'text/event-stream', 'request-id': 'req_scripted' } },
+    );
+  return new Anthropic({ apiKey: 'sk-ant-test-0123456789abcdef', maxRetries: 0, fetch: fetch as typeof globalThis.fetch });
+}
+
+describe('an answer that is stopped halfway', () => {
+  const NOTE = 'Reading the draft first.';
+  const TEXT = 'x'.repeat(600);
+  const INPUT = '{"name":"sales","version":"draft"}';
+  const started = (index: number, block: object) => ({ type: 'content_block_start', index, content_block: block });
+  const delta = (index: number, d: object) => ({ type: 'content_block_delta', index, delta: d });
+  const EVENTS = [
+    {
+      type: 'message_start',
+      message: {
+        id: 'msg_cut',
+        type: 'message',
+        role: 'assistant',
+        model: 'claude-opus-5-5',
+        content: [],
+        stop_reason: null,
+        stop_sequence: null,
+        usage: { input_tokens: 1200, output_tokens: 2, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+      },
+    },
+    started(0, { type: 'thinking', thinking: '', signature: '' }),
+    delta(0, { type: 'thinking_delta', thinking: NOTE }),
+    { type: 'content_block_stop', index: 0 },
+    started(1, { type: 'text', text: '' }),
+    delta(1, { type: 'text_delta', text: TEXT }),
+    { type: 'content_block_stop', index: 1 },
+    started(2, { type: 'tool_use', id: 'toolu_cut', name: 'get_dashboard', input: {} }),
+    delta(2, { type: 'input_json_delta', partial_json: INPUT }),
+  ];
+
+  it('records an output estimated from the text, notes and tool input that streamed', async () => {
+    const conv = await newConversation();
+    const stop = new AbortController();
+    const real = streamingModel(scriptedClient(EVENTS));
+    // The person presses Stop while the tool input streams.
+    const model: ModelCall = (params, on, signal) =>
+      real(params, { ...on, onBlock: (kind, block) => (on.onBlock(kind, block), kind === 'tool' && setTimeout(() => stop.abort(), 30)) }, signal);
+    const events = await turn(conv, 'Read the draft', model, stop.signal);
+    expect(events.find((e) => e.type === 'notice')).toMatchObject({ code: 'stopped' });
+    const expected = Math.ceil((NOTE.length + TEXT.length + INPUT.length) / 3);
+    const rows = await usageOf(conv.id);
+    expect(rows).toEqual([{ model: 'claude-opus-5-5', input_tokens: 1200, output_tokens: expected, cost_usd: expect.any(Number) }]);
+    expect(rows[0]!.cost_usd).toBeCloseTo((1200 * 4 + expected * 20) / 1_000_000, 9);
+    // Nothing of the stopped answer is kept.
+    expect(await new Conversations(world.db, ana).messages(conv.id)).toEqual([]);
+  });
+
+  it('never counts less than the API already reported', () => {
+    const reported = { input_tokens: 10, output_tokens: 500, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } as BetaUsage;
+    expect(unfinishedUsage(reported, 30).output_tokens).toBe(500);
+    expect(unfinishedUsage(reported, 3_000).output_tokens).toBe(1_000);
+    expect(unfinishedUsage(reported, 3_000).input_tokens).toBe(10);
   });
 });
