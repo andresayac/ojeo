@@ -788,6 +788,10 @@ export const es: Record<MessageKey, string> = {
   'wizard.step.data.hint': 'De dónde salen los números, y el plan',
   'wizard.step.look.hint': 'Formato, color de acento y densidad',
   'wizard.step.draft.hint': 'El asistente lo arma; tú lo revisas',
+  'team.group.people': 'Personas',
+  'team.group.data': 'Datos',
+  'team.group.assistant': 'Asistente',
+  'team.group.record': 'Registro',
 };
 
 /**

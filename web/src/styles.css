@@ -881,3 +881,15 @@ input[type='checkbox'], input[type='radio'] { min-height: 0; accent-color: var(-
   .dash.is-editing, .dash.is-editing.has-inspector { grid-template-columns: minmax(0, 1fr); }
   .studio-outline { position: static; height: auto; border-right: 0; border-bottom: 1px solid var(--line); }
 }
+
+/* Settings: an index of the sections beside the section itself */
+.settings-layout { display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: var(--space-8); align-items: start; }
+.settings-nav { position: sticky; top: var(--space-6); display: flex; flex-direction: column; gap: var(--space-2); }
+.settings-nav .nav-label { padding-top: 6px; }
+.settings-body { display: flex; flex-direction: column; gap: var(--space-5); min-width: 0; }
+@media (max-width: 900px) {
+  .settings-layout { grid-template-columns: minmax(0, 1fr); gap: var(--space-4); }
+  .settings-nav { position: static; flex-direction: row; overflow-x: auto; gap: 2px; }
+  .settings-nav .nav-group { flex-direction: row; }
+  .settings-nav .nav-label { display: none; }
+}

@@ -1,8 +1,9 @@
 import { useCallback, useState, type FormEvent } from 'react';
+import { BookOpen, Database, History, Plug, Puzzle, Shapes, Users, type LucideIcon } from 'lucide-react';
 import { admin, type Delivery, type Invitation, type Me, type Role, type TeamAdmin } from '../api';
 import { currentLanguage, relativeTime, t, type MessageKey } from '../i18n';
-import { Link, navigate, useLocation } from '../router';
-import { DeliveryNote, ErrorText, formatDate, useAction, useLoad } from '../ui';
+import { Link, useLocation } from '../router';
+import { DeliveryNote, ErrorText, formatDate, Icon, useAction, useLoad } from '../ui';
 import { AssistantUsage } from './AdminAssistant';
 import { Guides } from './AdminGuides';
 import { Datasets } from './AdminDatasets';
@@ -119,6 +120,14 @@ function TeamRegionForm({ team, data, reload }: { team: string; data: TeamAdmin;
 const TABS = ['members', 'areas', 'connections', 'datasets', 'plugins', 'guides', 'activity'] as const;
 type Tab = (typeof TABS)[number];
 
+/** The sections, grouped the way people look for them, each with its icon. */
+const GROUPS: { key: string; tabs: { tab: Tab; icon: LucideIcon }[] }[] = [
+  { key: 'people', tabs: [{ tab: 'members', icon: Users }, { tab: 'areas', icon: Shapes }] },
+  { key: 'data', tabs: [{ tab: 'connections', icon: Plug }, { tab: 'datasets', icon: Database }] },
+  { key: 'assistant', tabs: [{ tab: 'plugins', icon: Puzzle }, { tab: 'guides', icon: BookOpen }] },
+  { key: 'record', tabs: [{ tab: 'activity', icon: History }] },
+];
+
 /** A team's administration: members, areas, connections, plugins and the assistant's guides. */
 export function AdminTeam({ team, me, onChanged }: { team: string; me: Me; onChanged: () => Promise<void> }) {
   const { query } = useLocation();
@@ -132,6 +141,14 @@ export function AdminTeam({ team, me, onChanged }: { team: string; me: Me; onCha
   const refresh = async () => {
     await reload();
     await onChanged();
+  };
+  const counts: Partial<Record<Tab, number>> = {
+    members: data.members.length,
+    areas: data.areas.length,
+    connections: data.connections.length,
+    datasets: data.datasets.length,
+    plugins: data.plugins.filter((p) => p.enabled).length,
+    guides: data.guides.length,
   };
 
   return (
@@ -153,26 +170,39 @@ export function AdminTeam({ team, me, onChanged }: { team: string; me: Me; onCha
           <TeamRegionForm team={team} data={data} reload={reload} />
         </div>
       </div>
-      <div className="seg" role="tablist" aria-label={t('team.sections')}>
-        {TABS.map((key) => (
-          <button
-            key={key}
-            type="button"
-            role="tab"
-            aria-selected={tab === key}
-            onClick={() => navigate(`/admin/t/${team}${key === 'members' ? '' : `?tab=${key}`}`, { replace: true })}
-          >
-            {t(`team.tab.${key}` as MessageKey)}
-          </button>
-        ))}
+      <div className="settings-layout">
+        <nav className="settings-nav" aria-label={t('team.sections')}>
+          {GROUPS.map((g) => (
+            <div key={g.key} className="nav-group">
+              <p className="nav-label">{t(`team.group.${g.key}` as MessageKey)}</p>
+              {g.tabs.map(({ tab: key, icon }) => {
+                const n = counts[key];
+                return (
+                  <Link
+                    key={key}
+                    href={`/admin/t/${team}${key === 'members' ? '' : `?tab=${key}`}`}
+                    className="nav-item"
+                    aria-current={tab === key ? 'page' : undefined}
+                  >
+                    <Icon icon={icon} />
+                    <span className="nav-text">{t(`team.tab.${key}` as MessageKey)}</span>
+                    {n !== undefined && <span className="count">{n}</span>}
+                  </Link>
+                );
+              })}
+            </div>
+          ))}
+        </nav>
+        <div className="settings-body">
+          {tab === 'members' && <Members team={team} data={data} me={me} reload={refresh} />}
+          {tab === 'areas' && <Areas team={team} data={data} reload={reload} />}
+          {tab === 'connections' && <Connections team={team} data={data} reload={reload} />}
+          {tab === 'datasets' && <Datasets team={team} data={data} reload={reload} />}
+          {tab === 'plugins' && <Plugins team={team} data={data} reload={reload} />}
+          {tab === 'guides' && <Guides team={team} data={data} reload={reload} />}
+          {tab === 'activity' && <AuditLog load={teamAudit} showTeam={false} title={t('team.tab.activity')} />}
+        </div>
       </div>
-      {tab === 'members' && <Members team={team} data={data} me={me} reload={refresh} />}
-      {tab === 'areas' && <Areas team={team} data={data} reload={reload} />}
-      {tab === 'connections' && <Connections team={team} data={data} reload={reload} />}
-      {tab === 'datasets' && <Datasets team={team} data={data} reload={reload} />}
-      {tab === 'plugins' && <Plugins team={team} data={data} reload={reload} />}
-      {tab === 'guides' && <Guides team={team} data={data} reload={reload} />}
-      {tab === 'activity' && <AuditLog load={teamAudit} showTeam={false} title={t('team.tab.activity')} />}
     </section>
   );
 }

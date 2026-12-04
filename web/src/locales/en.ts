@@ -786,6 +786,10 @@ export const en = {
   'wizard.step.data.hint': 'Where the numbers come from, and the plan',
   'wizard.step.look.hint': 'Format, accent color and density',
   'wizard.step.draft.hint': 'The assistant builds it; you review it',
+  'team.group.people': 'People',
+  'team.group.data': 'Data',
+  'team.group.assistant': 'Assistant',
+  'team.group.record': 'Record',
 } as const;
 
 export type MessageKey = keyof typeof en;
