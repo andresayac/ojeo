@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useState, type FormEvent, type KeyboardEvent } from 'react';
-import { ArrowRight, Eye, LayoutDashboard, LayoutGrid, LayoutList, Plus, Search, Sparkles, X } from 'lucide-react';
+import { AppWindow, ArrowRight, Eye, LayoutDashboard, LayoutGrid, LayoutList, Plus, Search, Sparkles, X } from 'lucide-react';
 import { api, chat, type DashboardSummary, type Me } from '../api';
 import { currentLanguage, relativeTime, t, type MessageKey } from '../i18n';
-import { Link, navigate, useLocation } from '../router';
+import { Link, useLocation, useNavigate } from '../router';
 import { areaColor, areasOf, recentDashboards } from '../shell';
 import { Icon, initials } from '../ui';
 import { GettingStarted } from './GettingStarted';
@@ -44,6 +44,7 @@ type Ask = 'create' | 'analyze';
  * the data. It only carries the words to the page that does it; nothing is sent here.
  */
 function AskBox() {
+  const navigate = useNavigate();
   const [text, setText] = useState('');
   const [mode, setMode] = useState<Ask>('create');
   const go = () => {
@@ -100,6 +101,7 @@ function AskBox() {
 
 export function Home({ team }: { team: Me['teams'][number] }) {
   const { query } = useLocation();
+  const navigate = useNavigate();
   const asked = query.get('scope') ?? '';
   const scope: Scope = (SCOPES as string[]).includes(asked) ? (asked as Scope) : 'all';
   const area = query.get('area') ?? '';
@@ -315,12 +317,29 @@ export function Home({ team }: { team: Me['teams'][number] }) {
                   </tr>
                 )}
                 {g.items.map((d) => (
-                  <tr key={d.name} className="lib-row" onClick={(e) => !(e.target as HTMLElement).closest('a') && navigate(href(d))}>
+                  <tr
+                    key={d.name}
+                    className="lib-row"
+                    onClick={(e) => {
+                      if ((e.target as HTMLElement).closest('a, button')) return;
+                      navigate(href(d), e.ctrlKey || e.metaKey ? { tab: 'background' } : undefined);
+                    }}
+                    onAuxClick={(e) => {
+                      if (e.button !== 1 || (e.target as HTMLElement).closest('a, button')) return;
+                      e.preventDefault();
+                      navigate(href(d), { tab: 'background' });
+                    }}
+                  >
                     <td>
-                      <Link href={href(d)} className="lib-name">
-                        <Icon icon={LayoutDashboard} />
-                        <span>{d.title}</span>
-                      </Link>
+                      <span className="lib-name-cell">
+                        <Link href={href(d)} className="lib-name">
+                          <Icon icon={LayoutDashboard} />
+                          <span>{d.title}</span>
+                        </Link>
+                        <button type="button" className="btn btn-icon btn-ghost btn-small lib-open-tab" title={t('tabs.openAnother')} aria-label={`${t('tabs.openAnother')}: ${d.title}`} onClick={() => navigate(href(d), { tab: 'focus' })}>
+                          <Icon icon={AppWindow} />
+                        </button>
+                      </span>
                     </td>
                     <td>
                       <Status d={d} />
@@ -370,7 +389,9 @@ export function Home({ team }: { team: Me['teams'][number] }) {
 
 /** A dashboard as a card: a sketch in its area's color, its title and state. */
 function Card({ d, color }: { d: Entry; color: string }) {
+  const navigate = useNavigate();
   return (
+    <div className="lib-card-wrap">
     <Link className="lib-card" href={href(d)}>
       <span className="lib-thumb" style={{ ['--area' as string]: color }} aria-hidden="true">
         <span className="lib-thumb-kpis">
@@ -390,6 +411,11 @@ function Card({ d, color }: { d: Entry; color: string }) {
         <span className="muted small">{t('home.card.meta', { owner: d.mine ? t('home.you') : d.owner, when: relativeTime(d.updated_at) })}</span>
       </span>
     </Link>
+      {/* Beside the link, not in it: a button inside a link is not allowed. */}
+      <button type="button" className="btn btn-icon btn-small lib-open-tab" title={t('tabs.openAnother')} aria-label={`${t('tabs.openAnother')}: ${d.title}`} onClick={() => navigate(href(d), { tab: 'focus' })}>
+        <Icon icon={AppWindow} />
+      </button>
+    </div>
   );
 }
 

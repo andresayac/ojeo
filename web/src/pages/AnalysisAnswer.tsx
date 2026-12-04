@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { api, chat, type AnalysisAnswer as Answer, type ChatChange, type DashboardSummary, type Evidence } from '../api';
-import { navigate } from '../router';
+import { useNavigate } from '../router';
+import { useTabActive } from '../tabs';
 import { currentLanguage, t, type MessageKey } from '../i18n';
 import { compare, parseCondition } from '../../../src/shared/template';
 import { CopyButton } from '../ui';
@@ -206,11 +207,13 @@ export function EvidenceBody({ conversation, id }: { conversation: string; id: s
 
 /** A piece of evidence over the page, where there is no side panel for it. */
 export function EvidenceDialog({ conversation, id, onClose }: { conversation: string; id: string; onClose: () => void }) {
+  const active = useTabActive();
   useEffect(() => {
+    if (!active) return;
     const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
+  }, [onClose, active]);
   return (
     <div className="modal-backdrop" onClick={onClose}>
       <div className="modal" role="dialog" aria-modal="true" aria-labelledby="evidence-title" onClick={(e) => e.stopPropagation()}>
@@ -244,6 +247,7 @@ function PinMenu({
   onPinned?: ((change: ChatChange) => void) | undefined;
   onClose: () => void;
 }) {
+  const navigate = useNavigate();
   const [dashboards, setDashboards] = useState<DashboardSummary[] | null>(null);
   const [name, setName] = useState(current ?? '');
   const [tabs, setTabs] = useState<{ id: string; label: string }[]>([]);
@@ -304,7 +308,7 @@ function PinMenu({
           <p className="small">{t('ana.pin.done', { title: done.title, n: done.version })}</p>
           <div className="row end">
             {done.dashboard !== current && (
-              <button type="button" className="btn btn-small btn-primary" onClick={() => navigate(`/d/${encodeURIComponent(done.dashboard)}?version=draft`)}>
+              <button type="button" className="btn btn-small btn-primary" onClick={() => navigate(`/d/${encodeURIComponent(done.dashboard)}?version=draft`, { tab: 'focus' })}>
                 {t('ana.pin.open')}
               </button>
             )}
@@ -381,12 +385,13 @@ export function AnalysisAnswer({
 }) {
   const [pinning, setPinning] = useState<number | null>(null);
   const [expanded, setExpanded] = useState<number | null>(null);
+  const active = useTabActive();
   useEffect(() => {
-    if (expanded === null) return;
+    if (expanded === null || !active) return;
     const onKey = (e: KeyboardEvent) => e.key === 'Escape' && setExpanded(null);
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [expanded]);
+  }, [expanded, active]);
   const shown = expanded === null ? null : answer.visuals[expanded];
   const chips = (ids: string[]) =>
     ids.length > 0 && (

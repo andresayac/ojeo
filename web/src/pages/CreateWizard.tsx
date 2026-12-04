@@ -14,8 +14,9 @@ import {
   type WizardChoices,
 } from '../api';
 import { currentLanguage, t, translateError, type MessageKey } from '../i18n';
-import { Link, navigate } from '../router';
-import { Check } from 'lucide-react';
+import { Link, useNavigate } from '../router';
+import { useTab, useTabBusy } from '../tabs';
+import { AppWindow, Check } from 'lucide-react';
 import { FilesPanel } from './FilesPanel';
 import { formatUsd, Icon } from '../ui';
 import { toolLabel } from './ChatPanel';
@@ -105,6 +106,7 @@ export function CreateWizard({
   initial?: string | null | undefined;
   theme: 'light' | 'dark';
 }) {
+  const navigate = useNavigate();
   const [s, setS] = useState<Saved>(() => load(conversation) ?? { ...fresh(), text: (initial ?? '').slice(0, 4000) });
   const set = (patch: Partial<Saved>) => setS((cur) => ({ ...cur, ...patch }));
   const [file, setFile] = useState<File | null>(null);
@@ -114,6 +116,7 @@ export function CreateWizard({
   const [dashboards, setDashboards] = useState<DashboardSummary[]>([]);
   const [correction, setCorrection] = useState('');
   const [running, setRunning] = useState(false);
+  useTabBusy(running);
   const [live, setLive] = useState<Live>(idle);
   const [error, setError] = useState('');
   const abort = useRef<AbortController | null>(null);
@@ -194,7 +197,7 @@ export function CreateWizard({
     const { id } = await chat.create(undefined, 'create');
     convRef.current = id;
     set({ conv: id });
-    history.replaceState(null, '', `/new?chat=${encodeURIComponent(id)}`);
+    navigate(`/new?chat=${encodeURIComponent(id)}`, { silent: true });
     return id;
   };
 
@@ -702,6 +705,7 @@ function ConnectionSelect(props: { options: CreateOptions; value: string; onChan
 
 /** The assistant's steps while it works: what it reads, and a line about what it is thinking. */
 function Progress({ live, label, onStop }: { live: Live; label: string; onStop?: () => void }) {
+  const tab = useTab();
   return (
     <div className="panel wizard-progress" role="status" aria-live="polite">
       <div className="row spread">
@@ -709,11 +713,20 @@ function Progress({ live, label, onStop }: { live: Live; label: string; onStop?:
           <span className="spinner" aria-hidden="true" />
           {label}
         </strong>
-        {onStop && (
-          <button type="button" className="btn btn-small btn-ghost" onClick={onStop}>
-            {t('chat.stop')}
-          </button>
-        )}
+        <span className="row">
+          {/* The work goes on in this tab; another opens in front, and this one says when it is done. */}
+          {tab && (
+            <button type="button" className="btn btn-small btn-ghost" onClick={() => tab.show('/')} title={t('tabs.meanwhile.hint')}>
+              <Icon icon={AppWindow} />
+              {t('tabs.meanwhile')}
+            </button>
+          )}
+          {onStop && (
+            <button type="button" className="btn btn-small btn-ghost" onClick={onStop}>
+              {t('chat.stop')}
+            </button>
+          )}
+        </span>
       </div>
       {live.progress && <p className="chat-progress">{live.progress}</p>}
       {live.steps.length > 0 && (

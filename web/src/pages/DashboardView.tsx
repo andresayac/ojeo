@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
+  AppWindow,
   Archive,
   ArrowDown,
   ArrowUp,
@@ -56,7 +57,8 @@ import { LookPicker } from './LookPicker';
 import { kindOf, SelectionCard, selectionLabel } from './SelectionCard';
 import { HistoryPanel } from './HistoryPanel';
 import { relativeTime, t, type MessageKey } from '../i18n';
-import { Link, navigate, useLocation } from '../router';
+import { Link, useLocation, useNavigate } from '../router';
+import { useTabActive, useTabTitle } from '../tabs';
 import { rememberDashboard, useShell } from '../shell';
 import { Icon, Popover } from '../ui';
 
@@ -492,6 +494,9 @@ const ELEMENTS: { id: string; icon: LucideIcon; label: MessageKey; prompt: Messa
 export function DashboardView(props: { name: string; me: Me; team: Me['teams'][number]; theme: 'light' | 'dark' }) {
   const { name, team, theme } = props;
   const { query } = useLocation();
+  const navigate = useNavigate();
+  /** In front: a page left behind in a tab neither scrolls the window nor answers keys. */
+  const active = useTabActive();
   const shell = useShell();
   // draft, an earlier version by number (editors), or by default the published one.
   const asked = query.get('version');
@@ -586,7 +591,6 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
         if (!live) return;
         setDash(d);
         setVisibility(d.can_publish_team ? 'team' : 'private');
-        document.title = `${d.title} · ${t('app.name')}`;
         rememberDashboard(team.id, name, d.title);
       })
       .catch(() => live && setDash('missing'));
@@ -618,7 +622,7 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
     if (version) url.set('version', version);
     if (activeTab && activeTab !== tabs[0]?.id) url.set('tab', activeTab);
     const qs = url.toString();
-    history.replaceState(null, '', `/d/${encodeURIComponent(name)}${qs ? `?${qs}` : ''}`);
+    navigate(`/d/${encodeURIComponent(name)}${qs ? `?${qs}` : ''}`, { silent: true });
     return () => controller.abort();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [dash, valuesKey, reload, activeTab]);
@@ -688,7 +692,7 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
   };
 
   const scrollToChange = (pageTop: number) => {
-    if (!focusPending.current) return;
+    if (!focusPending.current || !active) return;
     focusPending.current = false;
     window.scrollTo({ top: Math.max(pageTop - 110, 0), behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
   };
@@ -769,7 +773,7 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
     );
   };
 
-  keys.current = { undo, redo, active: editing || edits.undo.length > 0 || edits.redo.length > 0 };
+  keys.current = { undo, redo, active: active && (editing || edits.undo.length > 0 || edits.redo.length > 0) };
 
   const toggleEditing = () => {
     const on = !editing;
@@ -784,9 +788,11 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
   // While editing, the navigation folds to make room for the studio.
   const { setCompact } = shell;
   useEffect(() => {
+    if (!active) return;
     setCompact(editing);
     return () => setCompact(false);
-  }, [editing, setCompact]);
+  }, [editing, active, setCompact]);
+  useTabTitle(dash && dash !== 'missing' ? dash.title : null);
 
   const outline = useMemo(() => (dash && dash !== 'missing' ? outlineOf(dash.doc.html) : []), [dash]);
 
@@ -1191,6 +1197,19 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
                   >
                     <Icon icon={LinkIcon} />
                     <span>{t('dash.copyLink')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="menu-item"
+                    onClick={() => {
+                      close();
+                      // The same view, with its filters, in a tab of its own: to compare, or to keep one while changing the other.
+                      navigate(location.pathname + location.search, { tab: 'focus' });
+                    }}
+                  >
+                    <Icon icon={AppWindow} />
+                    <span>{t('tabs.openAnother')}</span>
                   </button>
                   {!archived && (
                     <>
@@ -1680,6 +1699,7 @@ export function DrillPanel(props: {
   const [rows, setRows] = useState<DrillRows | null>(null);
   const [error, setError] = useState('');
   const closeRef = useRef<HTMLButtonElement>(null);
+  const active = useTabActive();
   const params = new URLSearchParams(props.params);
   for (const [k, v] of Object.entries(request.inputs)) params.set(`in.${k}`, v);
   const qs = params.toString();
@@ -1698,6 +1718,7 @@ export function DrillPanel(props: {
   }, [base, request.name, qs, shareKey]);
 
   useEffect(() => {
+    if (!active) return;
     const previous = document.activeElement as HTMLElement | null;
     closeRef.current?.focus();
     const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
@@ -1706,7 +1727,7 @@ export function DrillPanel(props: {
       document.removeEventListener('keydown', onKey);
       previous?.focus?.();
     };
-  }, [onClose]);
+  }, [onClose, active]);
 
   const number = new Intl.NumberFormat(props.locale, { maximumFractionDigits: 2 });
   const cell = (v: unknown) => (v === null || v === undefined ? '' : typeof v === 'number' ? number.format(v) : String(v));

@@ -936,6 +936,19 @@ export const en = {
   'team.group.record': 'Record',
   'home.empty.first.noAssistant': 'Dashboards are made with the assistant: once it is on for the team, describe what you want to see. You can also connect Claude Code or Claude Desktop to this platform.',
   'dash.moveTo': 'Move to area',
+  'tabs.label': 'Open tabs',
+  'tabs.busy': 'working',
+  'tabs.attention': 'ready to see',
+  'tabs.close': 'Close {title}',
+  'tabs.closeBusy': 'The assistant is still working in “{title}”. Close the tab and stop it?',
+  'tabs.new': 'New tab',
+  'tabs.more': 'All tabs',
+  'tabs.open': 'Open',
+  'tabs.closed': 'Recently closed',
+  'tabs.closeOthers': 'Close the other tabs',
+  'tabs.openAnother': 'Open in another tab',
+  'tabs.meanwhile': 'Look at something else',
+  'tabs.meanwhile.hint': 'Opens another tab; this one keeps working and shows a dot when it is done.',
 } as const;
 
 export type MessageKey = keyof typeof en;

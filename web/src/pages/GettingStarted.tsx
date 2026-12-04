@@ -1,7 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { ApiError, gettingStarted, type GettingStartedStatus } from '../api';
 import { t, type MessageKey } from '../i18n';
-import { Link, navigate } from '../router';
+import { Link, useNavigate } from '../router';
 import { ErrorText } from '../ui';
 import { AssistantSettings } from './AdminAssistant';
 import { NewConnection } from './AdminTeam';
@@ -12,6 +12,7 @@ import { FilesPanel } from './FilesPanel';
  * first team, and works in that team from then on.
  */
 export function Setup({ onDone }: { onDone: () => Promise<void> }) {
+  const navigate = useNavigate();
   const [organization, setOrganization] = useState('');
   const [team, setTeam] = useState('');
   const [busy, setBusy] = useState(false);
@@ -63,6 +64,7 @@ export function Setup({ onDone }: { onDone: () => Promise<void> }) {
  * whoever may do it; the list goes away once all three are done.
  */
 export function GettingStarted() {
+  const navigate = useNavigate();
   const [status, setStatus] = useState<GettingStartedStatus | null>(null);
   const [open, setOpen] = useState<'connection' | 'files' | 'ai' | null>(null);
 

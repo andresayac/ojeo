@@ -3,7 +3,8 @@ import { ApiError, chat, type AiUsage, type ChatChange, type ChatContext, type C
 import { AnalysisAnswer, EvidenceBody, EvidenceChip, EvidenceDialog } from './AnalysisAnswer';
 import { PlanCard, ProposalList } from './PlanCard';
 import { currentLanguage, relativeTime, t, translateError, type MessageKey } from '../i18n';
-import { Link, navigate } from '../router';
+import { Link, useNavigate } from '../router';
+import { useTabActive, useTabBusy, useTabTitle } from '../tabs';
 import { parseInline, parseMarkdown, type MdBlock } from '../markdown';
 import { ArrowUp, ChevronRight, Eye, History, Plus, Square, X } from 'lucide-react';
 import { formatUsd, Icon, Popover } from '../ui';
@@ -217,6 +218,7 @@ function BlockChips({ change }: { change: ChatChange }) {
 }
 
 export function ChatPanel(props: ChatPanelProps) {
+  const navigate = useNavigate();
   const [conversations, setConversations] = useState<{ id: string; title: string; mode: ConversationMode; updated_at: string }[]>([]);
   const [conv, setConv] = useState<string | null>(null);
   /** The open conversation's mode, and the one a new conversation starts in. */
@@ -227,6 +229,10 @@ export function ChatPanel(props: ChatPanelProps) {
   const [items, setItems] = useState<LiveItem[]>([]);
   const [loading, setLoading] = useState(false);
   const [running, setRunning] = useState(false);
+  // The tab shows the assistant at work, and asks to be seen when it ends behind.
+  useTabBusy(running);
+  // On the assistant's own page, the tab bears the conversation's name (the analysis page names its own).
+  useTabTitle(!props.dashboard && props.mode !== 'analysis' ? conversations.find((c) => c.id === conv)?.title : null);
   const [text, setText] = useState('');
   const [error, setError] = useState('');
   const [usage, setUsage] = useState<AiUsage | null>(props.usage);
@@ -398,7 +404,7 @@ export function ChatPanel(props: ChatPanelProps) {
         setConvMode(mode);
         setConv(id);
         // On the assistant's own page, a reload comes back to this conversation.
-        if (!props.dashboard) history.replaceState(null, '', `/${props.mode === 'analysis' ? 'analysis' : 'assistant'}?chat=${encodeURIComponent(id)}`);
+        if (!props.dashboard) navigate(`/${props.mode === 'analysis' ? 'analysis' : 'assistant'}?chat=${encodeURIComponent(id)}`, { silent: true });
       }
       setItems((prev) => [...prev, { kind: 'user', turn: turn.current + 1, text: body }]);
       const about = props.selection;
@@ -723,6 +729,7 @@ export function AnalysisPage({
   initial?: string | null | undefined;
   locale: string;
 }) {
+  const navigate = useNavigate();
   const [usage, setUsage] = useState<AiUsage | null>(null);
   const [list, setList] = useState<{ id: string; title: string; updated_at: string }[]>([]);
   const [current, setCurrent] = useState<string | null>(conversation);
@@ -739,12 +746,14 @@ export function AnalysisPage({
     chat.status().then(setUsage, () => setUsage(null));
     void refresh();
   }, [refresh]);
+  const active = useTabActive();
   useEffect(() => {
-    if (!evidence) return;
+    if (!evidence || !active) return;
     const onKey = (e: globalThis.KeyboardEvent) => e.key === 'Escape' && setEvidence(null);
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [evidence]);
+  }, [evidence, active]);
+  useTabTitle(list.find((c) => c.id === current)?.title);
   if (usage && !usage.enabled) {
     return (
       <div className="empty">

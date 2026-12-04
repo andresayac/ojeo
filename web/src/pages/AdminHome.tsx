@@ -1,17 +1,18 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { admin, type Me } from '../api';
 import { t } from '../i18n';
-import { Link, navigate } from '../router';
+import { Link, useNavigate } from '../router';
 import { CopyButton, ErrorText, formatDate, useAction, useLoad } from '../ui';
 
 /** Everything a person administers: the installation, organizations and teams. */
 export function AdminHome({ me }: { me: Me }) {
+  const navigate = useNavigate();
   const scope = me.admin;
   const only = !scope.installation && scope.organizations.length === 0 && scope.teams.length === 1 ? scope.teams[0] : null;
 
   useEffect(() => {
     if (only) navigate(`/admin/t/${only.id}`, { replace: true });
-  }, [only]);
+  }, [only, navigate]);
 
   if (only) return null;
   if (!scope.installation && !scope.organizations.length && !scope.teams.length) {
@@ -57,6 +58,7 @@ export function AdminHome({ me }: { me: Me }) {
 }
 
 function Installation() {
+  const navigate = useNavigate();
   const { data, error, reload } = useLoad(() => admin.installation(), []);
   const [name, setName] = useState('');
   const [id, setId] = useState('');

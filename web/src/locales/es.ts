@@ -938,6 +938,19 @@ export const es: Record<MessageKey, string> = {
   'team.group.record': 'Registro',
   'home.empty.first.noAssistant': 'Los tableros se hacen con el asistente: cuando esté activo en el equipo, describe qué quieres ver. También puedes conectar Claude Code o Claude Desktop a esta plataforma.',
   'dash.moveTo': 'Mover al área',
+  'tabs.label': 'Pestañas abiertas',
+  'tabs.busy': 'trabajando',
+  'tabs.attention': 'listo para ver',
+  'tabs.close': 'Cerrar {title}',
+  'tabs.closeBusy': 'El asistente sigue trabajando en «{title}». ¿Cerrar la pestaña y detenerlo?',
+  'tabs.new': 'Nueva pestaña',
+  'tabs.more': 'Todas las pestañas',
+  'tabs.open': 'Abiertas',
+  'tabs.closed': 'Cerradas hace poco',
+  'tabs.closeOthers': 'Cerrar las demás pestañas',
+  'tabs.openAnother': 'Abrir en otra pestaña',
+  'tabs.meanwhile': 'Mirar otra cosa',
+  'tabs.meanwhile.hint': 'Abre otra pestaña; esta sigue trabajando y muestra un punto cuando termina.',
 };
 
 /**
