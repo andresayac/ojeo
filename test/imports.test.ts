@@ -7,6 +7,7 @@ import { authenticate, type Principal } from '../src/auth.js';
 import { FileStore, fileConnector, translatePlaceholders } from '../src/connectors/files.js';
 import { isUserError } from '../src/errors.js';
 import { columnKind, deleteImport, importTable, listImports, parseCsv, readTable } from '../src/imports.js';
+import { loadSample } from '../src/sample.js';
 import { Workspace } from '../src/workspace.js';
 import { excelDate, plainNumber, readFirstSheet } from '../src/xlsx.js';
 import { buildWorld, type World, zip } from './helpers.js';
@@ -228,5 +229,16 @@ describe('the team file store', () => {
     // Opened again on the next use.
     expect(await store.use(team, async (c) => (await c.runAndReadAll('SELECT count(*) FROM kept')).getRowsJson())).toEqual([['0']]);
     await store.closeAll();
+  });
+
+  it('loads the sample again without touching the datasets a team changed, with defaults that end today', async () => {
+    await loadSample(world.services, eva, new Date('2027-03-10T12:00:00Z'));
+    const ws = new Workspace(world.services, eva);
+    const byDay = (await ws.listDatasets({ name: 'sample_sales_by_day' })).datasets[0]!;
+    expect(byDay.parameters).toEqual(expect.arrayContaining([expect.objectContaining({ name: 'from', default: '2027-02-09' }), expect.objectContaining({ name: 'to', default: '2027-03-10' })]));
+    await ws.saveDataset({ ...{ name: 'sample_channels', connection: 'files' }, description: 'Our own channels.', sql: 'SELECT channel FROM sample_orders GROUP BY channel' });
+    await loadSample(world.services, eva, new Date('2027-03-11T12:00:00Z'));
+    const channels = (await ws.listDatasets({ name: 'sample_channels' })).datasets[0]!;
+    expect(channels.description).toBe('Our own channels.');
   });
 });
