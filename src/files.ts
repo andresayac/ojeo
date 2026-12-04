@@ -15,6 +15,26 @@ export const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 export const MAX_TEXT_CHARS = 60_000;
 /** Files attached to one message at most. */
 export const MAX_FILES_PER_MESSAGE = 3;
+/**
+ * What the files of one conversation may add to every request to the model,
+ * as sent: images and PDFs as base64 (a third more than the file), workbooks
+ * and CSV as their text. The API takes requests of up to 32 MB, and the
+ * conversation's own messages need room too. About 15 MB of images and PDFs.
+ */
+export const MAX_CONVERSATION_FILE_CHARS = 20 * 1024 * 1024;
+
+/** Characters a file adds to each request: its text, or its base64 worked out from its size. */
+export function sentChars(file: Pick<ReadFile, 'kind' | 'size' | 'data'>): number {
+  return file.kind === 'text' ? file.data.length : Math.ceil(file.size / 3) * 4;
+}
+
+/** The same for the files stored with a conversation, in SQL, so base64 data is never read for it. */
+export const SENT_CHARS_SQL = `coalesce(sum(CASE WHEN kind = 'text' THEN length(data) ELSE ceil(size / 3.0) * 4 END), 0)`;
+
+export const conversationFilesFull = () =>
+  new UserError('The files of this conversation would add up to more than 15 MB. Start a new conversation to attach more.', 'invalid', 'file.total_too_large', {
+    max: '15 MB',
+  });
 
 /** Bytes a workbook may unpack to: an attachment is read for its first rows, so a larger one is better sent as CSV. */
 const MAX_UNPACKED_BYTES = 40 * 1024 * 1024;

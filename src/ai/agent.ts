@@ -492,6 +492,15 @@ function apiErrorEvent(err: unknown): Extract<ChatEvent, { type: 'error' }> {
   if (err instanceof Anthropic.InternalServerError || (err instanceof Anthropic.APIError && err.status === undefined && (err.type === 'overloaded_error' || err.type === 'api_error'))) {
     return { type: 'error', code: 'ai.unavailable', message: 'The API is busy or unavailable. Try again in a minute.' };
   }
+  // The request as a whole is over the API's size limit (32 MB): files and long results add up.
+  if (err instanceof Anthropic.ContentTooLargeError) {
+    console.error('[ai] request too large', err.message);
+    return {
+      type: 'error',
+      code: 'ai.request_too_large',
+      message: 'This conversation is too large to send to the assistant, with its files and long results. Start a new conversation, with fewer or smaller files.',
+    };
+  }
   if (err instanceof Anthropic.BadRequestError) {
     // More than the model's context window. The API gives this case no code of its own, only these words.
     if (/prompt is too long/i.test(err.apiMessage ?? err.message)) return { type: 'error', code: 'ai.context_full', message: CONTEXT_FULL };

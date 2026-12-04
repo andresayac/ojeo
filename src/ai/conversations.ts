@@ -6,7 +6,7 @@ import { UserError } from '../errors.js';
 import { diffDashboards, type BlockChanges } from '../dashboards/diff.js';
 import { AnalysisAnswerSchema, SUBMIT_ANALYSIS, type AnalysisAnswer, type EvidenceData } from './analysis.js';
 import { planView, PlanSchema, ProposalsSchema, SUBMIT_PLAN, SUBMIT_PROPOSALS, type PlanView, type Proposals } from './create.js';
-import type { FileKind, ReadFile } from '../files.js';
+import { conversationFilesFull, MAX_CONVERSATION_FILE_CHARS, SENT_CHARS_SQL, sentChars, type FileKind, type ReadFile } from '../files.js';
 import type { DashboardDoc } from '../dashboards/validate.js';
 import { SELECTION_HEADER } from './prompt.js';
 
@@ -140,13 +140,28 @@ export class Conversations {
     return rows.some((r) => r.content.includes('"platform_file"')) ? this.withFiles(id, stored) : stored;
   }
 
-  /** Keeps a file a person attached to this conversation. */
+  /**
+   * Keeps a file a person attached to this conversation. Every request sends
+   * the conversation's files again, so together they stay within what a
+   * request can hold (MAX_CONVERSATION_FILE_CHARS); the conversation stays
+   * locked while that is counted, so two uploads at once cannot both pass.
+   */
   async addFile(id: string, file: ReadFile): Promise<{ id: string; name: string; kind: FileKind; size: number }> {
     const fileId = randomUUID();
-    await this.#db.query(
-      'INSERT INTO conversation_files (conversation_id, id, name, media_type, kind, size, data) VALUES ($1, $2, $3, $4, $5, $6, $7)',
-      [id, fileId, file.name, file.media_type, file.kind, file.size, file.data],
-    );
+    await this.#db.transaction(async (tx) => {
+      await tx.query('SELECT id FROM conversations WHERE id = $1 FOR UPDATE', [id]);
+      const rows = await tx.query<{ chars: string | number }>(`SELECT ${SENT_CHARS_SQL} AS chars FROM conversation_files WHERE conversation_id = $1`, [id]);
+      if (Number(rows[0]?.chars ?? 0) + sentChars(file) > MAX_CONVERSATION_FILE_CHARS) throw conversationFilesFull();
+      await tx.query('INSERT INTO conversation_files (conversation_id, id, name, media_type, kind, size, data) VALUES ($1, $2, $3, $4, $5, $6, $7)', [
+        id,
+        fileId,
+        file.name,
+        file.media_type,
+        file.kind,
+        file.size,
+        file.data,
+      ]);
+    });
     return { id: fileId, name: file.name, kind: file.kind, size: file.size };
   }
 

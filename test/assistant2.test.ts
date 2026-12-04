@@ -447,3 +447,36 @@ describe('a long conversation', () => {
     expect(events.find((e) => e.type === 'error')).toMatchObject({ code: 'ai.context_full' });
   });
 });
+
+// ---------------------------------------------------------------- the size of what is sent
+
+describe('files and the size of a request', () => {
+  const MB = 1024 * 1024;
+  const pdf = (size: number) => ({ name: 'report.pdf', media_type: 'application/pdf', kind: 'pdf' as const, size, data: 'JVBERi0xLjcK' });
+
+  it('keeps the files of a conversation within what a request can hold, counted as sent', async () => {
+    const { MAX_CONVERSATION_FILE_CHARS, sentChars } = await import('../src/files.js');
+    const conv = await newConversation();
+    const conversations = new Conversations(world.db, ana);
+    // 9 MB of PDF goes as 12 MB of base64; a second one would make 24 MB.
+    expect(sentChars(pdf(9 * MB))).toBe(12 * MB);
+    await conversations.addFile(conv.id, pdf(9 * MB));
+    await expect(conversations.addFile(conv.id, pdf(9 * MB))).rejects.toMatchObject({ code: 'file.total_too_large', params: { max: '15 MB' } });
+    // A workbook counts its text, not its file size.
+    const text = { name: 'leads.xlsx', media_type: 'text/plain', kind: 'text' as const, size: 9 * MB, data: 'Excel workbook "leads.xlsx".' };
+    await conversations.addFile(conv.id, text);
+    expect((await conversations.files(conv.id)).size).toBe(2);
+    expect(12 * MB + text.data.length).toBeLessThanOrEqual(MAX_CONVERSATION_FILE_CHARS);
+    // Each conversation has its own budget.
+    await new Conversations(world.db, ana).addFile((await newConversation()).id, pdf(9 * MB));
+  });
+
+  it('says so when the API finds a request too large', async () => {
+    const conv = await newConversation();
+    const failing: ModelCall = async () => {
+      throw new Anthropic.ContentTooLargeError(413, { type: 'error', error: { type: 'request_too_large', message: 'Request exceeds the maximum size' } }, undefined, new Headers());
+    };
+    const events = await turn(conv, 'Read these', failing);
+    expect(events.find((e) => e.type === 'error')).toMatchObject({ code: 'ai.request_too_large' });
+  });
+});
