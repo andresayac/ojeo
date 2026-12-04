@@ -984,6 +984,7 @@ export const es: Record<MessageKey, string> = {
   'share.createdDone': 'Hecho',
   'share.passwordShow': 'Mostrar la contraseña',
   'share.passwordHide': 'Ocultar la contraseña',
+  'wizard.data.planStale': 'Las opciones cambiaron desde el último plan (otra conexión u otro archivo): haz uno nuevo.',
 };
 
 /**

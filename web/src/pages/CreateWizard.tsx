@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import {
   api,
-  ApiError,
   chat,
+  errorText,
   type AiUsage,
   type ChatChange,
   type ChatEvent,
@@ -16,10 +16,10 @@ import {
 import { currentLanguage, t, translateError, type MessageKey } from '../i18n';
 import { Link, useNavigate } from '../router';
 import { useTab, useTabBusy } from '../tabs';
-import { AppWindow, Check } from 'lucide-react';
+import { AppWindow, Check, TriangleAlert } from 'lucide-react';
 import { FilesPanel } from './FilesPanel';
-import { formatUsd, Icon } from '../ui';
-import { toolLabel } from './ChatPanel';
+import { ErrorText, formatUsd, Icon, Notice } from '../ui';
+import { StepMark, toolLabel } from './ChatPanel';
 import { LookPicker } from './LookPicker';
 import { PlanCard, ProposalList } from './PlanCard';
 
@@ -38,7 +38,8 @@ type Template = { dashboard: string; title: string } | { starter: string };
 const ACCEPT = '.xlsx,.csv,.pdf,image/png,image/jpeg,image/gif,image/webp';
 const MAX_FILE = 10 * 1024 * 1024;
 const MAX_IMAGE = 5 * 1024 * 1024;
-const STORE = 'create-wizard';
+/** Kept per conversation, in this browser tab; signing out forgets them all. */
+const store = (conv: string) => `create-wizard:${conv}`;
 
 /** What the wizard keeps across a reload of the page. The attached file itself is not kept. */
 interface Saved {
@@ -55,7 +56,11 @@ interface Saved {
   planFor: string;
   look: Look;
   fileName: string;
+  /** Which file: its name, size and date, so another file with the same name asks for a new plan. */
+  fileKey: string;
   fileSent: boolean;
+  /** The file uploaded to the conversation, kept so a plan tried again does not upload it again. */
+  uploaded: { key: string; id: string } | null;
 }
 
 const fresh = (): Saved => ({
@@ -71,18 +76,22 @@ const fresh = (): Saved => ({
   planFor: '',
   look: {},
   fileName: '',
+  fileKey: '',
   fileSent: false,
+  uploaded: null,
 });
 
 function load(conv: string | null): Saved | null {
   if (!conv) return null;
   try {
-    const saved = JSON.parse(sessionStorage.getItem(STORE) ?? 'null') as Saved | null;
-    return saved && saved.conv === conv ? saved : null;
+    const saved = JSON.parse(sessionStorage.getItem(store(conv)) ?? 'null') as Partial<Saved> | null;
+    return saved && saved.conv === conv ? { ...fresh(), ...saved } : null;
   } catch {
     return null;
   }
 }
+
+const fileKeyOf = (f: File) => `${f.name}:${f.size}:${f.lastModified}`;
 
 /** What the assistant is doing in the turn that runs now. */
 interface Live {
@@ -107,7 +116,8 @@ export function CreateWizard({
   theme: 'light' | 'dark';
 }) {
   const navigate = useNavigate();
-  const [s, setS] = useState<Saved>(() => load(conversation) ?? { ...fresh(), text: (initial ?? '').slice(0, 4000) });
+  const [restored] = useState(() => load(conversation));
+  const [s, setS] = useState<Saved>(() => restored ?? { ...fresh(), text: (initial ?? '').slice(0, 4000) });
   const set = (patch: Partial<Saved>) => setS((cur) => ({ ...cur, ...patch }));
   const [file, setFile] = useState<File | null>(null);
   const [fileError, setFileError] = useState('');
@@ -115,14 +125,21 @@ export function CreateWizard({
   const [usage, setUsage] = useState<AiUsage | null>(null);
   const [dashboards, setDashboards] = useState<DashboardSummary[]>([]);
   const [correction, setCorrection] = useState('');
+  /** The assistant (or the upload before it) at work: set at once, so a second click cannot start another. */
   const [running, setRunning] = useState(false);
+  const busy = useRef(false);
   useTabBusy(running);
   const [live, setLive] = useState<Live>(idle);
   const [error, setError] = useState('');
   const abort = useRef<AbortController | null>(null);
-  const autoPlanned = useRef(false);
+  // Coming back to a wizard as it was left (a reload) does not start a plan by itself again.
+  const autoPlanned = useRef(restored !== null);
   /** The conversation, as soon as it exists: a step may create it and go on in the same call. */
   const convRef = useRef<string | null>(s.conv);
+  /** The conversation being created, so two steps at once create one. */
+  const creating = useRef<Promise<string> | null>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const shownStep = useRef(s.step);
 
   useEffect(() => {
     chat.status().then(setUsage, () => setUsage(null));
@@ -175,14 +192,23 @@ export function CreateWizard({
   useEffect(() => {
     if (!s.conv) return;
     try {
-      sessionStorage.setItem(STORE, JSON.stringify(s));
+      sessionStorage.setItem(store(s.conv), JSON.stringify(s));
     } catch {
       // A private window may refuse to store; the wizard works without it.
     }
   }, [s]);
 
-  /** What the plan is made for; a change here asks for a new plan. */
-  const planKey = JSON.stringify([s.start, s.text.trim(), s.template, s.chosen, file?.name ?? s.fileName, s.connection]);
+  // A new step: its question takes the focus, so a screen reader starts there (not on the first draw).
+  useEffect(() => {
+    if (shownStep.current === s.step) return;
+    shownStep.current = s.step;
+    heading.current?.focus();
+  }, [s.step]);
+
+  /** What the plan is made for; a change here (another connection, another file) asks for a new plan. */
+  const planKey = JSON.stringify([s.start, s.text.trim(), s.template, s.chosen, s.fileKey || s.fileName, s.connection]);
+  /** The plan on screen is for the choices made now. */
+  const planCurrent = s.plan !== null && (s.planFor === planKey || s.planFor === 'restored');
 
   const choices = (phase: WizardChoices['phase']): WizardChoices => ({
     phase,
@@ -192,13 +218,35 @@ export function CreateWizard({
     ...(phase === 'build' ? { look: s.look } : {}),
   });
 
-  const ensureConversation = async (): Promise<string> => {
-    if (convRef.current) return convRef.current;
-    const { id } = await chat.create(undefined, 'create');
-    convRef.current = id;
-    set({ conv: id });
-    navigate(`/new?chat=${encodeURIComponent(id)}`, { silent: true });
-    return id;
+  const ensureConversation = (): Promise<string> => {
+    if (convRef.current) return Promise.resolve(convRef.current);
+    creating.current ??= chat.create(undefined, 'create').then(
+      ({ id }) => {
+        convRef.current = id;
+        set({ conv: id });
+        navigate(`/new?chat=${encodeURIComponent(id)}`, { silent: true });
+        return id;
+      },
+      (err: unknown) => {
+        creating.current = null;
+        throw err;
+      },
+    );
+    return creating.current;
+  };
+
+  /** Runs one action of the assistant at a time; busy from the first moment, so nothing starts twice. */
+  const act = async (run: () => Promise<void>) => {
+    if (busy.current) return;
+    busy.current = true;
+    setRunning(true);
+    setError('');
+    try {
+      await run();
+    } finally {
+      busy.current = false;
+      setRunning(false);
+    }
   };
 
   /** Runs one turn of the assistant and reports what it delivered. */
@@ -207,8 +255,6 @@ export function CreateWizard({
     phase: WizardChoices['phase'],
     files: string[] = [],
   ): Promise<{ plan?: Plan; proposals?: Proposal[]; change?: ChatChange } | null> => {
-    setError('');
-    setRunning(true);
     setLive(idle());
     const controller = new AbortController();
     abort.current = controller;
@@ -264,18 +310,19 @@ export function CreateWizard({
       return got;
     } catch (err) {
       if (controller.signal.aborted) setLive((l) => ({ ...l, notices: [...l.notices, t('chat.notice.stopped')] }));
-      else setError(err instanceof ApiError || err instanceof Error ? err.message : t('app.error'));
-      return null;
+      else setError(errorText(err, t('app.error')));
+      // What arrived before it broke off (a plan, a draft) still counts.
+      return got.plan || got.proposals || got.change ? got : null;
     } finally {
-      setRunning(false);
       abort.current = null;
     }
   };
 
-  const explore = async () => {
-    const got = await turn(t('wizard.msg.explore'), 'propose');
-    if (got?.proposals) set({ proposals: got.proposals, chosen: null });
-  };
+  const explore = () =>
+    act(async () => {
+      const got = await turn(t('wizard.msg.explore'), 'propose');
+      if (got?.proposals) set({ proposals: got.proposals, chosen: null });
+    });
 
   /** The person's first words for the plan, by how they started. */
   const firstMessage = (): string => {
@@ -290,46 +337,59 @@ export function CreateWizard({
     return p ? `${p.title}. ${p.pitch}${note ? `\n${note}` : ''}` : note;
   };
 
-  const plan = async (correctionText?: string) => {
-    let files: string[] = [];
-    if (!correctionText && s.start === 'report' && file && !s.fileSent) {
-      try {
-        const id = await ensureConversation();
-        const uploaded = await chat.upload(id, file);
-        files = [uploaded.id];
-      } catch (err) {
-        setError(err instanceof Error ? err.message : t('app.error'));
-        return;
+  const plan = (correctionText?: string) =>
+    act(async () => {
+      let files: string[] = [];
+      const key = s.fileKey;
+      if (!correctionText && s.start === 'report' && file && !s.fileSent) {
+        if (s.uploaded && s.uploaded.key === key) files = [s.uploaded.id];
+        else {
+          try {
+            const id = await ensureConversation();
+            const uploaded = await chat.upload(id, file);
+            files = [uploaded.id];
+            // Kept, so trying the plan again does not upload the same file again.
+            set({ uploaded: { key, id: uploaded.id } });
+          } catch (err) {
+            setError(errorText(err, t('app.error')));
+            return;
+          }
+        }
       }
+      const forKey = planKey;
+      const got = await turn(correctionText ?? firstMessage(), 'plan', files);
+      if (files.length && got) set({ fileSent: true, fileName: file?.name ?? s.fileName });
+      if (got?.plan) {
+        set({ plan: got.plan, planFor: forKey });
+        setCorrection('');
+      }
+    });
+
+  const build = () => {
+    // A plan made for other choices (another connection) is never built: the data step asks for a new one.
+    if (!planCurrent) {
+      set({ step: 'data' });
+      return;
     }
-    const got = await turn(correctionText ?? firstMessage(), 'plan', files);
-    if (files.length && got) set({ fileSent: true, fileName: file?.name ?? s.fileName });
-    if (got?.plan) {
-      set({ plan: got.plan, planFor: planKey });
-      setCorrection('');
-    }
+    return act(async () => {
+      set({ step: 'draft' });
+      const got = await turn(t('wizard.msg.build'), 'build');
+      const conv = convRef.current;
+      if (got?.change && conv) {
+        try {
+          sessionStorage.removeItem(store(conv));
+        } catch {
+          // ignore
+        }
+        navigate(`/d/${encodeURIComponent(got.change.dashboard)}?version=draft&chat=${encodeURIComponent(conv)}`, { replace: true });
+      }
+    });
   };
 
-  const build = async () => {
-    set({ step: 'draft' });
-    const got = await turn(t('wizard.msg.build'), 'build');
-    const conv = convRef.current;
-    if (got?.change && conv) {
-      try {
-        sessionStorage.removeItem(STORE);
-      } catch {
-        // ignore
-      }
-      navigate(`/d/${encodeURIComponent(got.change.dashboard)}?version=draft&chat=${encodeURIComponent(conv)}`, { replace: true });
-    }
-  };
-
-  // Entering the data step with nothing planned yet: with one connection, the plan starts at once.
+  // Entering the data step with no plan for the choices made: with one connection, the plan starts at once.
   useEffect(() => {
     if (s.step !== 'data' || running || !options) return;
-    const stale = s.plan && s.planFor !== planKey && s.planFor !== 'restored';
-    if (stale) set({ plan: null });
-    if ((!s.plan || stale) && options.connections.length === 1 && !autoPlanned.current) {
+    if (!planCurrent && options.connections.length === 1 && !autoPlanned.current) {
       autoPlanned.current = true;
       void plan();
     }
@@ -345,7 +405,7 @@ export function CreateWizard({
       return setFile(null);
     }
     setFile(f);
-    set({ fileName: f.name, fileSent: false });
+    set({ fileName: f.name, fileKey: fileKeyOf(f), fileSent: false });
   };
 
   const startReady =
@@ -395,7 +455,7 @@ export function CreateWizard({
       <div className="wizard-layout">
         <ol className="wizard-steps" aria-label={t('wizard.steps')}>
           {STEPS.map((step, i) => {
-            const reachable = i < current && step !== 'draft' && !running && (step !== 'look' || s.plan !== null);
+            const reachable = i < current && step !== 'draft' && !running && (step !== 'look' || planCurrent);
             const inner = (
               <>
                 <span className="wizard-step-n" aria-hidden="true">
@@ -423,12 +483,18 @@ export function CreateWizard({
 
         <div className="wizard-main">
 
-      {error && <p className="form-error">{error}</p>}
-      {overLimit && <p className="notice">{t('chat.notice.limit')}</p>}
+      <ErrorText>{error}</ErrorText>
+      {overLimit && (
+        <Notice tone="warn">
+          <p>{t('chat.notice.limit')}</p>
+        </Notice>
+      )}
 
       {s.step === 'start' && (
         <div className="wizard-body">
-          <h2 className="wizard-question">{t('wizard.start.question')}</h2>
+          <h2 className="wizard-question" ref={heading} tabIndex={-1}>
+            {t('wizard.start.question')}
+          </h2>
           <div className="choice-grid starts" role="radiogroup" aria-label={t('wizard.start.question')}>
             {START_KINDS.map((k) => (
               <button key={k} type="button" role="radio" aria-checked={s.start === k} className="choice" onClick={() => set({ start: k })} disabled={running}>
@@ -454,7 +520,7 @@ export function CreateWizard({
                 </label>
                 <p className="muted small">{t('wizard.report.hint')}</p>
                 {!file && s.fileSent && <p className="small">{t('wizard.report.sent', { name: s.fileName })}</p>}
-                {fileError && <p className="form-error small">{fileError}</p>}
+                <ErrorText small>{fileError}</ErrorText>
                 <label className="field">
                   <span>{t('wizard.note.label')}</span>
                   <textarea rows={2} maxLength={4000} value={s.text} placeholder={t('wizard.report.notePlaceholder')} onChange={(e) => set({ text: e.target.value })} />
@@ -540,9 +606,15 @@ export function CreateWizard({
 
       {s.step === 'data' && (
         <div className="wizard-body">
-          <h2 className="wizard-question">{t('wizard.data.question')}</h2>
+          <h2 className="wizard-question" ref={heading} tabIndex={-1}>
+            {t('wizard.data.question')}
+          </h2>
           <div className="panel">
-            {options && options.connections.length === 0 && <p className="notice">{t('wizard.data.noConnection')}</p>}
+            {options && options.connections.length === 0 && (
+              <Notice tone="warn" live={false}>
+                <p>{t('wizard.data.noConnection')}</p>
+              </Notice>
+            )}
             {options && options.connections.length === 1 && (
               <p className="muted">{t('wizard.data.oneConnection', { name: options.connections[0]!.name, kind: options.connections[0]!.kind })}</p>
             )}
@@ -559,8 +631,9 @@ export function CreateWizard({
                 }}
               />
             )}
-            {!s.plan && !running && (
+            {!planCurrent && !running && (
               <div className="row">
+                {s.plan && <span className="muted small">{t('wizard.data.planStale')}</span>}
                 <button type="button" className="btn btn-primary" onClick={() => void plan()} disabled={overLimit || !options?.connections.length}>
                   {t('wizard.data.plan')}
                 </button>
@@ -571,7 +644,7 @@ export function CreateWizard({
           {running && <Progress live={live} label={s.plan ? t('wizard.replanning') : t('wizard.planning')} onStop={() => abort.current?.abort()} />}
           {!running && <LiveOutcome live={live} />}
 
-          {s.plan && !running && (
+          {s.plan && planCurrent && !running && (
             <>
               <PlanCard plan={s.plan} />
               <form
@@ -598,7 +671,7 @@ export function CreateWizard({
             <button type="button" className="btn btn-ghost" onClick={() => set({ step: 'start' })} disabled={running}>
               {t('wizard.back')}
             </button>
-            <button type="button" className="btn btn-primary" disabled={!s.plan || running} onClick={() => set({ step: 'look' })}>
+            <button type="button" className="btn btn-primary" disabled={!planCurrent || running} onClick={() => set({ step: 'look' })}>
               {t('wizard.next.look')}
             </button>
           </div>
@@ -607,7 +680,9 @@ export function CreateWizard({
 
       {s.step === 'look' && (
         <div className="wizard-body">
-          <h2 className="wizard-question">{t('wizard.look.question')}</h2>
+          <h2 className="wizard-question" ref={heading} tabIndex={-1}>
+            {t('wizard.look.question')}
+          </h2>
           <div className="panel">
             <LookPicker look={s.look} onChange={(look) => set({ look })} theme={theme} />
           </div>
@@ -615,7 +690,7 @@ export function CreateWizard({
             <button type="button" className="btn btn-ghost" onClick={() => set({ step: 'data' })}>
               {t('wizard.back')}
             </button>
-            <button type="button" className="btn btn-primary" onClick={() => void build()} disabled={overLimit}>
+            <button type="button" className="btn btn-primary" onClick={() => void build()} disabled={overLimit || running}>
               {t('wizard.create')}
             </button>
           </div>
@@ -624,14 +699,16 @@ export function CreateWizard({
 
       {s.step === 'draft' && (
         <div className="wizard-body">
-          <h2 className="wizard-question">{t('wizard.draft.title')}</h2>
+          <h2 className="wizard-question" ref={heading} tabIndex={-1}>
+            {t('wizard.draft.title')}
+          </h2>
           {running && <Progress live={live} label={t('wizard.building')} onStop={() => abort.current?.abort()} />}
           {!running && (
             <div className="panel">
               <LiveOutcome live={live} />
               {!live.error && !live.text && !live.notices.length && <p className="muted">{t('wizard.draft.none')}</p>}
               <div className="row">
-                <button type="button" className="btn btn-primary" onClick={() => void build()} disabled={overLimit}>
+                <button type="button" className="btn btn-primary" onClick={() => void build()} disabled={overLimit || running}>
                   {t('wizard.draft.retry')}
                 </button>
                 <button type="button" className="btn" onClick={() => set({ step: 'look' })}>
@@ -733,8 +810,9 @@ function Progress({ live, label, onStop }: { live: Live; label: string; onStop?:
         <ul className="wizard-tools">
           {live.steps.map((x) => (
             <li key={x.id}>
-              <span className={`chat-dot ${x.ok === null ? 'running' : x.ok ? 'ok' : 'bad'}`} aria-hidden="true" />
+              <StepMark ok={x.ok} running={x.ok === null} />
               {toolLabel(x.name)}
+              {x.ok === false && <span className="sr-only">{t('chat.tool.failed')}</span>}
             </li>
           ))}
         </ul>
@@ -750,10 +828,11 @@ function LiveOutcome({ live }: { live: Live }) {
       {live.text.trim() && <p className="wizard-said">{live.text.trim()}</p>}
       {live.notices.map((n, i) => (
         <p key={i} className="chat-notice">
-          {n}
+          <Icon icon={TriangleAlert} />
+          <span>{n}</span>
         </p>
       ))}
-      {live.error && <p className="form-error small">{live.error}</p>}
+      <ErrorText small>{live.error}</ErrorText>
     </>
   );
 }

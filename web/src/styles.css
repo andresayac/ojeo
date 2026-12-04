@@ -619,6 +619,7 @@ svg.lucide.chat-mark { width: 14px; height: 14px; }
 .wizard-steps li.done .wizard-step-hint { color: var(--ink); }
 .wizard-body { display: flex; flex-direction: column; gap: 14px; }
 .wizard-question { font-family: var(--display); font-size: 20px; font-weight: 600; letter-spacing: -0.01em; }
+.wizard-question:focus:not(:focus-visible) { outline: none; }
 .wizard-foot { padding-top: 4px; }
 .wizard-said { white-space: pre-wrap; }
 .wizard-progress .row strong { gap: 10px; }

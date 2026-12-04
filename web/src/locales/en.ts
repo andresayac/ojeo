@@ -982,6 +982,7 @@ export const en = {
   'share.createdDone': 'Done',
   'share.passwordShow': 'Show the password',
   'share.passwordHide': 'Hide the password',
+  'wizard.data.planStale': 'The choices changed since the last plan (another connection or file): make a new one.',
 } as const;
 
 export type MessageKey = keyof typeof en;
