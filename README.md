@@ -1,77 +1,87 @@
 # Dashboard platform (provisional name)
 
-An open source platform to build dashboards and analyze data with AI, with organizations, teams and permissions. What is being built and why: [docs/requirements.md](docs/requirements.md).
+An open source platform to create reports and dashboards from your own data by asking an AI assistant. You adjust them by talking or by touching, see where every number comes from, and publish them for your team. What it is for, what is built and what comes next: [docs/requirements.md](docs/requirements.md).
 
-## Status
+## What it does today
 
-Delivery 1 done: the three phases, administration, password recovery and the Docker installation. Delivery 2 is well under way: the creation wizard, the assistant next to the dashboard, the analysis assistant, editing by selecting and touching, version history, team guides and certified datasets.
+The middle of the product is built and works: creating a report with the assistant, adjusting it and trusting its numbers. Its two ends are not: a first report still takes several setup steps, and a finished report cannot yet be shared by link, exported, duplicated or deleted. The requirements list every item with its status (section 5), where the project stands (section 6) and what to build next (section 7).
 
-**Delivery 2, the dashboard assistant**
+**Create a report with the assistant**
+
+- **Creation wizard.** **New dashboard** opens four steps. *How to start*: describe it, attach a report the person already receives (Excel, CSV, PDF or image) for the assistant to rebuild with the team's data, start from a dashboard of the team or a common layout, or explore the data and pick one of the dashboards the assistant suggests. *Data*: the person chooses the connection (with one, the step starts by itself) and the assistant, read-only, answers with a plan in plain words: where each figure comes from (certified dataset, saved dataset or a new query, whose SQL is shown only on request), what it counts and leaves out, the filters, the blocks, what it did not find in the data, what it assumed and any question; the person corrects it in words and gets a new plan. *Look*: format, accent color and density, with a preview. *Draft*: the assistant builds the approved plan and the draft opens with its conversation next to it, to go on changing it by talking or touching. Viewers plan with saved datasets only. Attached files are stored once with the conversation and the messages keep a reference.
+- MCP tools for dashboards: guide, components, validate, save drafts, edit one block. Only a person can publish.
+- Dashboards are live pages: HTML blocks with data bindings, loops and rules, written by the AI and checked by the platform before saving (see `get_dashboard_guide`).
+- **Look of a dashboard.** A dashboard is a *panel* (figures and charts in a grid) or a *visual analysis* (a narrated document read in one column, its sentences built from bindings and rules so they stay true when filters change), with one of six accent colors (each readable at 4.5:1 in both themes; charts with one series take it) and a comfortable or compact density. Editors change it from **Edit › Look**; it never changes the content.
+
+**Adjust it by talking or by touching**
 
 - An **Assistant** panel next to every dashboard, and a page to talk freely with it. People ask for a change or a figure; the assistant reads the team's data and the dashboard, and saves its changes as a draft.
-- It uses the same tools as the MCP server, in process, with the person's permissions: it sees and changes exactly what that person could.
 - The answer streams in as it is written, with short progress notes and each step it takes. The person can stop it at any time.
 - Every draft it saves is marked in the conversation with the blocks it added, changed or removed; the dashboard shows those blocks highlighted, and **Undo** puts back the previous version as a new draft. Nothing is published without a person.
+- **Select and ask.** With **Select**, any part of a dashboard can be clicked: a block, a figure, a table cell, a bar or a day of a line chart. A card shows what it is and where it comes from: the row of data behind it, the data source and dataset, how fresh the data is and, on request, the query. Wider parts are one click away (block › table › data point).
+- From the card, the person asks about the selection or asks for a change to it. The assistant receives the exact piece of the page that was selected (read by the platform from the stored page, never from the browser) and can change only that piece with the `replace_in_dashboard` tool, instead of rewriting the block or the dashboard.
+- **Edit by touching, without AI.** With **Edit**, a person types over any fixed title or text, and moves blocks (drag ⠿ or the arrows), changes their width, duplicates or removes them from a bar over each block. Every change is a new draft; texts that come from data are left to the assistant.
+- **Undo and redo** (buttons, Ctrl+Z, Ctrl+Y) any change made during the visit, by hand or by the assistant. Each one saves the earlier version as a new draft, so the history keeps everything. A change made on a draft that someone saved again in the meantime is refused instead of overwriting it.
+
+**What a page can contain**
+
+- Components come from plugins. The built-in `core` plugin has key figures, bar and line charts and tables; `funnel` is an example plugin that teams enable.
+- More components: `pt-tree` (nested levels that expand and collapse, with % of total and % of parent), and in `pt-table` details under a cell, chips, row highlights and a dense layout for many columns.
+- List filters: choices come from a dataset column, with counts, and reach datasets as array parameters.
+- Conditions in component attributes (for example, highlight rows where `no_leads_with_spend == 1`).
+- Tabs: a dashboard can have several tabs; only the active tab is drawn and only its data is loaded.
+- Detail lists: clicking a figure opens the rows behind it (up to 1,000, most recent first) in a dialog, with a CSV download. Pages declare them in `drill`; components and HTML elements open them.
+- Comparison with an earlier period: `{{filters.period.previous_from}}` / `previous_to` for datasets, and each date filter says which period (`compare`): the same days starting on the same weekday whole weeks earlier (default), the days just before, the same days a month earlier (a whole month against the whole month before) or a year earlier; and ▲/▼ changes colored by whether higher is better in key figures and tables.
+- Components speak the dashboard's language (English and Spanish today) and offer a measure switch in line charts, and in tables total rows (sums and ratios over the rows shown) and row filters.
+- Pages are drawn in a sandboxed frame with no access to the session or the network; they only get the data of their own datasets, run with the permissions of the viewer.
+
+**Trust the numbers**
+
+- **Assumptions in view.** What the assistant assumed (which rows count, which source it used) is kept with the draft and shown to editors above it until each one is marked as checked.
+- **Version history.** Editors open **History** next to a dashboard: every version with who saved it, how (by hand, with the assistant, with Claude over MCP) and which blocks it added, changed or removed. Any version can be viewed with its data and brought back as the new draft.
+- **Versions over MCP.** Saving a page identical to the latest draft adds no version. `list_dashboard_versions` lists who saved each version, how and what it changed, and `get_dashboard` reads an earlier version by number (editors only).
+- **Certified datasets.** In **Administration › Datasets**, leads see every dataset with the dashboards that use it, who changed it, its parameters and its query, and certify the ones whose rules they checked. The assistant and Claude get certified datasets first (`certified: true`) and are told to prefer them over new SQL. Changing the query of a certified dataset removes the certification until a lead checks it again. The selection card says when a figure comes from a certified dataset.
+- **Money in any currency, and many on one page.** The `money` and `money0` formats show amounts with each currency's usual decimals, in the dashboard's currency: its own `currency`, else its team's (set by the team lead), else the installation's `CURRENCY`. A figure can fix its currency (`money:COP`) or read each row's from a column (`{{r.spend|money:r.currency}}`, `formats="spend:money:currency"`, `format="money:currency"`), so a page can show many countries at once. Amounts in different currencies are never added up: figures, totals and tree branches over them say "Mixed currencies", ratios built on them stay empty, and charts of them are not drawn; the assistant is told to show each currency apart or convert in the dataset with the team's rates. The fixed `eur`, `eur0` and `usd` formats stay for pages that use them.
+- **Where each team works.** In **Administration**, a team lead sets the team's currency, time zone and number and date format, with an example of how they read. Date filters count "today" where the team works, and dashboards, downloads and the assistant use the team's format. Empty fields take the installation's, so one organization can hold teams in many countries.
+
+**Share**
+
+- Web app: sign-in, active team switch, "Mine / Team / Shared with me" with search and areas, the dashboard viewer with filters, drafts and published versions, publishing for the team, and personal tokens to connect Claude.
+- CSV downloads of every data source with the current filters: semicolon and decimal comma where the locale uses them, so Excel opens them right.
+
+**Connect your data**
+
+- Each team has its own ClickHouse connection and only uses the databases its lead chooses.
+- Read-only queries with row and time limits. Every query is logged.
+- Datasets: named, reusable queries with typed parameters.
+- Connections are checked before saving: the platform lists the databases the credential reaches and the lead chooses the team's.
+- **Connection health.** Each connection in **Administration › Connections** shows whether its last query worked, when the last good one ran, how many queries ran and failed in the last day, their usual time and the last error.
+- Dashboard data is cached for 5 minutes per team, dataset version and parameters. **Refresh** skips the cache.
+
+**Ask the data**
+
+- **Analysis assistant.** From **Analysis** in the menu, or from a dashboard's panel ("Analyse the data"), a person asks a question about the team's data. The assistant investigates it in several steps, read-only: it checks each possible explanation with queries and answers with a conclusion, findings marked confirmed, likely or inconclusive, what it ruled out, what it could not check and the next step. Every query result is numbered evidence (E1, E2…) that the answer cites and the person can open (query and rows). Up to three small tables or charts, filtered, sorted and limited, are drawn with the dashboard components and can be expanded. Each question has a budget of steps, time and cost; near the end the assistant is asked to answer with what it has. A table or chart of an answer can be **pinned** to a dashboard the person can edit: its query becomes a dataset (with the answer's columns, conditions, order and limit) and a block at the end of the chosen tab of the draft.
+
+**The assistant: key, cost and limits**
+
+- The assistant uses the same tools as the MCP server, in process, with the person's permissions: it sees and changes exactly what that person could.
 - Each organization adds its own Anthropic API key (checked with the API, stored encrypted, never shown again) and chooses the model. Each team has a monthly budget in US dollars; the assistant stops when it is spent. Organization admins see what each team spent this month.
 - Conversations are private to their author and stored exactly as sent to the model, so later turns keep the earlier reasoning and reuse the cached prompt. The cache lasts an hour, so a pause to read an answer does not mean paying for the whole conversation again.
 - If Claude declines a request, the API retries it on another Claude model (server-side fallback), billed at that model's prices; the admin screen says so.
-- **Select and ask.** With **Select**, any part of a dashboard can be clicked: a block, a figure, a table cell, a bar or a day of a line chart. A card shows what it is and where it comes from: the row of data behind it, the data source and dataset, how fresh the data is and, on request, the query. Wider parts are one click away (block › table › data point).
-- **Edit by touching, without AI.** With **Edit**, a person types over any fixed title or text, and moves blocks (drag ⠿ or the arrows), changes their width, duplicates or removes them from a bar over each block. Every change is a new draft; texts that come from data are left to the assistant.
-- **Version history.** Editors open **History** next to a dashboard: every version with who saved it, how (by hand, with the assistant, with Claude over MCP) and which blocks it added, changed or removed. Any version can be viewed with its data and brought back as the new draft.
-- **Undo and redo** (buttons, Ctrl+Z, Ctrl+Y) any change made during the visit, by hand or by the assistant. Each one saves the earlier version as a new draft, so the history keeps everything. A change made on a draft that someone saved again in the meantime is refused instead of overwriting it.
-- **Analysis assistant.** From **Analysis** in the menu, or from a dashboard's panel ("Analyse the data"), a person asks a question about the team's data. The assistant investigates it in several steps, read-only: it checks each possible explanation with queries and answers with a conclusion, findings marked confirmed, likely or inconclusive, what it ruled out, what it could not check and the next step. Every query result is numbered evidence (E1, E2…) that the answer cites and the person can open (query and rows). Up to three small tables or charts, filtered, sorted and limited, are drawn with the dashboard components and can be expanded. Each question has a budget of steps, time and cost; near the end the assistant is asked to answer with what it has. A table or chart of an answer can be **pinned** to a dashboard the person can edit: its query becomes a dataset (with the answer's columns, conditions, order and limit) and a block at the end of the chosen tab of the draft.
-- From the card, the person asks about the selection or asks for a change to it. The assistant receives the exact piece of the page that was selected (read by the platform from the stored page, never from the browser) and can change only that piece with the `replace_in_dashboard` tool, instead of rewriting the block or the dashboard.
 - **Team guides** (Agent Skills format, `SKILL.md`). Team leads write instructions for the assistant in **Administration › Guides**: how to investigate a kind of question, which datasets hold the business rules, how the team names and formats things. Guides can be imported from and downloaded as `SKILL.md` files. Every member's assistant sees each guide's name and description and reads the whole guide (`read_guide`) when a request fits it; Claude over MCP sees them in `get_workspace`.
-- **Certified datasets.** In **Administration › Datasets**, leads see every dataset with the dashboards that use it, who changed it, its parameters and its query, and certify the ones whose rules they checked. The assistant and Claude get certified datasets first (`certified: true`) and are told to prefer them over new SQL. Changing the query of a certified dataset removes the certification until a lead checks it again. The selection card says when a figure comes from a certified dataset.
-- **Connection health.** Each connection in **Administration › Connections** shows whether its last query worked, when the last good one ran, how many queries ran and failed in the last day, their usual time and the last error.
-- **Versions over MCP.** Saving a page identical to the latest draft adds no version. `list_dashboard_versions` lists who saved each version, how and what it changed, and `get_dashboard` reads an earlier version by number (editors only).
-- **Activity (audit log).** Organization admins see their organization's activity, team leads their team's (**Activity** tab): administration changes (people, roles, areas, connections, plugins, guides, certifications, assistant settings and budgets, invitations) with what was sent minus secrets, dashboards published, tokens for Claude created and revoked, and every question to the assistant with the tools it used and what it cost.
-- **Creation wizard.** **New dashboard** opens four steps. *How to start*: describe it, attach a report the person already receives (Excel, CSV, PDF or image) for the assistant to rebuild with the team's data, start from a dashboard of the team or a common layout, or explore the data and pick one of the dashboards the assistant suggests. *Data*: the person chooses the connection (with one, the step starts by itself) and the assistant, read-only, answers with a plan in plain words: where each figure comes from (certified dataset, saved dataset or a new query, whose SQL is shown only on request), what it counts and leaves out, the filters, the blocks, what it did not find in the data, what it assumed and any question; the person corrects it in words and gets a new plan. *Look*: format, accent color and density, with a preview. *Draft*: the assistant builds the approved plan and the draft opens with its conversation next to it, to go on changing it by talking or touching. Viewers plan with saved datasets only. Attached files are stored once with the conversation and the messages keep a reference.
-- **Where each team works.** In **Administration**, a team lead sets the team's currency, time zone and number and date format, with an example of how they read. Date filters count "today" where the team works, and dashboards, downloads and the assistant use the team's format. Empty fields take the installation's, so one organization can hold teams in many countries.
-- **Money in any currency, and many on one page.** The `money` and `money0` formats show amounts with each currency's usual decimals, in the dashboard's currency: its own `currency`, else its team's (set by the team lead), else the installation's `CURRENCY`. A figure can fix its currency (`money:COP`) or read each row's from a column (`{{r.spend|money:r.currency}}`, `formats="spend:money:currency"`, `format="money:currency"`), so a page can show many countries at once. Amounts in different currencies are never added up: figures, totals and tree branches over them say "Mixed currencies", ratios built on them stay empty, and charts of them are not drawn; the assistant is told to show each currency apart or convert in the dataset with the team's rates. The fixed `eur`, `eur0` and `usd` formats stay for pages that use them.
-- **Look of a dashboard.** A dashboard is a *panel* (figures and charts in a grid) or a *visual analysis* (a narrated document read in one column, its sentences built from bindings and rules so they stay true when filters change), with one of six accent colors (each readable at 4.5:1 in both themes; charts with one series take it) and a comfortable or compact density. Editors change it from **Edit › Look**; it never changes the content.
-- **Assumptions in view.** What the assistant assumed (which rows count, which source it used) is kept with the draft and shown to editors above it until each one is marked as checked.
 - **Limits.** Requests over 1 MB (8 MB on `/mcp`, 10 MB for a file for the assistant, 5 MB for an image) are refused before being read. A person runs at most two assistant answers at once and a team six, so the monthly limit cannot be outrun in parallel; what a stopped or broken-off answer already used is counted.
 
-**Left for delivery 2:** value rules asked in words (CRE-12), design systems (TAB-16; the wizard's look step offers format, accent and density until then), file import as a data source (FUE-14; the wizard's data step offers the team's connections until then), custom components and the plugin kit (CMP-7, CMP-8), the dashboard screenshot for the assistant (IA-9), and a configurable result cache and datasets based on others (CON-3, CON-4).
-
-**Phase 1, MCP server and data**
-
-- Each team has its own ClickHouse connection and only uses the databases its lead chooses.
-- Personal tokens tie a person to a team. They stop working when revoked or when the person leaves the team.
-- Read-only queries with row and time limits. Every query is logged.
-- Datasets: named, reusable queries with typed parameters.
-
-**Phase 2, structure and components**
-
-- Dashboards are live pages: HTML blocks with data bindings, loops and rules, written by the AI and checked by the platform before saving (see `get_dashboard_guide`).
-- Components come from plugins. The built-in `core` plugin has key figures, bar and line charts and tables; `funnel` is an example plugin that teams enable.
-- Pages are drawn in a sandboxed frame with no access to the session or the network; they only get the data of their own datasets, run with the permissions of the viewer.
-- Web app: sign-in, active team switch, "Mine / Team / Shared with me" with search and areas, the dashboard viewer with filters, drafts and published versions, publishing for the team, and personal tokens to connect Claude.
-- MCP tools for dashboards: guide, components, validate, save drafts, edit one block. Only a person can publish.
-
-**Phase 3, report features**
-
-- List filters: choices come from a dataset column, with counts, and reach datasets as array parameters.
-- Conditions in component attributes (for example, highlight rows where `no_leads_with_spend == 1`).
-- New components: `pt-tree` (nested levels that expand and collapse, with % of total and % of parent), and in `pt-table` details under a cell, chips, row highlights and a dense layout for many columns.
-- Dashboard data is cached for 5 minutes per team, dataset version and parameters. **Refresh** skips the cache.
-- Tabs: a dashboard can have several tabs; only the active tab is drawn and only its data is loaded.
-- Detail lists: clicking a figure opens the rows behind it (up to 1,000, most recent first) in a dialog, with a CSV download. Pages declare them in `drill`; components and HTML elements open them.
-- CSV downloads of every data source with the current filters: semicolon and decimal comma where the locale uses them, so Excel opens them right.
-- Comparison with an earlier period: `{{filters.period.previous_from}}` / `previous_to` for datasets, and each date filter says which period (`compare`): the same days starting on the same weekday whole weeks earlier (default), the days just before, the same days a month earlier (a whole month against the whole month before) or a year earlier; and ▲/▼ changes colored by whether higher is better in key figures and tables.
-- The web app speaks English and Spanish: each person picks the language (by default, the installation's `LOCALE`, then the browser's). Errors from the server are shown in that language, and emails go in the installation's language.
-- Components speak the dashboard's language (English and Spanish today) and offer a measure switch in line charts, and in tables total rows (sums and ratios over the rows shown) and row filters.
-
-**Administration**
+**Work as a team**
 
 - Installation admins create organizations and invite their admins; organization admins create and rename teams; team leads manage members, areas, connections and plugins.
 - People join by invitation. The link goes by email, or the admin copies it when the installation has no email.
 - Password recovery by email, or with a one-time link from an installation admin.
 - A team always keeps at least one lead, and an organization at least one admin.
-- Connections are checked before saving: the platform lists the databases the credential reaches and the lead chooses the team's.
+- Personal tokens tie a person to a team. They stop working when revoked or when the person leaves the team.
+- **Activity (audit log).** Organization admins see their organization's activity, team leads their team's (**Activity** tab): administration changes (people, roles, areas, connections, plugins, guides, certifications, assistant settings and budgets, invitations) with what was sent minus secrets, dashboards published, tokens for Claude created and revoked, and every question to the assistant with the tools it used and what it cost.
+- The web app speaks English and Spanish: each person picks the language (by default, the installation's `LOCALE`, then the browser's). Errors from the server are shown in that language, and emails go in the installation's language.
 
-**Installation**
+**Install**
 
 - `docker compose up` in `deploy/` runs the platform with its PostgreSQL. On the first start it creates the installation admin named in `ADMIN_EMAIL` and logs a link to choose their password.
 - The container runs as an unprivileged user and only answers to the host name of `PUBLIC_URL`.
