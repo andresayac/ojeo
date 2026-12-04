@@ -1,5 +1,6 @@
 import type { Hono } from 'hono';
 import { audit } from '../audit.js';
+import { UserError } from '../errors.js';
 import { deleteCookie, getCookie } from 'hono/cookie';
 import { issueToken, listTokens, revokeToken } from '../admin.js';
 import {
@@ -21,6 +22,17 @@ import { chatRoutes, type ChatApiOptions } from './chat-api.js';
 import { body, fail, setSessionCookie, str, type ApiApp, type Ctx } from './common.js';
 import { csvFileName, toCsv } from './csv.js';
 import { numberNodes } from '../dashboards/nodes.js';
+import {
+  countShareUse,
+  createShareLink,
+  isUnlocked,
+  listShareLinks,
+  openShareLink,
+  revokeShareLink,
+  shareLinksEnabled,
+  unlockShareLink,
+  type OpenedLink,
+} from '../shares.js';
 import { TouchEditSchema } from '../dashboards/touch.js';
 
 /** JSON API used by the web app. Every call is scoped to the session's active team. */
@@ -364,6 +376,193 @@ export function apiRoutes(root: Hono, services: McpServices, options: ApiOptions
   });
 
   /** The versions of a dashboard and what each changed. */
+  // ---------------------------------------------------------- share links
+
+  /** Links of a dashboard, for those who can edit it; whether its organization allows them. */
+  app.get('/api/dashboards/:name/links', async (c) => {
+    const ctx = withTeam(c);
+    if (ctx.error) return ctx.error;
+    try {
+      const d = await ctx.dashboards.forSharing(c.req.param('name'));
+      const who = ctx.session.principal!;
+      return c.json({ enabled: await shareLinksEnabled(db, who.organizationId), links: await listShareLinks(db, d.id), url_base: `${options.publicUrl}/s/` });
+    } catch (err) {
+      return fail(c, err);
+    }
+  });
+
+  /** A new link; its full address is only in this answer. */
+  app.post('/api/dashboards/:name/links', async (c) => {
+    const ctx = withTeam(c);
+    if (ctx.error) return ctx.error;
+    try {
+      const d = await ctx.dashboards.forSharing(c.req.param('name'));
+      const who = ctx.session.principal!;
+      const b = await body(c);
+      const days = Number(b['expires_days']);
+      const link = await createShareLink(db, who, d.id, {
+        expiresDays: Number.isInteger(days) ? days : -1,
+        password: str(b, 'password'),
+        label: str(b, 'label'),
+      });
+      await audit(db, {
+        organizationId: who.organizationId,
+        teamId: who.teamId,
+        actorId: who.userId,
+        action: 'share.create',
+        target: d.name,
+        details: { link: link.prefix, expires_days: days, password: Boolean(str(b, 'password')?.trim()), label: str(b, 'label') ?? '' },
+      });
+      return c.json({ ...link, url: `${options.publicUrl}/s/${link.token}` });
+    } catch (err) {
+      return fail(c, err);
+    }
+  });
+
+  app.delete('/api/dashboards/:name/links/:prefix', async (c) => {
+    const ctx = withTeam(c);
+    if (ctx.error) return ctx.error;
+    try {
+      const d = await ctx.dashboards.forSharing(c.req.param('name'));
+      const who = ctx.session.principal!;
+      await revokeShareLink(db, d.id, c.req.param('prefix'));
+      await audit(db, { organizationId: who.organizationId, teamId: who.teamId, actorId: who.userId, action: 'share.revoke', target: d.name, details: { link: c.req.param('prefix') } });
+      return c.json({ ok: true });
+    } catch (err) {
+      return fail(c, err);
+    }
+  });
+
+  /**
+   * What someone who opens a link reaches: the published version and its data,
+   * nothing else. Queries run as the person who created the link.
+   */
+  /**
+   * Errors for someone outside the team: what the platform says about the link
+   * itself, and nothing about the team's servers (addresses, databases, queries).
+   */
+  const UNAVAILABLE = 'These figures cannot be loaded right now. Try again later.';
+  const sharedFail = (c: Ctx, err: unknown) => {
+    if (err instanceof UserError && err.code && /^(share|dashboard)\./.test(err.code)) return fail(c, err);
+    if (!(err instanceof UserError)) console.error('[shared]', err);
+    return c.json({ error: UNAVAILABLE, code: 'share.unavailable' }, 503);
+  };
+
+  const shared = async (c: Ctx): Promise<{ opened: OpenedLink; dashboards: Dashboards } | Response> => {
+    try {
+      const opened = await openShareLink(db, c.req.param('token') ?? '');
+      if (!isUnlocked(opened.link, c.req.header('x-share-key') ?? c.req.query('key'))) {
+        return c.json({ error: 'This link has a password.', code: 'share.password_needed', needs_password: true }, 401);
+      }
+      c.header('cache-control', 'no-store');
+      c.header('referrer-policy', 'no-referrer');
+      return { opened, dashboards: new Dashboards(services, opened.who) };
+    } catch (err) {
+      return fail(c, err);
+    }
+  };
+
+  app.get('/api/shared/:token', async (c) => {
+    const s = await shared(c);
+    if (s instanceof Response) return s;
+    try {
+      const d = await s.dashboards.get(s.opened.slug, 'published');
+      const region = await s.dashboards.regionOf(d.doc);
+      await countShareUse(db, s.opened.link.id);
+      const doc = d.doc;
+      return c.json({
+        title: doc.title,
+        description: doc.description ?? '',
+        version: { number: d.version.number, saved_at: d.version.saved_at },
+        team: s.opened.who.teamName,
+        // Only what drawing and filtering need: not which datasets or parameters are behind it.
+        doc: {
+          title: doc.title,
+          ...(doc.description ? { description: doc.description } : {}),
+          ...(doc.filters ? { filters: doc.filters } : {}),
+          ...(doc.tabs ? { tabs: doc.tabs } : {}),
+          ...(doc.look ? { look: doc.look } : {}),
+          data: Object.fromEntries(Object.entries(doc.data ?? {}).map(([k, v]) => [k, { label: v.label ?? k }])),
+          drill: Object.fromEntries(Object.entries(doc.drill ?? {}).map(([k, v]) => [k, { label: v.label ?? k, inputs: v.inputs }])),
+          html: doc.html,
+        },
+        frame_html: numberNodes(doc.html),
+        frame_plugins: await s.dashboards.pluginScripts(),
+        locale: region.locale,
+        currency: region.currency,
+      });
+    } catch (err) {
+      return sharedFail(c, err);
+    }
+  });
+
+  app.post('/api/shared/:token/unlock', async (c) => {
+    try {
+      const opened = await openShareLink(db, c.req.param('token') ?? '');
+      const key = await unlockShareLink(opened.link, str(await body(c), 'password') ?? '');
+      return c.json({ key });
+    } catch (err) {
+      return sharedFail(c, err);
+    }
+  });
+
+  app.get('/api/shared/:token/data', async (c) => {
+    const s = await shared(c);
+    if (s instanceof Response) return s;
+    const q = dataQuery(c);
+    try {
+      const result = await s.dashboards.data(s.opened.slug, 'published', q.values, c.req.raw.signal, { tab: q.tab });
+      for (const [source, value] of Object.entries(result.data)) if ('error' in value) result.data[source] = { error: UNAVAILABLE };
+      return c.json(result);
+    } catch (err) {
+      return sharedFail(c, err);
+    }
+  });
+
+  app.get('/api/shared/:token/csv/:source', async (c) => {
+    const s = await shared(c);
+    if (s instanceof Response) return s;
+    const q = dataQuery(c);
+    try {
+      const r = await s.dashboards.sourceRows(s.opened.slug, 'published', q.values, c.req.param('source'), c.req.raw.signal);
+      const { locale } = await s.dashboards.regionOf({});
+      return csvResponse(c, csvFileName(s.opened.slug, r.label, new Date().toISOString().slice(0, 10)), r.columns, r.rows, r.truncated, locale);
+    } catch (err) {
+      return sharedFail(c, err);
+    }
+  });
+
+  app.get('/api/shared/:token/drill/:drill', async (c) => {
+    const s = await shared(c);
+    if (s instanceof Response) return s;
+    const q = dataQuery(c);
+    try {
+      const r = await s.dashboards.drill(s.opened.slug, 'published', q.values, c.req.param('drill'), q.inputs, c.req.raw.signal);
+      return c.json({
+        label: r.label,
+        columns: r.columns.map(({ name, type }) => ({ name, type, title: r.headers[name] ?? name })),
+        rows: r.rows,
+        truncated: r.truncated,
+      });
+    } catch (err) {
+      return sharedFail(c, err);
+    }
+  });
+
+  app.get('/api/shared/:token/drill/:drill/csv', async (c) => {
+    const s = await shared(c);
+    if (s instanceof Response) return s;
+    const q = dataQuery(c);
+    try {
+      const r = await s.dashboards.drill(s.opened.slug, 'published', q.values, c.req.param('drill'), q.inputs, c.req.raw.signal, { limit: 5_000 });
+      const columns = r.columns.map((col) => ({ name: r.headers[col.name] ?? col.name }));
+      const { locale } = await s.dashboards.regionOf({});
+      return csvResponse(c, csvFileName(s.opened.slug, r.label, new Date().toISOString().slice(0, 10)), columns, r.rows, r.truncated, locale);
+    } catch (err) {
+      return sharedFail(c, err);
+    }
+  });
+
   app.get('/api/dashboards/:name/versions', async (c) => {
     const ctx = withTeam(c);
     if (ctx.error) return ctx.error;

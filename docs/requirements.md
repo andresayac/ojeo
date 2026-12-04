@@ -213,8 +213,8 @@ The assumptions the assistant made (CRE-5) and the plan it explains before build
 | VIS-7 | "My dashboards", "My team's" and "Shared with me" views, with search. | Core | Done. "Shared with me" stays empty until VIS-5 |
 | TAB-11 | CSV of any table or chart. | Core | Done |
 | VIS-8 | Delete, duplicate, move between areas, archive and restore a dashboard. | Core | Done. An archived dashboard leaves the lists and cannot change; only an archived one can be deleted, by its owner or a team lead |
-| SHR-1 (new) | Share by link: a published report opens, read-only and with its filters, for someone outside the team or outside the platform. The link can expire, be revoked and ask for a password; each one is logged, and an organization can turn the feature off. | Core | Not started |
-| SHR-2 (new) | Export a report as PDF and as an image, as it looks with the filters on screen. | Core | Not started |
+| SHR-1 (new) | Share by link: a published report opens, read-only and with its filters, for someone outside the team or outside the platform. The link can expire, be revoked and ask for a password; each one is logged, and an organization can turn the feature off. | Core | Done. Queries run as the link's author; the page shows no dataset names, and data errors reach outsiders without server details |
+| SHR-2 (new) | Export a report as PDF and as an image, as it looks with the filters on screen. | Core | Done. The PDF goes through the browser's print dialog; the image uses the system's fonts |
 | SHR-3 (new) | Scheduled delivery: send a report by email on a schedule, as a link or a PDF, with relative filters such as "last week". | Later | Not started |
 | SHR-4 (new) | Embed a report in another site. | Later | Not started |
 | SHR-5 (new) | Alerts when a figure crosses a threshold, and reconciliation checks. | Later | Not started |
@@ -299,13 +299,13 @@ Core requirements, by step of the loop:
 | Adjust | 6 | 0 | 0 |
 | The page | 11 | 3 | 0 |
 | Trust | 6 | 0 | 0 |
-| Share | 4 | 0 | 2 |
+| Share | 6 | 0 | 0 |
 | Sign-in and tokens | 2 | 0 | 0 |
-| **Core, total (61)** | **49** | **6** | **6** |
+| **Core, total (61)** | **51** | **6** | **4** |
 
 Around the core: 29 of the 33 support requirements are done; the four that are not are about sharing between teams and finer permissions (VIS-2, VIS-4, VIS-5, VIS-6). Of the 38 later requirements, 4 are partly covered and the rest are not started.
 
-So the middle of the loop (create, adjust, trust) is built and works, and its two ends are not: reaching a first report, and getting a finished one to people.
+So the loop from creating a report to delivering it is built; what is left in the core is reaching a first report quickly (start, connect) and a few parts of the page.
 
 The gaps in the core, by step:
 
@@ -315,14 +315,14 @@ The gaps in the core, by step:
 - **Adjust**: complete.
 - **The page**: more components (CMP-6) and dependent filters (TAB-13).
 - **Trust**: complete.
-- **Share**: the widest gap. Sharing by link (SHR-1) and exporting (SHR-2).
+- **Share**: complete.
 
 ## 7. What to build next
 
 In this order. Each item closes a gap in the core.
 
 1. **Housekeeping** (VIS-8, CON-7): done.
-2. **Share and deliver** (SHR-1, SHR-2): a link for someone outside the team, and PDF and image export. A report that only its team can open, signed in, has not been delivered.
+2. **Share and deliver** (SHR-1, SHR-2): done.
 3. **A first report in minutes** (INS-3): the guided setup after the first sign-in.
 4. **Data that anyone has** (FUE-8, FUE-14, INS-4): the connector contract with a second SQL dialect, file import on top of it, and demo data that uses it.
 5. **Open source basics** (OSS-1): name, license, contribution guide and public repository. These are the owner's decisions; the work after them is small.

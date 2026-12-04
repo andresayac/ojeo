@@ -1065,6 +1065,59 @@ function render(msg: RenderMessage) {
   if (changed) toParent({ type: 'focus', top: changed.getBoundingClientRect().top + window.scrollY });
 }
 
+/**
+ * The page as a PNG image: a copy of it with every computed style written in,
+ * drawn through an SVG on a canvas. Nothing leaves the frame but the image.
+ * The frame cannot load anything, so text uses the system's fonts.
+ */
+async function snapshot(): Promise<string> {
+  const page = document.querySelector<HTMLElement>('.pt-page');
+  if (!page) throw new Error('Nothing is drawn yet.');
+  const width = Math.ceil(document.documentElement.scrollWidth);
+  const height = Math.ceil(document.documentElement.scrollHeight);
+  const clone = page.cloneNode(true) as HTMLElement;
+  const copyStyles = (from: Element, to: Element) => {
+    const css = getComputedStyle(from);
+    const style = (to as HTMLElement | SVGElement).style;
+    if (style) {
+      for (let i = 0; i < css.length; i++) {
+        const prop = css.item(i);
+        style.setProperty(prop, css.getPropertyValue(prop), css.getPropertyPriority(prop));
+      }
+    }
+    // Controls only for the screen (selection boxes, edit bars) are left out of the image.
+    for (let i = 0; i < from.children.length; i++) {
+      const a = from.children[i]!;
+      const b = to.children[i];
+      if (b) copyStyles(a, b);
+    }
+  };
+  copyStyles(page, clone);
+  clone.querySelectorAll('.pt-select-hover, .pt-select-select, .pt-edit-bar, .pt-drop-line').forEach((n) => n.remove());
+  const background = getComputedStyle(document.body).backgroundColor;
+  const xml = new XMLSerializer().serializeToString(clone);
+  const svg =
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}">` +
+    `<foreignObject x="0" y="0" width="100%" height="100%">` +
+    `<div xmlns="http://www.w3.org/1999/xhtml" style="width:${width}px;height:${height}px;background:${background};padding:0;margin:0">${xml}</div>` +
+    `</foreignObject></svg>`;
+  const image = new Image();
+  image.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+  await image.decode();
+  // Twice the resolution, within what browsers allow for one canvas.
+  const scale = Math.max(1, Math.min(2, 16_000 / height, 16_000 / width));
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.round(width * scale);
+  canvas.height = Math.round(height * scale);
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('The browser cannot draw the image.');
+  ctx.fillStyle = background;
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.scale(scale, scale);
+  ctx.drawImage(image, 0, 0);
+  return canvas.toDataURL('image/png');
+}
+
 let lastHeight = 0;
 function reportHeight() {
   const height = Math.ceil(document.documentElement.scrollHeight);
@@ -1089,6 +1142,13 @@ window.addEventListener('message', (event: MessageEvent) => {
   }
   if (control?.type === 'select-clear') {
     clearSelection(false);
+    return;
+  }
+  if (control?.type === 'snapshot') {
+    snapshot().then(
+      (url) => window.parent.postMessage({ type: 'snapshot', url }, '*'),
+      (err: unknown) => window.parent.postMessage({ type: 'snapshot', error: err instanceof Error ? err.message : String(err) }, '*'),
+    );
     return;
   }
   if (control?.type === 'select-path' && typeof control.depth === 'number') {

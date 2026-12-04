@@ -50,6 +50,7 @@ import type { PlatformServices } from '../dashboards/service.js';
 import { UserError } from '../errors.js';
 import { deleteGuide, listGuidesForAdmin, readGuide, saveGuide } from '../guides.js';
 import { deleteDataset, renameDataset, setCertified, teamDataset, teamDatasets } from '../catalog.js';
+import { shareLinksEnabled } from '../shares.js';
 import { adminAction, audit, listAudit, redact } from '../audit.js';
 import { invitationMail, trySend, type Mailer } from '../mail.js';
 import { body, fail, str, type ApiApp, type Ctx } from './common.js';
@@ -254,7 +255,27 @@ export function adminRoutes(app: ApiApp, services: PlatformServices, options: Ad
         ...view,
         invitations: await listInvitations(db, { organizationId: org.id }),
         mail: Boolean(options.mailer),
+        share_links: await shareLinksEnabled(db, org.id),
+        active_share_links:
+          (
+            await db.query<{ n: number }>(
+              `SELECT count(*)::int AS n FROM share_links l JOIN teams t ON t.id = l.team_id
+                WHERE t.organization_id = $1 AND l.revoked_at IS NULL AND (l.expires_at IS NULL OR l.expires_at > now())`,
+              [org.id],
+            )
+          )[0]?.n ?? 0,
       });
+    }),
+  );
+
+  // Share links: an organization admin turns them off for every team; the links stop working while they are off.
+  app.put(
+    '/api/admin/orgs/:org/share-links',
+    guarded(async (c, s) => {
+      const org = await managedOrganization(c, s.userId);
+      const enabled = (await body(c))['enabled'] === true;
+      await db.query('UPDATE organizations SET share_links = $2 WHERE id = $1', [org.id, enabled]);
+      return c.json({ enabled });
     }),
   );
 

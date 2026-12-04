@@ -26,7 +26,51 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
   return data as T;
 }
 
+/** A GET that may carry the key of an unlocked share link. */
+export async function getJson<T>(path: string, shareKey?: string): Promise<T> {
+  const res = await fetch(path, { credentials: 'same-origin', headers: shareKey ? { 'x-share-key': shareKey } : {} });
+  const data = (await res.json().catch(() => ({}))) as { error?: string; code?: string; params?: Record<string, unknown> };
+  if (!res.ok) throw new ApiError(res.status, translateError(data.error ?? res.statusText, data.code, data.params));
+  return data as T;
+}
+
 export type Role = 'lead' | 'editor' | 'viewer';
+
+/** A link that opens a published dashboard for someone outside the team. */
+export interface ShareLink {
+  prefix: string;
+  label: string;
+  created_by: string | null;
+  created_at: string;
+  expires_at: string | null;
+  password: boolean;
+  last_used_at: string | null;
+  uses: number;
+  status: 'active' | 'expired' | 'revoked';
+}
+
+/** A dashboard as a share link shows it: the published version, without the datasets behind it. */
+export interface SharedDashboard {
+  title: string;
+  description: string;
+  version: { number: number; saved_at: string };
+  team: string;
+  doc: Dashboard['doc'];
+  frame_html: string;
+  frame_plugins: string[];
+  locale: string;
+  currency: string;
+}
+
+export const sharing = {
+  links: (name: string) => request<{ enabled: boolean; links: ShareLink[]; url_base: string }>('GET', `/api/dashboards/${enc(name)}/links`),
+  create: (name: string, input: { expires_days: number; password?: string; label?: string }) =>
+    request<{ url: string; prefix: string; expires_at: string | null }>('POST', `/api/dashboards/${enc(name)}/links`, input),
+  revoke: (name: string, prefix: string) => request<{ ok: true }>('DELETE', `/api/dashboards/${enc(name)}/links/${enc(prefix)}`),
+  open: (token: string, key?: string) => getJson<SharedDashboard>(`/api/shared/${enc(token)}`, key),
+  unlock: (token: string, password: string) => request<{ key: string }>('POST', `/api/shared/${enc(token)}/unlock`, { password }),
+  data: (token: string, params: URLSearchParams, key?: string) => getJson<DashboardData>(`/api/shared/${enc(token)}/data?${params.toString()}`, key),
+};
 
 export interface Me {
   user: { name: string; email: string };
@@ -434,6 +478,9 @@ export interface OrganizationAdmin {
   admins: { email: string; name: string }[];
   invitations: Invitation[];
   teams: { id: string; name: string; members: number; leads: string[] }[];
+  /** Whether people may create share links, and how many work now. */
+  share_links: boolean;
+  active_share_links: number;
 }
 
 export interface InstallationAdmin {
@@ -502,6 +549,7 @@ export const admin = {
   testConnection: (team: string, name: string) =>
     request<{ ok: true; missing: string[]; extra: string[] }>('POST', `${teamPath(team)}/connections/${enc(name)}/test`, {}),
   deleteConnection: (team: string, name: string) => request<{ ok: true }>('DELETE', `${teamPath(team)}/connections/${enc(name)}`),
+  setShareLinks: (org: string, enabled: boolean) => request<{ enabled: boolean }>('PUT', `/api/admin/orgs/${enc(org)}/share-links`, { enabled }),
   /** Deletes or renames a dataset no dashboard uses. */
   deleteDataset: (team: string, name: string) => request<{ ok: true }>('DELETE', `${teamPath(team)}/datasets/${enc(name)}`),
   renameDataset: (team: string, name: string, next: string) => request<{ ok: true }>('PATCH', `${teamPath(team)}/datasets/${enc(name)}`, { name: next }),

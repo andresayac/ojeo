@@ -515,3 +515,29 @@ input[type='date'] { padding: 0 8px; }
 .more-popover > .btn { justify-content: flex-start; }
 .btn.danger { color: var(--bad); border-color: color-mix(in srgb, var(--bad) 40%, var(--line)); }
 .btn.danger:hover { border-color: var(--bad); }
+
+/* Share links */
+.share-popover { width: min(440px, calc(100vw - 32px)); max-height: 75vh; overflow: auto; }
+.share-created { display: flex; flex-direction: column; gap: 6px; padding: 10px; border-radius: 10px; background: var(--accent-soft); }
+.share-created input { width: 100%; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; }
+.share-links { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.share-links li { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; padding: 8px 0; border-top: 1px solid var(--line); }
+.share-links li.inactive { opacity: 0.65; }
+.share-links code { font-size: 12px; }
+
+/* A dashboard opened with a share link */
+.shared-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 16px; border-bottom: 1px solid var(--line); background: var(--surface); }
+.shared-unlock { margin: 64px auto; }
+.shared-foot { margin-top: 8px; }
+
+/* Printing a dashboard (Save as PDF): the page and its filters, without the controls. */
+@media print {
+  @page { margin: 12mm; }
+  body { background: #fff; }
+  .topbar, .shared-top, .crumbs, .page-head .row, .notice, .filter-status, .side, .chat, .menu-button, .frame-loading, .dash-tabs button[aria-selected='false'], .shared-foot { display: none !important; }
+  .page, .page.wide { max-width: none; padding: 0; }
+  .dash-layout, .dash-layout.open { display: block; }
+  .filter-bar { border: 0; padding: 0 0 8px; }
+  .frame-wrap { opacity: 1 !important; }
+  .dash-frame { break-inside: auto; }
+}

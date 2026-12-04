@@ -608,6 +608,16 @@ export class Dashboards {
     return rows.map((r) => ({ id: r.slug, name: r.name }));
   }
 
+  /** A dashboard whose links the caller manages: one they can edit, published and not archived. */
+  async forSharing(slug: string): Promise<{ id: string; name: string; title: string }> {
+    const d = await this.#editable(slug);
+    this.#assertActive(d);
+    if (d.published_version === null) {
+      throw new UserError(`Publish "${d.slug}" first: a link shows the published version.`, 'invalid', 'share.unpublished', { p1: d.slug });
+    }
+    return { id: d.id, name: d.slug, title: d.title };
+  }
+
   /** A dashboard the caller can edit; one they can only see says so, and one they cannot see looks missing. */
   async #editable(slug: string): Promise<DashboardRow> {
     const d = await this.#visible(slug);

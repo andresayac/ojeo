@@ -66,3 +66,40 @@ export async function authenticate(db: Db, token: string): Promise<Principal | n
     role: r.role,
   };
 }
+
+/** A person acting in one of their teams, without a token: for work they started, such as a share link. Null once they left the team. */
+export async function principalFor(db: Db, userId: string, teamId: string): Promise<Principal | null> {
+  const rows = await db.query<{
+    user_id: string;
+    email: string;
+    user_name: string;
+    team_id: string;
+    team_slug: string;
+    team_name: string;
+    organization_id: string;
+    organization_slug: string;
+    role: Role;
+  }>(
+    `SELECT u.id AS user_id, u.email, u.name AS user_name, t.id AS team_id, t.slug AS team_slug, t.name AS team_name,
+            o.id AS organization_id, o.slug AS organization_slug, m.role
+       FROM team_members m
+       JOIN users u ON u.id = m.user_id
+       JOIN teams t ON t.id = m.team_id
+       JOIN organizations o ON o.id = t.organization_id
+      WHERE m.user_id = $1 AND m.team_id = $2`,
+    [userId, teamId],
+  );
+  const r = rows[0];
+  if (!r) return null;
+  return {
+    userId: r.user_id,
+    email: r.email,
+    userName: r.user_name,
+    teamId: r.team_id,
+    teamSlug: r.team_slug,
+    teamName: r.team_name,
+    organizationId: r.organization_id,
+    organizationSlug: r.organization_slug,
+    role: r.role,
+  };
+}

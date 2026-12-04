@@ -14,6 +14,7 @@ import { AdminOrganization } from './pages/AdminOrganization';
 import { AdminTeam } from './pages/AdminTeam';
 import { AnalysisPage, AssistantPage } from './pages/ChatPanel';
 import { CreateWizard } from './pages/CreateWizard';
+import { SharedView } from './pages/SharedView';
 
 export function App() {
   const [me, setMe] = useState<Me | null | undefined>(undefined);
@@ -42,6 +43,8 @@ export function App() {
   });
 
   // Pages opened from links work signed in or out.
+  // A shared dashboard opens for anyone with the link, signed in or not.
+  if (path.startsWith('/s/')) return <SharedView token={decodeURIComponent(path.slice(3))} theme={theme.resolved} />;
   if (path.startsWith('/invite/')) return <AcceptInvitation token={decodeURIComponent(path.slice(8))} onJoined={load} />;
   if (path === '/forgot') return <ForgotPassword />;
   if (path.startsWith('/reset/')) return <ResetPassword token={decodeURIComponent(path.slice(7))} onDone={load} />;
