@@ -1,6 +1,6 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import Anthropic from '@anthropic-ai/sdk';
-import type { BetaUsage } from '@anthropic-ai/sdk/resources/beta/messages/messages';
+import type { BetaMessage, BetaMessageStreamParams, BetaUsage } from '@anthropic-ai/sdk/resources/beta/messages/messages';
 import { authenticate, type Principal } from '../src/auth.js';
 import { runTurn, streamingModel, unfinishedUsage, type ChatEvent, type ModelCall } from '../src/ai/agent.js';
 import { Conversations } from '../src/ai/conversations.js';
@@ -184,5 +184,123 @@ describe('an answer that is stopped halfway', () => {
     expect(unfinishedUsage(reported, 30).output_tokens).toBe(500);
     expect(unfinishedUsage(reported, 3_000).output_tokens).toBe(1_000);
     expect(unfinishedUsage(reported, 3_000).input_tokens).toBe(10);
+  });
+});
+
+// ---------------------------------------------------------------- a scripted model
+
+type Reply = {
+  content: { type: string; [k: string]: unknown }[];
+  stop_reason?: BetaMessage['stop_reason'];
+  usage?: Record<string, unknown>;
+  input_transformations?: unknown[];
+  context_management?: unknown;
+};
+let replies: Reply[] = [];
+let seen: BetaMessageStreamParams[] = [];
+
+/** Plays the queued replies in order and remembers every request. */
+const scripted: ModelCall = async (params, on) => {
+  const reply = replies.shift();
+  if (!reply) throw new Error('No scripted reply left');
+  seen.push(JSON.parse(JSON.stringify(params)) as BetaMessageStreamParams);
+  for (const b of reply.content) if (b.type === 'tool_use') on.onBlock('tool', { id: b['id'] as string, name: b['name'] as string });
+  return {
+    id: `msg_${seen.length}`,
+    type: 'message',
+    role: 'assistant',
+    model: params.model,
+    content: reply.content,
+    stop_reason: reply.stop_reason ?? (reply.content.some((b) => b.type === 'tool_use') ? 'tool_use' : 'end_turn'),
+    stop_sequence: null,
+    stop_details: null,
+    context_management: reply.context_management ?? null,
+    usage: reply.usage ?? { input_tokens: 10, output_tokens: 10, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+    ...(reply.input_transformations ? { input_transformations: reply.input_transformations } : {}),
+  } as unknown as BetaMessage;
+};
+
+afterEach(() => {
+  expect(replies).toEqual([]);
+  replies = [];
+  seen = [];
+  vi.restoreAllMocks();
+});
+
+// ---------------------------------------------------------------- fallback answers
+
+describe('an answer another model took over', () => {
+  const FALLBACK = { type: 'fallback', from: { model: 'claude-opus-5-5' }, to: { model: 'claude-opus-5' }, trigger: { type: 'refusal', category: null } };
+
+  it("neither sends back nor runs what the declined attempt wrote before the switch, and stores what it sends", async () => {
+    const conv = await newConversation();
+    replies.push(
+      {
+        content: [
+          { type: 'thinking', thinking: '', signature: 'sig-declined' },
+          { type: 'text', text: 'Let me look at the tables.' },
+          { type: 'tool_use', id: 'toolu_declined', name: 'list_tables', input: {} },
+          FALLBACK,
+          { type: 'thinking', thinking: '', signature: 'sig-fallback' },
+          { type: 'tool_use', id: 'toolu_ok', name: 'list_tables', input: {} },
+        ],
+      },
+      { content: [{ type: 'text', text: 'Done.' }] },
+    );
+    const events = await turn(conv, 'Which tables are there?', scripted);
+    expect(events.filter((e) => e.type === 'error')).toEqual([]);
+    expect(events.find((e) => e.type === 'notice')).toMatchObject({ code: 'fallback' });
+    expect(events.filter((e) => e.type === 'tool_done')).toEqual([
+      { type: 'tool_done', id: 'toolu_declined', ok: false },
+      { type: 'tool_done', id: 'toolu_ok', ok: true },
+    ]);
+    const [answer, results] = seen[1]!.messages.slice(-2) as { role: string; content: { type: string; [k: string]: unknown }[] }[];
+    expect(answer!.role).toBe('assistant');
+    expect(answer!.content).toEqual([
+      { type: 'text', text: 'Let me look at the tables.' },
+      FALLBACK,
+      { type: 'thinking', thinking: '', signature: 'sig-fallback' },
+      { type: 'tool_use', id: 'toolu_ok', name: 'list_tables', input: {} },
+    ]);
+    expect(results!.content.map((r) => r['tool_use_id'])).toEqual(['toolu_ok']);
+    // Stored exactly as sent.
+    const stored = await new Conversations(world.db, ana).messages(conv.id);
+    expect(JSON.stringify(stored.slice(0, seen[1]!.messages.length))).toBe(JSON.stringify(seen[1]!.messages));
+  });
+
+  it('keeps an answer without a switch as it came', async () => {
+    const { replayable } = await import('../src/ai/agent.js');
+    const content = [{ type: 'thinking', thinking: '', signature: 's' }, { type: 'text', text: 'Hi' }] as Parameters<typeof replayable>[0];
+    expect(replayable(content)).toBe(content);
+  });
+});
+
+// ---------------------------------------------------------------- reasoning the API set aside
+
+describe('reasoning the API set aside', () => {
+  it('is logged with its reason once per turn, not hidden by drop_block', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const conv = await newConversation();
+    const dropped = [{ type: 'thinking_dropped', path: 'messages.1.content.0', reason: 'prefix_binding_mismatch' }];
+    replies.push(
+      { content: [{ type: 'tool_use', id: 'toolu_t', name: 'list_tables', input: {} }], input_transformations: dropped },
+      { content: [{ type: 'text', text: 'Done.' }], input_transformations: [...dropped, { type: 'thinking_dropped', path: 'messages.3.content.0', reason: 'model_binding_mismatch' }] },
+    );
+    await turn(conv, 'Tables?', scripted);
+    // The request still asks the API to drop instead of failing.
+    expect(seen[0]!.thinking).toMatchObject({ block_binding: { prefix_mismatch_behavior: 'drop_block' } });
+    const lines = warn.mock.calls.map((c) => String(c[0]));
+    expect(lines).toHaveLength(2);
+    expect(lines[0]).toContain(conv.id);
+    expect(lines[0]).toContain('messages.1.content.0 dropped: prefix_binding_mismatch');
+    expect(lines[0]).toContain('a bug');
+    expect(lines[1]).not.toContain('messages.1.content.0');
+    expect(lines[1]).toContain('messages.3.content.0 dropped: model_binding_mismatch');
+  });
+
+  it('says nothing when nothing was set aside', async () => {
+    const { droppedReasoningWarning } = await import('../src/ai/agent.js');
+    expect(droppedReasoningWarning([], new Set())).toBeNull();
+    expect(droppedReasoningWarning(undefined, new Set())).toBeNull();
   });
 });

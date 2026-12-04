@@ -1,6 +1,8 @@
 import Anthropic from '@anthropic-ai/sdk';
 import { audit } from '../audit.js';
 import type {
+  BetaContentBlock,
+  BetaInputTransformation,
   BetaMessage,
   BetaMessageParam,
   BetaMessageStreamParams,
@@ -355,6 +357,60 @@ export function buildRequest(model: AiModel, tools: BetaTool[], messages: BetaMe
   };
 }
 
+/** Calls to tools the API runs itself; their results come back in the same answer. */
+const SERVER_CALLS = new Set<string>(['server_tool_use', 'mcp_tool_use']);
+
+/**
+ * What of an answer goes back to the model, and so is stored. When Claude
+ * declined and the API had another model answer, a `fallback` block marks
+ * each switch, and what the declined attempt wrote before the last switch
+ * must not be echoed: its reasoning, its tool calls and anything else
+ * internal are left out, while its text, the switch points (in place) and
+ * server-tool calls paired with their results stay. Only the tool calls that
+ * remain are run.
+ */
+export function replayable(content: BetaContentBlock[]): BetaContentBlock[] {
+  const boundary = content.findLastIndex((b) => b.type === 'fallback');
+  if (boundary < 0) return content;
+  const before = content.slice(0, boundary);
+  const idOf = (b: BetaContentBlock) => (SERVER_CALLS.has(b.type) ? (b as { id: string }).id : null);
+  const resultOf = (b: BetaContentBlock) => ('tool_use_id' in b && typeof b.tool_use_id === 'string' ? b.tool_use_id : null);
+  const calls = new Set(before.map(idOf).filter((id): id is string => id !== null));
+  const answered = new Set(before.map(resultOf).filter((id): id is string => id !== null));
+  const keep = (b: BetaContentBlock) => {
+    if (b.type === 'text' || b.type === 'fallback' || b.type === 'compaction') return true;
+    const call = idOf(b);
+    if (call !== null) return answered.has(call);
+    const result = resultOf(b);
+    return result !== null && calls.has(result);
+  };
+  return [...before.filter(keep), ...content.slice(boundary)];
+}
+
+/** Why the API dropped reasoning it was sent back, for the log. */
+const DROP_REASONS: Record<string, string> = {
+  prefix_binding_mismatch: 'the conversation before it changed since it was written; stored conversations must only grow, so this is a bug',
+  model_binding_mismatch: 'another model wrote it (a fallback answer or a model change)',
+  organization_binding_mismatch: 'it was written under another Anthropic organization (the API key was replaced by one of another account)',
+  end_user_binding_mismatch: 'it was written for another end user',
+};
+
+/**
+ * A warning for the log when the API reports reasoning it dropped (or let
+ * through although it failed its check), null when there is nothing new. The
+ * request asks the API to drop such blocks instead of failing, which would
+ * otherwise hide that the cached conversation is written again from there.
+ */
+export function droppedReasoningWarning(list: BetaInputTransformation[] | null | undefined, seen: Set<string>): string | null {
+  const fresh = (list ?? []).filter((t) => (t.type === 'thinking_dropped' || t.type === 'thinking_mismatch_allowed') && !seen.has(`${t.type} ${t.path}`));
+  if (!fresh.length) return null;
+  for (const t of fresh) seen.add(`${t.type} ${t.path}`);
+  const lines = fresh.map(
+    (t) => `${t.path} ${t.type === 'thinking_dropped' ? 'dropped' : 'let through although it failed the check'}: ${t.reason} (${DROP_REASONS[t.reason] ?? 'a reason this platform does not know'})`,
+  );
+  return `the API set aside earlier reasoning, and the cached conversation is written again from there: ${lines.join('; ')}`;
+}
+
 function apiErrorEvent(err: unknown): Extract<ChatEvent, { type: 'error' }> {
   if (err instanceof Anthropic.AuthenticationError || err instanceof Anthropic.PermissionDeniedError) {
     return { type: 'error', code: 'ai.key_rejected', message: "The API rejected the organization's key. An organization admin can replace it." };
@@ -473,6 +529,8 @@ export async function runTurn(deps: TurnDeps, input: TurnInput, emit: (e: ChatEv
   let messages = [...(await conversations.messages(conv.id)), ...(refs.length ? await conversations.withFiles(conv.id, opening) : opening)];
   /** Tools this turn used and how many times, for the audit log. */
   const toolsUsed = new Map<string, number>();
+  /** Reasoning the API reported setting aside in this turn, each logged once. */
+  const setAside = new Set<string>();
   let retries = 0;
 
   try {
@@ -568,6 +626,8 @@ export async function runTurn(deps: TurnDeps, input: TurnInput, emit: (e: ChatEv
       const cost = costOf(message.usage, model);
       spent += cost.usd;
       await recordUsage(services.db, { organizationId: who.organizationId, teamId: who.teamId, userId: who.userId, conversationId: conv.id, model, cost });
+      const warning = droppedReasoningWarning(message.input_transformations, setAside);
+      if (warning) console.warn(`[ai] conversation ${conv.id}, turn ${turn}: ${warning}`);
       if (message.content.some((b) => b.type === 'fallback')) {
         emit({ type: 'notice', code: 'fallback', message: 'Another model answered this request after the first one declined it.' });
       }
@@ -577,7 +637,12 @@ export async function runTurn(deps: TurnDeps, input: TurnInput, emit: (e: ChatEv
         emit({ type: 'notice', code: 'refusal', message: 'The model declined this request. Try asking in a different way.' });
         break;
       }
-      const toolUses = message.content.filter((b): b is BetaToolUseBlock => b.type === 'tool_use');
+      // After a fallback, what the declined attempt wrote before the switch is neither sent back nor run.
+      const content = replayable(message.content);
+      for (const b of message.content) {
+        if (b.type === 'tool_use' && !content.includes(b)) emit({ type: 'tool_done', id: b.id, ok: false });
+      }
+      const toolUses = content.filter((b): b is BetaToolUseBlock => b.type === 'tool_use');
       if (message.stop_reason === 'max_tokens' && toolUses.length) {
         // A cut-off tool call can look valid; never run it.
         emit({ type: 'notice', code: 'truncated', message: 'The answer was too long and was cut off. Ask for a smaller change.' });
@@ -587,12 +652,12 @@ export async function runTurn(deps: TurnDeps, input: TurnInput, emit: (e: ChatEv
       const noted: BetaMessageParam[] = pendingNote ? [pendingNote] : [];
       pendingNote = null;
       if (message.stop_reason === 'pause_turn') {
-        await store([...noted, { role: 'assistant', content: message.content }]);
-        messages = [...messages, { role: 'assistant', content: message.content }];
+        await store([...noted, { role: 'assistant', content }]);
+        messages = [...messages, { role: 'assistant', content }];
         continue;
       }
       if (!toolUses.length) {
-        await store([...noted, { role: 'assistant', content: message.content }]);
+        await store([...noted, { role: 'assistant', content }]);
         if (message.stop_reason === 'max_tokens') {
           emit({ type: 'notice', code: 'truncated', message: 'The answer was too long and was cut off.' });
         }
@@ -617,7 +682,7 @@ export async function runTurn(deps: TurnDeps, input: TurnInput, emit: (e: ChatEv
       }
       const stepMessages: BetaMessageParam[] = [
         ...noted,
-        { role: 'assistant', content: message.content },
+        { role: 'assistant', content },
         { role: 'user', content: results },
       ];
       await store(stepMessages);
