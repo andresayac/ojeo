@@ -630,6 +630,7 @@ export const es: Record<MessageKey, string> = {
   'plan.notFound': 'No está en los datos',
   'plan.assumptions': 'Lo que supone',
   'plan.questions': 'Preguntas para ti',
+  'plan.questionsHint': 'Respóndelas en el cuadro de abajo o sigue adelante: el asistente usará lo que indica por defecto y lo anotará junto al borrador.',
   'look.format': 'Formato',
   'look.format.panel': 'Panel',
   'look.format.panel.hint': 'Cifras y gráficos lado a lado, para mirar de un vistazo.',

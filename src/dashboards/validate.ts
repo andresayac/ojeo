@@ -602,8 +602,10 @@ export function validateDashboard(input: unknown, ctx: ValidationContext): Valid
   }
   if (!c.blocks.length && !c.errors.length) c.error('html', 'Add at least one block: <section data-block="Name">…</section>.');
 
+  // A list filter's choices come from a data source: that counts as a use.
+  const forFilters = new Set((doc.filters ?? []).flatMap((f) => (f.type === 'list' ? [f.options.data] : [])));
   for (const [name] of c.sources) {
-    if (!doc.html.includes(name)) c.warnings.push(`Data source "${name}" is declared but not used.`);
+    if (!doc.html.includes(name) && !forFilters.has(name)) c.warnings.push(`Data source "${name}" is declared but not used.`);
   }
   for (const tab of c.tabs) {
     if (!blocksOfTab(doc.html, tab).length) c.warnings.push(`Tab "${tab}" has no blocks.`);

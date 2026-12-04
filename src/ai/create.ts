@@ -81,9 +81,12 @@ export const PlanSchema = z.object({
   not_found: z
     .array(z.string().trim().min(1).max(400))
     .max(8)
-    .describe('What was asked for (or what the attached report shows) that the data does not have, and what you will do instead.'),
+    .describe('Only what was asked for (or what the attached report shows) that the data does not have, and what you will do instead. Not notes on how you will build it: those go in sources or assumptions.'),
   assumptions: z.array(z.string().trim().min(1).max(300)).max(10).describe('What you assumed that the person should check.'),
-  questions: z.array(z.string().trim().min(1).max(300)).max(3).describe('Questions whose answers would change the plan. Empty if none.'),
+  questions: z
+    .array(z.string().trim().min(1).max(300))
+    .max(3)
+    .describe('Questions whose answers would change the plan, each with the default you will use if the person goes on without answering. Empty if none.'),
 });
 export type Plan = z.infer<typeof PlanSchema>;
 

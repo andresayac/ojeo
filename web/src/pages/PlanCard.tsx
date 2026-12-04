@@ -108,6 +108,7 @@ export function PlanCard({ plan, compact = false }: { plan: Plan; compact?: bool
               <li key={i}>{x}</li>
             ))}
           </ul>
+          {!compact && <p className="muted small">{t('plan.questionsHint')}</p>}
         </section>
       )}
     </div>

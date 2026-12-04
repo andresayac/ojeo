@@ -58,6 +58,16 @@ describe('validateDashboard', () => {
     expect(r.blocks).toEqual(['Summary', 'By campaign', 'Detail']);
   });
 
+  it('counts a data source that only feeds a list filter as used', () => {
+    const doc = sampleDashboard();
+    const withList = {
+      ...doc,
+      filters: [...doc.filters, { name: 'campaign', type: 'list', options: { data: 'choices', column: 'campaign' } }],
+      data: { ...doc.data, choices: { dataset: 'sales_by_campaign' }, spare: { dataset: 'sales_by_campaign' } },
+    };
+    expect(validateDashboard(withList, ctx()).warnings).toEqual(['Data source "spare" is declared but not used.']);
+  });
+
   it('requires blocks at the top level', () => {
     expect(errorsOf('<p>Hello</p>')[0]).toMatch(/Top-level <p>/);
     expect(errorsOf('Loose text')[0]).toMatch(/Text outside a block/);

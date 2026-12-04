@@ -628,6 +628,7 @@ export const en = {
   'plan.notFound': 'Not found in the data',
   'plan.assumptions': 'What it assumed',
   'plan.questions': 'Questions for you',
+  'plan.questionsHint': 'Answer them in the box below, or go on: the assistant will use the default it says and note it next to the draft.',
   'look.format': 'Format',
   'look.format.panel': 'Panel',
   'look.format.panel.hint': 'Figures and charts side by side, to check at a glance.',
