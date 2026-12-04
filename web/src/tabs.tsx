@@ -12,10 +12,10 @@ import {
   type ReactNode,
 } from 'react';
 import { createPortal } from 'react-dom';
-import { ArrowRightToLine, ChevronDown, Copy, LoaderCircle, Pin, PinOff, Plus, RotateCcw, Search, X } from 'lucide-react';
-import { t } from './i18n';
-import { ScopeContext, setAddress, setNavigationHost, type Location, type Navigate, type NavigateOptions } from './router';
-import { hueStyle, moduleOf, recentDashboards, TopBarContext } from './shell';
+import { ArrowRightToLine, ChevronDown, Copy, LoaderCircle, Pin, PinOff, Plus, RotateCcw, Search, TriangleAlert, X } from 'lucide-react';
+import { plural, t } from './i18n';
+import { safeDecode, ScopeContext, setAddress, setNavigationHost, type Location, type Navigate, type NavigateOptions } from './router';
+import { hueStyle, moduleOf, recentDashboards, TopBarContext, userKey } from './shell';
 import { Icon, PageErrorBoundary, Popover } from './ui';
 
 /**
@@ -32,6 +32,8 @@ import { Icon, PageErrorBoundary, Popover } from './ui';
  */
 
 const MAX_TABS = 12;
+/** Pinned tabs never close by themselves: one place always stays free for a new tab. */
+const MAX_PINNED = MAX_TABS - 1;
 /** Tabs kept alive behind the one in front, besides those at work. */
 const KEEP_ALIVE = 4;
 const CLOSED_MAX = 20;
@@ -52,6 +54,7 @@ interface Tab {
   url: string;
   /** The address its page was drawn for. A silent change (filters, a new conversation) moves only url. */
   view: string;
+  /** The name its page gave it; empty until then, and the default name (in the language on screen) shows. */
   title: string;
   busy: boolean;
   /** Its work ended, or it moved, while it was behind. */
@@ -64,6 +67,7 @@ interface Tab {
 
 interface Closed {
   url: string;
+  /** Empty: the default name of its address. */
   title: string;
   pinned: boolean;
 }
@@ -95,7 +99,7 @@ function tabWidth(title: string, on: boolean): number {
 /** The part of the app an address belongs to: one tab each, and one per dashboard. */
 export function tabKey(url: string): string {
   const path = pathOf(url);
-  if (path.startsWith('/d/')) return `d:${decodeURIComponent(path.slice(3))}`;
+  if (path.startsWith('/d/')) return `d:${safeDecode(path.slice(3))}`;
   if (path.startsWith('/admin')) return 'admin';
   if (path === '/new' || path === '/assistant' || path === '/analysis' || path === '/files' || path === '/connect') return path.slice(1);
   return 'home';
@@ -108,11 +112,11 @@ function identity(url: string): string {
   return path;
 }
 
-/** A tab's name before its page gives one: a dashboard's title if it was seen lately, else what the page is. */
+/** A tab's name before its page gives one: a dashboard's title if it was seen lately, else what the page is. Read when drawn, in the language on screen. */
 function defaultTitle(url: string, team: string): string {
   const path = pathOf(url);
   if (path.startsWith('/d/')) {
-    const name = decodeURIComponent(path.slice(3));
+    const name = safeDecode(path.slice(3));
     return recentDashboards(team).find((r) => r.name === name)?.title ?? name;
   }
   if (path === '/new') return t('wizard.title');
@@ -127,12 +131,12 @@ function defaultTitle(url: string, team: string): string {
 /** Pinned tabs first, each group in its order. */
 const ordered = (tabs: Tab[]) => [...tabs.filter((x) => x.pinned), ...tabs.filter((x) => !x.pinned)];
 
-const fresh = (url: string, used: number, team: string): Tab => ({
+const fresh = (url: string, used: number): Tab => ({
   id: newId(),
   key: tabKey(url),
   url,
   view: url,
-  title: defaultTitle(url, team),
+  title: '',
   busy: false,
   attention: false,
   used,
@@ -143,45 +147,53 @@ const fresh = (url: string, used: number, team: string): Tab => ({
 const lastOf = (tabs: Tab[], key: string, idle = false) =>
   tabs.filter((x) => x.key === key && (!idle || !x.busy)).sort((a, b) => b.used - a.used)[0];
 
-const storeKey = (team: string) => `workspace-tabs:${team}`;
+/** The tabs are kept per person and team: whoever signs in next on this browser has their own. */
+const storeKey = (team: string) => userKey('workspace-tabs', team);
 
-/** The tabs saved for the team, with the address the page opened at in front. */
+type Stored = Record<string, unknown>;
+const isStored = (v: unknown): v is Stored => typeof v === 'object' && v !== null && !Array.isArray(v);
+
+/** The tabs saved for the team, with the address the page opened at in front. Anything odd in storage is skipped. */
 function restore(team: string): State {
   const url = here();
   const now = Date.now();
-  let saved: {
-    tabs?: { id?: unknown; url?: unknown; title?: unknown; pinned?: unknown }[];
-    active?: unknown;
-    closed?: { url?: unknown; title?: unknown; pinned?: unknown }[];
-  } = {};
+  let saved: Stored = {};
   try {
-    saved = JSON.parse(localStorage.getItem(storeKey(team)) ?? '{}') as typeof saved;
+    const parsed: unknown = JSON.parse(localStorage.getItem(storeKey(team)) ?? '{}');
+    if (isStored(parsed)) saved = parsed;
   } catch {
     saved = {};
   }
-  const tabs: Tab[] = (Array.isArray(saved.tabs) ? saved.tabs : [])
-    .filter((x) => typeof x.id === 'string' && typeof x.url === 'string' && x.url.startsWith('/'))
+  const list = (v: unknown): Stored[] => (Array.isArray(v) ? v.filter(isStored) : []);
+  let pins = 0;
+  const tabs: Tab[] = list(saved['tabs'])
+    .filter((x) => typeof x['id'] === 'string' && typeof x['url'] === 'string' && x['url'].startsWith('/'))
     .slice(0, MAX_TABS)
-    .map((x) => ({
-      ...fresh(x.url as string, 0, team),
-      id: x.id as string,
-      title: typeof x.title === 'string' && x.title ? x.title : defaultTitle(x.url as string, team),
-      pinned: x.pinned === true,
-    }));
-  const closed: Closed[] = (Array.isArray(saved.closed) ? saved.closed : [])
-    .filter((x) => typeof x.url === 'string' && typeof x.title === 'string')
+    .map((x) => {
+      // More pins than allowed (saved by an earlier version): the later ones come back unpinned.
+      const pinned = x['pinned'] === true && pins++ < MAX_PINNED;
+      return { ...fresh(x['url'] as string, 0), id: x['id'] as string, title: typeof x['title'] === 'string' ? x['title'] : '', pinned };
+    });
+  const closed: Closed[] = list(saved['closed'])
+    .filter((x) => typeof x['url'] === 'string' && x['url'].startsWith('/'))
     .slice(0, CLOSED_MAX)
-    .map((x) => ({ url: x.url as string, title: x.title as string, pinned: x.pinned === true }));
+    .map((x) => ({ url: x['url'] as string, title: typeof x['title'] === 'string' ? x['title'] : '', pinned: x['pinned'] === true }));
   const key = tabKey(url);
-  let front = tabs.find((x) => x.url === url) ?? tabs.find((x) => x.id === saved.active && x.key === key) ?? tabs.find((x) => x.key === key);
+  let front = tabs.find((x) => x.url === url) ?? tabs.find((x) => x.id === saved['active'] && x.key === key) ?? tabs.find((x) => x.key === key);
   if (front) {
-    if (identity(front.url) !== identity(url)) front.title = defaultTitle(url, team);
+    if (identity(front.url) !== identity(url)) front.title = '';
     front.url = url;
     front.view = url;
   } else {
-    front = fresh(url, now, team);
-    tabs.push(front);
-    if (tabs.length > MAX_TABS) tabs.splice(tabs.findIndex((x) => !x.pinned), 1);
+    const made = fresh(url, now);
+    front = made;
+    tabs.push(made);
+    // Room for it: never itself, and a pinned tab only if every other one is pinned.
+    if (tabs.length > MAX_TABS) {
+      const others = tabs.filter((x) => x !== made);
+      const victim = others.find((x) => !x.pinned) ?? others.at(-1);
+      if (victim) tabs.splice(tabs.indexOf(victim), 1);
+    }
   }
   front.used = now;
   return { tabs: ordered(tabs), active: front.id, closed };
@@ -254,6 +266,8 @@ export function TabHost({ team, render }: { team: string; render: (loc: Location
   ref.current = state;
   const scrolls = useRef(new Map<string, number>());
   const bar = useContext(TopBarContext);
+  /** Why a tab could not open or be pinned, said for a moment. */
+  const [refused, setRefused] = useState<'full' | 'pins' | null>(null);
 
   const actions = useMemo<Actions>(() => {
     const commit = (next: State, address?: { url: string; mode: 'push' | 'replace' | 'silent' }) => {
@@ -274,11 +288,15 @@ export function TabHost({ team, render }: { team: string; render: (loc: Location
       let closed = s.closed;
       if (tabs.length >= MAX_TABS) {
         const victim = tabs.filter((x) => x.id !== s.active && !x.busy && !x.pinned).sort((x, y) => x.used - y.used)[0];
-        if (!victim) return null;
+        if (!victim) {
+          // Every other tab is pinned or at work: nothing may close by itself, so the person is told.
+          setRefused('full');
+          return null;
+        }
         tabs = tabs.filter((x) => x.id !== victim.id);
         closed = remembered([victim], closed);
       }
-      const tab = { ...fresh(url, used, team), ...(title ? { title } : {}) };
+      const tab = { ...fresh(url, used), ...(title ? { title } : {}) };
       const at = after ? tabs.findIndex((x) => x.id === after) + 1 || tabs.length : tabs.length;
       return { tabs: ordered([...tabs.slice(0, at), tab, ...tabs.slice(at)]), closed, tab };
     };
@@ -320,7 +338,7 @@ export function TabHost({ team, render }: { team: string; render: (loc: Location
           key: tabKey(url),
           url,
           view: silent ? tab.view : url,
-          title: silent || samePage ? tab.title : defaultTitle(url, team),
+          title: silent || samePage ? tab.title : '',
           attention: !isFront && !silent ? true : tab.attention,
         };
         commit({ ...s, tabs: s.tabs.map((x) => (x.id === id ? next : x)) }, isFront ? { url, mode: silent ? 'silent' : options.replace ? 'replace' : 'push' } : undefined);
@@ -377,12 +395,12 @@ export function TabHost({ team, render }: { team: string; render: (loc: Location
         const i = s.tabs.findIndex((x) => x.id === id);
         const tab = s.tabs[i];
         if (!tab) return;
-        if (remember && tab.busy && !confirm(t('tabs.closeBusy', { title: tab.title }))) return;
+        if (remember && tab.busy && !confirm(t('tabs.closeBusy', { title: tab.title || defaultTitle(tab.url, team) }))) return;
         const closed = remember ? remembered([tab], s.closed) : s.closed;
         const tabs = s.tabs.filter((x) => x.id !== id);
         scrolls.current.delete(id);
         if (!tabs.length) {
-          const home = fresh('/', Date.now(), team);
+          const home = fresh('/', Date.now());
           commit({ tabs: [home], active: home.id, closed }, { url: '/', mode: 'push' });
           return;
         }
@@ -424,6 +442,10 @@ export function TabHost({ team, render }: { team: string; render: (loc: Location
         const s = ref.current;
         const tab = s.tabs.find((x) => x.id === id);
         if (!tab || tab.pinned === on) return;
+        if (on && s.tabs.filter((x) => x.pinned).length >= MAX_PINNED) {
+          setRefused('pins');
+          return;
+        }
         const rest = s.tabs.filter((x) => x.id !== id);
         // Pinned, it goes last among the pinned; unpinned, first among the others: next to where it was.
         commit({ ...s, tabs: [...rest.filter((x) => x.pinned), { ...tab, pinned: on }, ...rest.filter((x) => !x.pinned)] });
@@ -482,11 +504,11 @@ export function TabHost({ team, render }: { team: string; render: (loc: Location
         id = target.id;
         tabs = s.tabs.map((x) =>
           x.id === id
-            ? { ...x, used: Date.now(), attention: false, ...(exact ? {} : { url, view: url, title: identity(url) === identity(x.view) ? x.title : defaultTitle(url, team) }) }
+            ? { ...x, used: Date.now(), attention: false, ...(exact ? {} : { url, view: url, title: identity(url) === identity(x.view) ? x.title : '' }) }
             : x,
         );
       } else {
-        const tab = fresh(url, Date.now(), team);
+        const tab = fresh(url, Date.now());
         id = tab.id;
         tabs = [...s.tabs, tab];
         if (tabs.length > MAX_TABS) {
@@ -512,7 +534,17 @@ export function TabHost({ team, render }: { team: string; render: (loc: Location
     }
   }, [team, state]);
 
-  const activeTab = state.tabs.find((x) => x.id === state.active);
+  useEffect(() => {
+    if (!refused) return;
+    const timer = setTimeout(() => setRefused(null), 6000);
+    return () => clearTimeout(timer);
+  }, [refused]);
+
+  // The tabs as drawn: a tab its page has not named yet bears its default name, in the language on screen.
+  const named = <Item extends { url: string; title: string }>(x: Item): Item => (x.title ? x : { ...x, title: defaultTitle(x.url, team) });
+  const shownState: State = { ...state, tabs: state.tabs.map(named), closed: state.closed.map(named) };
+
+  const activeTab = shownState.tabs.find((x) => x.id === state.active);
   useEffect(() => {
     const title = activeTab?.title;
     document.title = title && pathOf(activeTab.url) !== '/' ? `${title} · ${t('app.name')}` : t('app.name');
@@ -541,12 +573,24 @@ export function TabHost({ team, render }: { team: string; render: (loc: Location
     return loc;
   };
 
-  const alive = new Set<string>([state.active, ...state.tabs.filter((x) => x.busy).map((x) => x.id)]);
-  for (const x of [...state.tabs].filter((y) => y.used > 0 && y.id !== state.active).sort((p, q) => q.used - p.used).slice(0, KEEP_ALIVE)) alive.add(x.id);
+  // Alive: the one in front, those at work, and every page seen that is not a dashboard (a guide being
+  // written, a message not sent yet: they hold no frame, and closing them would lose what was typed).
+  // Of the dashboards seen, the last few stay alive; the others draw again when they come back.
+  const alive = new Set<string>([state.active, ...state.tabs.filter((x) => x.busy || (x.used > 0 && !x.key.startsWith('d:'))).map((x) => x.id)]);
+  for (const x of [...state.tabs].filter((y) => y.used > 0 && y.id !== state.active && y.key.startsWith('d:')).sort((p, q) => q.used - p.used).slice(0, KEEP_ALIVE)) alive.add(x.id);
 
   return (
     <div className="tab-host">
-      {bar.slot && createPortal(<TabBar state={state} actions={actions} onNew={() => bar.search(true)} />, bar.slot)}
+      {bar.slot && createPortal(<TabBar state={shownState} actions={actions} onNew={() => bar.search(true)} />, bar.slot)}
+      {refused && (
+        <div className="app-toast warn" role="alert">
+          <Icon icon={TriangleAlert} />
+          <span className="app-toast-text">{refused === 'full' ? t('tabs.full', { n: MAX_TABS }) : t('tabs.pinsFull', { n: MAX_PINNED })}</span>
+          <button type="button" className="btn btn-icon btn-ghost btn-small" onClick={() => setRefused(null)} aria-label={t('common.dismiss')}>
+            <Icon icon={X} />
+          </button>
+        </div>
+      )}
       {state.tabs
         .filter((x) => alive.has(x.id))
         .map((x) => (
@@ -672,6 +716,8 @@ function TabBar({ state, actions, onNew }: { state: State; actions: Actions; onN
     if (e.key === 'Delete') {
       e.preventDefault();
       actions.close(tab.id);
+      // The tab with the focus is gone: the one in front now takes it.
+      requestAnimationFrame(() => document.querySelector<HTMLElement>('.tabbar-list [role="tab"][aria-selected="true"]')?.focus());
       return;
     }
     const i = visible.indexOf(tab);
@@ -774,7 +820,7 @@ function TabBar({ state, actions, onNew }: { state: State; actions: Actions; onN
       <div className="tabbar-more-wrap" ref={more}>
         <Popover
           className={`tabbar-btn${hidden.length ? ' tabbar-more' : ''}`}
-          title={hidden.length ? t('tabs.hidden', { count: hidden.length }) : t('tabs.more')}
+          title={hidden.length ? plural(hidden.length, 'tabs.hidden.one', 'tabs.hidden.other') : t('tabs.more')}
           label={
             <>
               {hidden.length > 0 && <span className="tnum">+{hidden.length}</span>}
@@ -802,7 +848,7 @@ function TabBar({ state, actions, onNew }: { state: State; actions: Actions; onN
             <>
               <TabIcon tab={front} />
               <span className="wtab-title">{front.title}</span>
-              <span className="tab-switch-count tnum" aria-label={t('tabs.switch', { count: state.tabs.length })}>
+              <span className="tab-switch-count tnum" aria-label={plural(state.tabs.length, 'tabs.switch.one', 'tabs.switch.other')}>
                 {state.tabs.length}
               </span>
               <Icon icon={ChevronDown} />
@@ -960,6 +1006,10 @@ function TabMenu({ state, actions, at, onClose }: { state: State; actions: Actio
       onClick={() => {
         onClose();
         run();
+        // Back to the tab the menu was for, or, if it closed, to the one in front.
+        requestAnimationFrame(() =>
+          (document.getElementById(`tab-${at.id}`) ?? document.querySelector<HTMLElement>('.tabbar-list [role="tab"][aria-selected="true"]'))?.focus(),
+        );
       }}
     >
       <Icon icon={icon} />
@@ -976,7 +1026,7 @@ function TabMenu({ state, actions, at, onClose }: { state: State; actions: Actio
 
   return createPortal(
     <div ref={panel} className="menu tab-menu" role="menu" aria-label={t('tabs.menu', { title: tab.title })} style={place} onKeyDown={onKey}>
-      {item(tab.pinned ? t('tabs.unpin') : t('tabs.pin'), tab.pinned ? PinOff : Pin, () => actions.pin(tab.id, !tab.pinned))}
+      {item(tab.pinned ? t('tabs.unpin') : t('tabs.pin'), tab.pinned ? PinOff : Pin, () => actions.pin(tab.id, !tab.pinned), !tab.pinned && state.tabs.filter((x) => x.pinned).length >= MAX_PINNED)}
       {item(t('tabs.duplicate'), Copy, () => actions.duplicate(tab.id), state.tabs.length >= MAX_TABS)}
       <hr className="menu-sep" />
       {item(t('tabs.closeTab'), X, () => actions.close(tab.id))}

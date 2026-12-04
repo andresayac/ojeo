@@ -971,7 +971,7 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
     setPublishBusy(true);
     setPublishError('');
     try {
-      await api.publish(name, visibility);
+      await api.publish(name, visibility, dash.draft_version);
       close();
       setNotice(t('dash.publish.done'));
       shell.refreshLibrary();

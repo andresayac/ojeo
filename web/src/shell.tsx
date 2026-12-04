@@ -27,7 +27,7 @@ import { api, chat, type DashboardSummary, type Me } from './api';
 import { currentLanguage, LANGUAGES, pickLanguage, t, type Language, type MessageKey } from './i18n';
 import { Link, navigate } from './router';
 import type { ThemeChoice } from './theme';
-import { Icon, initials, Popover } from './ui';
+import { Icon, initials, Popover, useDialogFocus } from './ui';
 
 /** What pages may ask of the frame around them. */
 interface ShellApi {
@@ -69,10 +69,47 @@ export function moduleOf(path: string): ModuleLook {
 /** An icon in its colour: the style carries the hue for the CSS. */
 export const hueStyle = (hue: string) => ({ '--hue': hue }) as CSSProperties;
 
-/* Dashboards opened lately, per team, kept in this browser. */
+/*
+ * What this browser keeps per team (the tabs, the dashboards opened lately) is
+ * kept per person too: whoever signs in next on the same browser sees their own.
+ */
+
+let storageUser = '';
+
+/** The person signed in, whose things the browser's storage holds now. */
+export function setStorageUser(user: string) {
+  storageUser = user;
+}
+
+/** A storage key for something kept per person and team. */
+export const userKey = (prefix: string, team: string) => `${prefix}:${storageUser}:${team}`;
+
+/**
+ * Forgets what earlier versions kept per team only (it could be anyone's), and
+ * on signing out, the creation wizard's drafts of this browser tab.
+ */
+export function forgetStoredWork(signingOut: boolean) {
+  try {
+    for (let i = localStorage.length - 1; i >= 0; i--) {
+      const key = localStorage.key(i) ?? '';
+      // Old keys: "recent:org/team", "workspace-tabs:org/team" (a team ref has no colon).
+      if (/^(recent|workspace-tabs):[^:]+$/.test(key)) localStorage.removeItem(key);
+    }
+    if (signingOut) {
+      for (let i = sessionStorage.length - 1; i >= 0; i--) {
+        const key = sessionStorage.key(i) ?? '';
+        if (key === 'create-wizard' || key.startsWith('create-wizard:')) sessionStorage.removeItem(key);
+      }
+    }
+  } catch {
+    // Storage blocked: there is nothing kept either.
+  }
+}
+
+/* Dashboards opened lately, per person and team, kept in this browser. */
 
 const RECENT_EVENT = 'recent-dashboards';
-const recentKey = (team: string) => `recent:${team}`;
+const recentKey = (team: string) => userKey('recent', team);
 
 export interface RecentDashboard {
   name: string;
@@ -193,7 +230,7 @@ export function Shell(props: {
   const wide = useMedia(PIN_QUERY);
   const [compact, setCompact] = useState(false);
   const [drawer, setDrawer] = useState(false);
-  const closeButton = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLElement>(null);
   /** The search: closed, to go somewhere, or to open what is picked in a new tab. */
   const [palette, setPalette] = useState<false | 'go' | 'tab'>(false);
   const [slot, setSlot] = useState<HTMLElement | null>(null);
@@ -249,11 +286,12 @@ export function Shell(props: {
   }, [docked]);
   useEffect(() => {
     if (!drawer) return;
-    closeButton.current?.focus();
     const onKey = (e: KeyboardEvent) => e.key === 'Escape' && setDrawer(false);
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [drawer]);
+  // Open over the page, the menu keeps the focus until it closes; then it goes back to where it was.
+  useDialogFocus(menuRef, drawer && !docked);
 
   const shellApi = useMemo<ShellApi>(() => ({ setCompact, refreshLibrary: () => setLibraryKey((n) => n + 1) }), []);
   const topBar = useMemo<TopBar>(() => ({ slot, search: (newTab) => setPalette(newTab ? 'tab' : 'go') }), [slot]);
@@ -274,7 +312,7 @@ export function Shell(props: {
   const section = path.startsWith('/admin') ? 'admin' : path.startsWith('/analysis') ? 'analysis' : path === '/new' || path === '/assistant' ? 'new' : path === '/connect' ? 'connect' : path === '/files' ? 'files' : 'home';
 
   const nav = (
-    <nav className="sidebar" id="app-menu" aria-label={t('nav.main')}>
+    <nav className="sidebar" id="app-menu" aria-label={t('nav.main')} ref={menuRef}>
       <div className="sidebar-top">
         {team ? (
           <Popover
@@ -342,7 +380,7 @@ export function Shell(props: {
         >
           <Icon icon={docked ? PinOff : Pin} />
         </button>
-        <button ref={closeButton} type="button" className="btn btn-ghost btn-small btn-icon sidebar-close" onClick={() => setDrawer(false)} aria-label={t('nav.menuClose')} title={t('nav.menuClose')}>
+        <button data-autofocus type="button" className="btn btn-ghost btn-small btn-icon sidebar-close" onClick={() => setDrawer(false)} aria-label={t('nav.menuClose')} title={t('nav.menuClose')}>
           <Icon icon={X} />
         </button>
       </div>
@@ -547,15 +585,11 @@ interface PaletteItem {
 function CommandPalette(props: { library: DashboardSummary[]; assistant: boolean; canAdmin: boolean; team: Me['teams'][number]; newTab: boolean; onClose: () => void }) {
   const [q, setQ] = useState('');
   const [at, setAt] = useState(0);
-  const input = useRef<HTMLInputElement>(null);
+  const box = useRef<HTMLDivElement>(null);
   const list = useRef<HTMLUListElement>(null);
   const { onClose } = props;
-
-  useEffect(() => {
-    const previous = document.activeElement as HTMLElement | null;
-    input.current?.focus();
-    return () => previous?.focus?.();
-  }, []);
+  // The search box takes the focus, Tab stays in the dialog, and closing it gives the focus back.
+  useDialogFocus(box);
 
   const norm = (s: string) => s.normalize('NFD').replace(/\p{Diacritic}/gu, '').toLowerCase();
   const needle = norm(q.trim());
@@ -634,11 +668,11 @@ function CommandPalette(props: { library: DashboardSummary[]; assistant: boolean
 
   return (
     <div className="palette-scrim" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="palette" role="dialog" aria-modal="true" aria-label={t('palette.title')} onKeyDown={onKey}>
+      <div className="palette" role="dialog" aria-modal="true" aria-label={t('palette.title')} onKeyDown={onKey} ref={box}>
         <div className="palette-input">
           <Icon icon={Search} />
           <input
-            ref={input}
+            data-autofocus
             value={q}
             onChange={(e) => {
               setQ(e.target.value);

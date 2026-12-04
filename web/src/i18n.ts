@@ -77,13 +77,23 @@ function fill(template: string, vars: Record<string, unknown>): string {
   return template.replace(/\{(\w+)\}/g, (_m, name: string) => String(vars[name] ?? `{${name}}`));
 }
 
+/** Own keys only: a key built from data ("role." + something) must never reach Object.prototype. */
+const lookup = (catalog: Record<string, string>, key: string): string | undefined => (Object.hasOwn(catalog, key) ? catalog[key] : undefined);
+
+/** A message in the interface language; the English one if that language lacks it, else the key itself. */
 export function t(key: MessageKey, vars: Record<string, string | number> = {}): string {
-  return fill(catalogs[current][key], vars);
+  return fill(lookup(catalogs[current], key) ?? lookup(en, key) ?? key, vars);
+}
+
+/** The singular or the plural message for a count, by the language's rules; {n} is the count. */
+export function plural(n: number, one: MessageKey, other: MessageKey, vars: Record<string, string | number> = {}): string {
+  return t(new Intl.PluralRules(current).select(n) === 'one' ? one : other, { n, ...vars });
 }
 
 /** A server error in the interface language, when there is a translation for its code. */
 export function translateError(message: string, code?: string, params?: Record<string, unknown>): string {
-  const template = code ? errorCatalogs[current]?.[code] : undefined;
+  const catalog = errorCatalogs[current];
+  const template = code && catalog ? lookup(catalog, code) : undefined;
   return template ? fill(template, params ?? {}) : message;
 }
 

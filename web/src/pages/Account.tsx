@@ -1,13 +1,34 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
-import { account, api, type InvitationView } from '../api';
+import { account, api, errorText, isApiError, type InvitationView } from '../api';
 import { t, type MessageKey } from '../i18n';
 import { Link, navigate } from '../router';
-import { ErrorText, formatDate, useAction } from '../ui';
+import { ErrorText, formatDate, Notice, useAction } from '../ui';
 import { AuthFrame } from './AuthFrame';
 
 /** Pages reached from links: forgotten password, new password, invitations. They work signed in or out. */
 
 const MIN_PASSWORD = 10;
+
+/** A link read from the server: only a 404 means the link itself does not work; anything else can be tried again. */
+type Read<T> = T | 'invalid' | { error: string } | null;
+const readFailure = (err: unknown): 'invalid' | { error: string } => (isApiError(err, 404) ? 'invalid' : { error: errorText(err, t('app.error')) });
+
+/** The link could not be read for a reason other than the link: what happened, and a way to try again. */
+function ReadFailed({ title, error, onRetry }: { title: string; error: string; onRetry: () => void }) {
+  return (
+    <Card title={title}>
+      <ErrorText
+        action={
+          <button type="button" className="btn btn-small" onClick={onRetry}>
+            {t('common.retry')}
+          </button>
+        }
+      >
+        {error}
+      </ErrorText>
+    </Card>
+  );
+}
 
 function Card({ title, children }: { title: string; children: ReactNode }) {
   return (
@@ -96,12 +117,20 @@ export function ForgotPassword() {
 }
 
 export function ResetPassword({ token, onDone }: { token: string; onDone: () => Promise<void> }) {
-  const [state, setState] = useState<{ email: string } | 'invalid' | null>(null);
+  const [state, setState] = useState<Read<{ email: string }>>(null);
   const [done, setDone] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   const action = useAction();
   useEffect(() => {
-    account.reset(token).then(setState, () => setState('invalid'));
-  }, [token]);
+    let live = true;
+    account.reset(token).then(
+      (r) => live && setState(r),
+      (err: unknown) => live && setState(readFailure(err)),
+    );
+    return () => {
+      live = false;
+    };
+  }, [token, attempt]);
 
   const save = (password: string) =>
     void action.run(async () => {
@@ -111,6 +140,18 @@ export function ResetPassword({ token, onDone }: { token: string; onDone: () => 
     });
 
   if (state === null) return <div className="center muted">{t('app.loading')}</div>;
+  if (typeof state === 'object' && 'error' in state) {
+    return (
+      <ReadFailed
+        title={t('reset.title')}
+        error={state.error}
+        onRetry={() => {
+          setState(null);
+          setAttempt((n) => n + 1);
+        }}
+      />
+    );
+  }
   return (
     <Card title={t('reset.title')}>
       {state === 'invalid' ? (
@@ -137,11 +178,11 @@ export function ResetPassword({ token, onDone }: { token: string; onDone: () => 
 }
 
 export function AcceptInvitation({ token, onJoined }: { token: string; onJoined: () => Promise<void> }) {
-  const [inv, setInv] = useState<InvitationView | 'invalid' | null>(null);
+  const [inv, setInv] = useState<Read<InvitationView>>(null);
   const [name, setName] = useState('');
   const action = useAction();
 
-  const load = () => account.invitation(token).then(setInv, () => setInv('invalid'));
+  const load = () => account.invitation(token).then(setInv, (err: unknown) => setInv(readFailure(err)));
   useEffect(() => {
     void load();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -153,6 +194,18 @@ export function AcceptInvitation({ token, onJoined }: { token: string; onJoined:
   };
 
   if (inv === null) return <div className="center muted">{t('app.loading')}</div>;
+  if (typeof inv === 'object' && 'error' in inv) {
+    return (
+      <ReadFailed
+        title={t('invite.invalid.title')}
+        error={inv.error}
+        onRetry={() => {
+          setInv(null);
+          void load();
+        }}
+      />
+    );
+  }
   if (inv === 'invalid') {
     return (
       <Card title={t('invite.invalid.title')}>
@@ -183,7 +236,9 @@ export function AcceptInvitation({ token, onJoined }: { token: string; onJoined:
   } else if (inv.signed_in_as && inv.signed_in_as !== inv.email) {
     content = (
       <>
-        <p className="notice">{t('invite.wrongAccount', { current: inv.signed_in_as, email: inv.email })}</p>
+        <Notice tone="warn">
+          <p>{t('invite.wrongAccount', { current: inv.signed_in_as, email: inv.email })}</p>
+        </Notice>
         <button
           type="button"
           className="btn"
@@ -245,8 +300,9 @@ function SignInToAccept({ email, onSignedIn }: { email: string; onSignedIn: () =
     void action.run(async () => {
       try {
         await api.login(email, password);
-      } catch {
-        throw new Error(t('login.failed'));
+      } catch (err) {
+        // Only a 401 is a wrong password; anything else says what happened.
+        throw isApiError(err, 401) ? new Error(t('login.failed')) : err;
       }
       await onSignedIn();
     });

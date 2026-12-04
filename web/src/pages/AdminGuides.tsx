@@ -1,7 +1,7 @@
 import { useRef, useState, type FormEvent } from 'react';
 import { admin, type TeamAdmin } from '../api';
 import { currentLanguage, relativeTime, t } from '../i18n';
-import { ErrorText, useAction } from '../ui';
+import { ErrorText, Notice, useAction } from '../ui';
 import { GUIDE_LIMITS, parseSkillFile, skillFile, type GuideText } from '../../../src/shared/skill';
 
 /**
@@ -167,9 +167,9 @@ function GuideForm({ team, name, onDone, onCancel }: { team: string; name: strin
         </span>
       </div>
       {note && (
-        <p className="notice" role="status">
-          {note}
-        </p>
+        <Notice>
+          <p>{note}</p>
+        </Notice>
       )}
       <label className="field">
         <span>{t('team.guides.name')}</span>

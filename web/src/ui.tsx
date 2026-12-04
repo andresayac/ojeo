@@ -1,46 +1,155 @@
-import { Component, useCallback, useEffect, useId, useRef, useState, type ErrorInfo, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
-import type { LucideIcon } from 'lucide-react';
-import type { Delivery } from './api';
+import {
+  Component,
+  useCallback,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type ErrorInfo,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type ReactNode,
+  type RefObject,
+} from 'react';
+import { CircleCheck, Info, TriangleAlert, type LucideIcon } from 'lucide-react';
+import { errorText, type Delivery } from './api';
 import { currentLanguage, LANGUAGES, pickLanguage, t, type Language } from './i18n';
 
 /** Small pieces shared by several pages. */
 
+/**
+ * Copies text to the clipboard. The clipboard API exists only on https (and
+ * localhost); on a plain-http install the browser's older copy command does it.
+ */
+export async function copyText(text: string): Promise<boolean> {
+  if (window.isSecureContext && navigator.clipboard) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // Refused (no permission, the page not focused): try the older way.
+    }
+  }
+  const area = document.createElement('textarea');
+  area.value = text;
+  area.setAttribute('readonly', '');
+  area.style.position = 'fixed';
+  area.style.top = '0';
+  area.style.left = '0';
+  area.style.opacity = '0';
+  const previous = document.activeElement as HTMLElement | null;
+  document.body.appendChild(area);
+  area.select();
+  let ok = false;
+  try {
+    ok = document.execCommand('copy');
+  } catch {
+    ok = false;
+  }
+  area.remove();
+  previous?.focus?.();
+  return ok;
+}
+
+/** Selects the text shown next to a copy button, for the person to copy it themselves. */
+function selectBeside(button: HTMLElement) {
+  const host = button.closest('.code-row, .copy-host');
+  const shown = host?.querySelector<HTMLElement>('input, textarea, code, pre');
+  if (!shown) return;
+  if (shown instanceof HTMLInputElement || shown instanceof HTMLTextAreaElement) {
+    shown.focus();
+    shown.select();
+    return;
+  }
+  const range = document.createRange();
+  range.selectNodeContents(shown);
+  const selection = window.getSelection();
+  selection?.removeAllRanges();
+  selection?.addRange(range);
+}
+
 export function CopyButton({ text, label }: { text: string; label?: string }) {
-  const [done, setDone] = useState(false);
+  const [state, setState] = useState<'idle' | 'done' | 'manual'>('idle');
   return (
     <button
       type="button"
       className="btn btn-small"
-      onClick={() => {
-        void navigator.clipboard?.writeText(text).then(() => {
-          setDone(true);
-          setTimeout(() => setDone(false), 1500);
+      onClick={(e) => {
+        const button = e.currentTarget;
+        void copyText(text).then((ok) => {
+          if (!ok) selectBeside(button);
+          setState(ok ? 'done' : 'manual');
+          if (ok) setTimeout(() => setState('idle'), 1500);
         });
       }}
     >
-      {done ? t('connect.copied') : (label ?? t('connect.copy'))}
+      {state === 'done' ? t('connect.copied') : state === 'manual' ? t('copy.manual') : (label ?? t('connect.copy'))}
     </button>
   );
 }
 
-/** Loads data once and on demand; keeps the last good value while reloading. */
+/** Loads data once and on demand; keeps the last good value while reloading. An older answer never replaces a newer one. */
 export function useLoad<T>(load: () => Promise<T>, deps: unknown[]) {
   const [data, setData] = useState<T | null>(null);
   const [error, setError] = useState('');
+  const seq = useRef(0);
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const run = useCallback(load, deps);
   const reload = useCallback(async () => {
+    const mine = ++seq.current;
     try {
-      setData(await run());
+      const value = await run();
+      if (mine !== seq.current) return;
+      setData(value);
       setError('');
     } catch (err) {
-      setError(err instanceof Error ? err.message : t('app.error'));
+      if (mine === seq.current) setError(errorText(err, t('app.error')));
     }
   }, [run]);
   useEffect(() => {
     void reload();
+    // Answers that arrive after the page went away are dropped.
+    return () => {
+      seq.current++;
+    };
   }, [reload]);
   return { data, error, reload };
+}
+
+/**
+ * A dialog over the page: the focus moves into it when it opens (to the element
+ * marked data-autofocus, else the first control), Tab stays inside it, and the
+ * focus goes back where it was when it closes. Off while its page is behind.
+ */
+export function useDialogFocus(ref: RefObject<HTMLElement | null>, active = true) {
+  useEffect(() => {
+    const box = ref.current;
+    if (!active || !box) return;
+    const previous = document.activeElement as HTMLElement | null;
+    const focusable = () =>
+      Array.from(box.querySelectorAll<HTMLElement>('a[href], button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), iframe, [tabindex]:not([tabindex="-1"])')).filter(
+        (el) => !el.closest('[hidden]'),
+      );
+    (box.querySelector<HTMLElement>('[data-autofocus]') ?? focusable()[0] ?? box).focus();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Tab') return;
+      const list = focusable();
+      const first = list[0];
+      const last = list.at(-1);
+      if (!first || !last) return;
+      if (e.shiftKey && document.activeElement === first) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && document.activeElement === last) {
+        e.preventDefault();
+        first.focus();
+      }
+    };
+    box.addEventListener('keydown', onKey);
+    return () => {
+      box.removeEventListener('keydown', onKey);
+      if (previous?.isConnected) previous.focus();
+    };
+  }, [ref, active]);
 }
 
 /** Runs an action, shows its error, and reports when it is busy. */
@@ -54,7 +163,7 @@ export function useAction() {
       await action();
       return true;
     } catch (err) {
-      setError(err instanceof Error ? err.message : t('app.error'));
+      setError(errorText(err, t('app.error')));
       return false;
     } finally {
       setBusy(false);
@@ -63,12 +172,55 @@ export function useAction() {
   return { busy, error, setError, run };
 }
 
-export function ErrorText({ children }: { children: ReactNode }) {
+/** An error, in the signal colour and always with its icon: colour alone does not say it. */
+export function ErrorText({ children, small, action }: { children: ReactNode; small?: boolean; action?: ReactNode }) {
   if (!children) return null;
   return (
-    <p className="form-error" role="alert">
-      {children}
+    <p className={`form-error${small ? ' small' : ''}`} role="alert">
+      <Icon icon={TriangleAlert} />
+      <span className="form-error-text">{children}</span>
+      {action}
     </p>
+  );
+}
+
+/** A status in the signal colour (an invitation expired, a connection failing): with its icon, never by colour alone. */
+export function WarnTag({ children }: { children: ReactNode }) {
+  return (
+    <span className="tag warn">
+      <Icon icon={TriangleAlert} />
+      {children}
+    </span>
+  );
+}
+
+/**
+ * A short note in a page. info is neutral (something to know); good says a thing
+ * worked; warn is the signal colour, and always comes with its icon.
+ */
+export function Notice({
+  tone = 'info',
+  children,
+  onClose,
+  live = true,
+}: {
+  tone?: 'info' | 'good' | 'warn';
+  children: ReactNode;
+  onClose?: (() => void) | undefined;
+  /** Read out when it appears (role=status); off for notes that are part of the page. */
+  live?: boolean;
+}) {
+  const glyph = tone === 'warn' ? TriangleAlert : tone === 'good' ? CircleCheck : Info;
+  return (
+    <div className={`notice ${tone}`} {...(live ? { role: 'status' } : {})}>
+      <Icon icon={glyph} className="notice-ico" />
+      <div className="notice-body">{children}</div>
+      {onClose && (
+        <button type="button" className="btn btn-small btn-ghost notice-close" onClick={onClose} aria-label={t('common.dismiss')}>
+          ×
+        </button>
+      )}
+    </div>
   );
 }
 
@@ -99,8 +251,9 @@ export function LanguageSelect({ className }: { className?: string }) {
 
 /** The result of an invitation: sent by email, or a link to pass on. */
 export function DeliveryNote({ delivery, onClose }: { delivery: Delivery; onClose: () => void }) {
+  // A link to pass on is not a warning: it is what the person asked for when there is no email.
   return (
-    <div className={delivery.sent ? 'notice good' : 'notice'} role="status">
+    <Notice tone={delivery.sent ? 'good' : 'info'} onClose={onClose}>
       {delivery.sent ? (
         <p>{t('invite.delivery.sent', { email: delivery.email })}</p>
       ) : (
@@ -112,10 +265,7 @@ export function DeliveryNote({ delivery, onClose }: { delivery: Delivery; onClos
           </div>
         </div>
       )}
-      <button type="button" className="btn btn-small btn-ghost notice-close" onClick={onClose} aria-label={t('common.dismiss')}>
-        ×
-      </button>
-    </div>
+    </Notice>
   );
 }
 
@@ -190,8 +340,10 @@ export function initials(name: string): string {
  */
 export function Popover(props: {
   label: ReactNode;
-  /** Accessible name when the label is only an icon. */
+  /** Tooltip, and accessible name when the label is only an icon. */
   title?: string;
+  /** Accessible name, when it should differ from the tooltip (or there is none). */
+  ariaLabel?: string;
   className?: string;
   /** Where the panel opens, relative to the button. */
   align?: 'start' | 'end';
@@ -205,6 +357,7 @@ export function Popover(props: {
   const wrap = useRef<HTMLDivElement>(null);
   const button = useRef<HTMLButtonElement>(null);
   const id = useId();
+  const menu = (props.role ?? 'menu') === 'menu';
   const close = useCallback(() => {
     setOpen(false);
     button.current?.focus();
@@ -219,17 +372,28 @@ export function Popover(props: {
       if (e.key === 'Escape') {
         e.stopPropagation();
         close();
+      } else if (e.key === 'Tab' && menu && wrap.current?.contains(document.activeElement)) {
+        // Tab leaves a menu: from its button, so the focus goes on to what follows it.
+        setOpen(false);
+        button.current?.focus();
       }
+    };
+    // A click in the dashboard's frame never reaches this page, only takes its focus: that closes any panel.
+    // Another window taking it closes a menu; a small form stays as it was, for when the person comes back.
+    const onBlur = () => {
+      if (menu || document.activeElement instanceof HTMLIFrameElement) setOpen(false);
     };
     document.addEventListener('pointerdown', onDown);
     document.addEventListener('keydown', onKey);
+    window.addEventListener('blur', onBlur);
     // The first item takes the focus, so the keyboard can go on from there.
     requestAnimationFrame(() => wrap.current?.querySelector<HTMLElement>('.pop-panel [role^="menuitem"], .pop-panel input, .pop-panel button')?.focus());
     return () => {
       document.removeEventListener('pointerdown', onDown);
       document.removeEventListener('keydown', onKey);
+      window.removeEventListener('blur', onBlur);
     };
-  }, [open, close]);
+  }, [open, close, menu]);
 
   const onPanelKey = (e: ReactKeyboardEvent) => {
     if (props.role !== 'menu' || (e.key !== 'ArrowDown' && e.key !== 'ArrowUp')) return;
@@ -250,7 +414,7 @@ export function Popover(props: {
         aria-expanded={open}
         aria-controls={open ? id : undefined}
         title={props.title}
-        aria-label={props.title}
+        aria-label={props.ariaLabel ?? props.title}
         disabled={props.disabled}
         onClick={() => setOpen((v) => !v)}
       >

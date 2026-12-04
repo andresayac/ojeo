@@ -2,7 +2,7 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { admin, type Me } from '../api';
 import { t } from '../i18n';
 import { Link, useNavigate } from '../router';
-import { CopyButton, ErrorText, formatDate, useAction, useLoad } from '../ui';
+import { CopyButton, ErrorText, formatDate, Notice, useAction, useLoad, WarnTag } from '../ui';
 
 /** Everything a person administers: the installation, organizations and teams. */
 export function AdminHome({ me }: { me: Me }) {
@@ -82,7 +82,11 @@ function Installation() {
 
   return (
     <>
-      {!data.mail && <p className="notice">{t('admin.mailOff')}</p>}
+      {!data.mail && (
+        <Notice live={false}>
+          <p>{t('admin.mailOff')}</p>
+        </Notice>
+      )}
       <div className="panel">
         <h2>{t('admin.organizations')}</h2>
         <ul className="link-list">
@@ -114,15 +118,13 @@ function Installation() {
       <div className="panel">
         <h2>{t('admin.people')}</h2>
         {link && (
-          <div className="notice" role="status">
-            <div className="stack">
-              <p>{t('admin.resetLink.done', { email: link.email, date: formatDate(link.expires_at) })}</p>
-              <div className="code-row">
-                <code>{link.url}</code>
-                <CopyButton text={link.url} />
-              </div>
+          <Notice>
+            <p>{t('admin.resetLink.done', { email: link.email, date: formatDate(link.expires_at) })}</p>
+            <div className="code-row">
+              <code>{link.url}</code>
+              <CopyButton text={link.url} />
             </div>
-          </div>
+          </Notice>
         )}
         <ErrorText>{reset.error}</ErrorText>
         <div className="table-wrap">
@@ -156,7 +158,7 @@ function Installation() {
                           {team}
                         </span>
                       ))}
-                      {!p.active && <span className="tag warn">{t('admin.people.noPassword')}</span>}
+                      {!p.active && <WarnTag>{t('admin.people.noPassword')}</WarnTag>}
                     </div>
                   </td>
                   <td className="actions">
