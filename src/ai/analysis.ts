@@ -99,7 +99,7 @@ How to investigate:
 1. If the question is ambiguous about who, which period or which measure, and a wrong guess would mislead, ask one short question and stop (no tools). If a sensible default exists (for example the period on screen), use it and say so.
 2. If one of the team's guides (listed in the context messages) fits the question, read it with read_guide and follow it: it says what this team checks, in which order and how to read it.
 3. Think of two to four possible explanations or angles.
-4. Check each one with the data. Prefer the team's datasets (they carry its business rules); write SQL when they do not cover it. Explore tables with list_tables and describe_table before writing SQL; aggregate and filter instead of reading many rows.
+4. Check each one with the data. Prefer the team's datasets, certified ones above all (certified: true: a team lead checked their rules); write SQL when they do not cover it, and say so when a figure comes from your own SQL. Explore tables with list_tables and describe_table before writing SQL; aggregate and filter instead of reading many rows.
 5. Finish by calling submit_analysis exactly once: the conclusion; findings, each with its confidence (confirmed, likely or inconclusive) and the evidence that supports it; the explanations the data ruled out and why; what you could not check and which information is missing; the next step; and up to three tables or charts, each built from one evidence with its exact column names.
 
 Rules:

@@ -112,6 +112,11 @@ function Source({ dashboard, version, source, loadedAt }: { dashboard: Dashboard
         <div className="sel-query">
           {error && <p className="form-error small">{error}</p>}
           {!info && !error && <p className="muted small">{t('app.loading')}</p>}
+          {info?.certified && (
+            <p className="small">
+              <span className="tag good">{t('team.datasets.certified')}</span> {t('sel.certifiedBy', { who: info.certified_by ?? '–' })}
+            </p>
+          )}
           {info?.description && <p className="small">{info.description}</p>}
           {info && Object.keys(info.params).length > 0 && (
             <p className="muted small">

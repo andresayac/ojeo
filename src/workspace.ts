@@ -41,6 +41,8 @@ interface DatasetRow {
   connection_id: string;
   connection_name: string;
   updated_at: Date | string;
+  certified_at: Date | string | null;
+  certified_by_name: string | null;
 }
 
 export interface QueryOutput {
@@ -167,8 +169,8 @@ export class Workspace {
 
   async info() {
     const conns = await this.#connections();
-    const datasets = await this.#s.db.query<{ name: string; description: string }>(
-      'SELECT name, description FROM datasets WHERE team_id = $1 ORDER BY name',
+    const datasets = await this.#s.db.query<{ name: string; certified: boolean; description: string }>(
+      'SELECT name, certified_at IS NOT NULL AS certified, description FROM datasets WHERE team_id = $1 ORDER BY (certified_at IS NULL), name',
       [this.who.teamId],
     );
     return {
@@ -240,17 +242,20 @@ export class Workspace {
   async listDatasets(input: { name?: string | undefined } = {}) {
     const rows = await this.#s.db.query<DatasetRow>(
       `SELECT d.id, d.name, d.description, d.sql, d.parameters, d.columns, d.connection_id,
-              c.name AS connection_name, d.updated_at
-         FROM datasets d JOIN connections c ON c.id = d.connection_id
-        WHERE d.team_id = $1 ${input.name ? 'AND d.name = $2' : ''} ORDER BY d.name`,
+              c.name AS connection_name, d.updated_at, d.certified_at, u.name AS certified_by_name
+         FROM datasets d JOIN connections c ON c.id = d.connection_id LEFT JOIN users u ON u.id = d.certified_by
+        WHERE d.team_id = $1 ${input.name ? 'AND d.name = $2' : ''} ORDER BY (d.certified_at IS NULL), d.name`,
       input.name ? [this.who.teamId, input.name] : [this.who.teamId],
     );
     if (input.name && !rows.length) {
       throw new UserError(`There is no dataset "${input.name}" in this team. Call list_datasets without a name to see them.`, 'not_found', 'dataset.not_found', { p1: input.name });
     }
     return {
+      // Certified ones first: a team lead checked their rules.
       datasets: rows.map((d) => ({
         name: d.name,
+        certified: d.certified_at !== null,
+        ...(d.certified_at ? { certified_by: d.certified_by_name, certified_at: new Date(d.certified_at).toISOString() } : {}),
         description: d.description,
         connection: d.connection_name,
         parameters: d.parameters,
@@ -298,6 +303,14 @@ export class Workspace {
         }),
     );
     const columns = trial.columns.map(({ name, type }) => ({ name, type }));
+    // Certification covers the query: changing it (or its parameters or connection) removes it.
+    const before = await this.#s.db.query<{ sql: string; parameters: ParamDef[]; connection_id: string; certified: boolean }>(
+      'SELECT sql, parameters, connection_id, certified_at IS NOT NULL AS certified FROM datasets WHERE team_id = $1 AND name = $2',
+      [this.who.teamId, input.name],
+    );
+    const old = before[0];
+    const sameQuery = Boolean(old && old.sql === sql && old.connection_id === conn.id && JSON.stringify(old.parameters) === JSON.stringify(parameters));
+    const keepCertified = Boolean(old?.certified && sameQuery);
     const rows = await this.#s.db.query<{ created: boolean }>(
       `INSERT INTO datasets (id, team_id, connection_id, name, description, sql, parameters, columns, created_by, updated_by)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9)
@@ -308,7 +321,9 @@ export class Workspace {
          parameters = EXCLUDED.parameters,
          columns = EXCLUDED.columns,
          updated_by = EXCLUDED.updated_by,
-         updated_at = now()
+         updated_at = now(),
+         certified_at = CASE WHEN $10 THEN datasets.certified_at ELSE NULL END,
+         certified_by = CASE WHEN $10 THEN datasets.certified_by ELSE NULL END
        RETURNING (xmax = 0) AS created`,
       [
         randomUUID(),
@@ -320,11 +335,16 @@ export class Workspace {
         JSON.stringify(parameters),
         JSON.stringify(columns),
         this.who.userId,
+        keepCertified,
       ],
     );
     return {
       name: input.name,
       status: rows[0]?.created ? 'created' : 'updated',
+      certified: keepCertified,
+      ...(old?.certified && !keepCertified
+        ? { note: 'This dataset was certified by a team lead. Changing its query removed the certification: tell the person, so a lead can check it and certify it again.' }
+        : {}),
       connection: conn.name,
       columns,
       preview_rows: trial.rows,

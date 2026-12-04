@@ -446,6 +446,8 @@ export class Dashboards {
       dataset: entry.dataset,
       params: entry.params ?? {},
       description: dataset?.description ?? null,
+      certified: dataset?.certified ?? false,
+      certified_by: dataset?.certified_by ?? null,
       columns: dataset?.columns ?? [],
       sql: dataset?.sql ?? null,
     };

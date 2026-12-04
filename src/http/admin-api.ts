@@ -49,6 +49,7 @@ import {
 import type { PlatformServices } from '../dashboards/service.js';
 import { UserError } from '../errors.js';
 import { deleteGuide, listGuidesForAdmin, readGuide, saveGuide } from '../guides.js';
+import { setCertified, teamDataset, teamDatasets } from '../catalog.js';
 import { invitationMail, trySend, type Mailer } from '../mail.js';
 import { body, fail, str, type ApiApp, type Ctx } from './common.js';
 
@@ -363,9 +364,37 @@ export function adminRoutes(app: ApiApp, services: PlatformServices, options: Ad
         ...(await teamAdminView(db, services.plugins, team.id)),
         ai: await teamUsage(db, { teamId: team.id, timeZone: services.timeZone }),
         guides: await listGuidesForAdmin(db, team.id),
+        datasets: await teamDatasets(db, team.id),
         invitations: await listInvitations(db, { teamId: team.id }),
         mail: Boolean(options.mailer),
       });
+    }),
+  );
+
+  // The team's datasets: leads review them and certify the ones whose rules they checked.
+  app.get(
+    '/api/admin/teams/:org/:team/datasets/:name',
+    guarded(async (c, s) => {
+      const team = await managedTeam(c, s.userId);
+      return c.json(await teamDataset(db, team.id, c.req.param('name') ?? ''));
+    }),
+  );
+
+  app.put(
+    '/api/admin/teams/:org/:team/datasets/:name/certified',
+    guarded(async (c, s) => {
+      const team = await managedTeam(c, s.userId);
+      await setCertified(db, team.id, c.req.param('name') ?? '', s.userId);
+      return c.json({ ok: true });
+    }),
+  );
+
+  app.delete(
+    '/api/admin/teams/:org/:team/datasets/:name/certified',
+    guarded(async (c, s) => {
+      const team = await managedTeam(c, s.userId);
+      await setCertified(db, team.id, c.req.param('name') ?? '', null);
+      return c.json({ ok: true });
     }),
   );
 

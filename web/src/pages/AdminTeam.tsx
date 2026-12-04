@@ -5,9 +5,10 @@ import { Link, navigate, useLocation } from '../router';
 import { DeliveryNote, ErrorText, formatDate, useAction, useLoad } from '../ui';
 import { AssistantUsage } from './AdminAssistant';
 import { Guides } from './AdminGuides';
+import { Datasets } from './AdminDatasets';
 
 const ROLES: Role[] = ['lead', 'editor', 'viewer'];
-const TABS = ['members', 'areas', 'connections', 'plugins', 'guides'] as const;
+const TABS = ['members', 'areas', 'connections', 'datasets', 'plugins', 'guides'] as const;
 type Tab = (typeof TABS)[number];
 
 /** A team's administration: members, areas, connections, plugins and the assistant's guides. */
@@ -58,6 +59,7 @@ export function AdminTeam({ team, me, onChanged }: { team: string; me: Me; onCha
       {tab === 'members' && <Members team={team} data={data} me={me} reload={refresh} />}
       {tab === 'areas' && <Areas team={team} data={data} reload={reload} />}
       {tab === 'connections' && <Connections team={team} data={data} reload={reload} />}
+      {tab === 'datasets' && <Datasets team={team} data={data} reload={reload} />}
       {tab === 'plugins' && <Plugins team={team} data={data} reload={reload} />}
       {tab === 'guides' && <Guides team={team} data={data} reload={reload} />}
     </section>

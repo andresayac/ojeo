@@ -1,0 +1,99 @@
+import type { Db } from './db.js';
+import type { DashboardDoc } from './dashboards/validate.js';
+import { UserError } from './errors.js';
+import type { ParamDef } from './params.js';
+
+/**
+ * The team's datasets as its leads review them: where each is used, who
+ * changed it, and whether a lead certified it. A certified dataset is one
+ * whose rules a lead checked; the assistant prefers it over new SQL.
+ * Certifying is a person's decision, so it is only done here, never by AI.
+ */
+
+/** Dataset names a dashboard document reads, in its data sources and detail lists. */
+export function datasetsOf(doc: Pick<DashboardDoc, 'data' | 'drill'>): Set<string> {
+  const out = new Set<string>();
+  for (const entry of Object.values(doc.data ?? {})) out.add(entry.dataset);
+  for (const entry of Object.values(doc.drill ?? {})) out.add(entry.dataset);
+  return out;
+}
+
+/** Per dataset, the dashboards (latest draft or published version) that read it. */
+async function usage(db: Db, teamId: string): Promise<Map<string, { name: string; title: string }[]>> {
+  const rows = await db.query<{ slug: string; title: string; doc: DashboardDoc }>(
+    `SELECT d.slug, d.title, v.doc
+       FROM dashboards d
+       JOIN dashboard_versions v ON v.dashboard_id = d.id AND (v.version = d.draft_version OR v.version = d.published_version)
+      WHERE d.team_id = $1`,
+    [teamId],
+  );
+  const out = new Map<string, { name: string; title: string }[]>();
+  for (const r of rows) {
+    for (const dataset of datasetsOf(r.doc)) {
+      const list = out.get(dataset) ?? [];
+      if (!list.some((x) => x.name === r.slug)) list.push({ name: r.slug, title: r.title });
+      out.set(dataset, list);
+    }
+  }
+  return out;
+}
+
+export async function teamDatasets(db: Db, teamId: string) {
+  const rows = await db.query<{
+    name: string;
+    description: string;
+    connection: string;
+    parameters: ParamDef[];
+    columns: { name: string; type: string }[];
+    updated_at: Date | string;
+    updated_by: string | null;
+    certified_at: Date | string | null;
+    certified_by: string | null;
+  }>(
+    `SELECT d.name, d.description, c.name AS connection, d.parameters, d.columns, d.updated_at,
+            u.name AS updated_by, d.certified_at, cu.name AS certified_by
+       FROM datasets d
+       JOIN connections c ON c.id = d.connection_id
+       LEFT JOIN users u ON u.id = d.updated_by
+       LEFT JOIN users cu ON cu.id = d.certified_by
+      WHERE d.team_id = $1
+      ORDER BY (d.certified_at IS NULL), d.name`,
+    [teamId],
+  );
+  const used = await usage(db, teamId);
+  return rows.map((r) => ({
+    name: r.name,
+    description: r.description,
+    connection: r.connection,
+    parameters: r.parameters.length,
+    columns: r.columns.length,
+    used_by: (used.get(r.name) ?? []).sort((a, b) => a.title.localeCompare(b.title)),
+    updated_at: new Date(r.updated_at).toISOString(),
+    updated_by: r.updated_by,
+    certified: r.certified_at !== null,
+    certified_at: r.certified_at ? new Date(r.certified_at).toISOString() : null,
+    certified_by: r.certified_by,
+  }));
+}
+
+/** One dataset with its query, for a lead to review before certifying it. */
+export async function teamDataset(db: Db, teamId: string, name: string) {
+  const all = await teamDatasets(db, teamId);
+  const summary = all.find((d) => d.name === name);
+  const rows = await db.query<{ sql: string; parameters: ParamDef[]; columns: { name: string; type: string }[] }>(
+    'SELECT sql, parameters, columns FROM datasets WHERE team_id = $1 AND name = $2',
+    [teamId, name],
+  );
+  if (!summary || !rows[0]) throw new UserError(`There is no dataset "${name}" in this team.`, 'not_found', 'dataset.not_found', { p1: name });
+  return { ...summary, sql: rows[0].sql, parameters: rows[0].parameters, columns: rows[0].columns };
+}
+
+/** Certifies a dataset as the person (a lead), or removes the certification (userId null). */
+export async function setCertified(db: Db, teamId: string, name: string, userId: string | null) {
+  const rows = await db.query(
+    `UPDATE datasets SET certified_by = $3, certified_at = CASE WHEN $3::uuid IS NULL THEN NULL ELSE now() END
+      WHERE team_id = $1 AND name = $2 RETURNING name`,
+    [teamId, name, userId],
+  );
+  if (!rows.length) throw new UserError(`There is no dataset "${name}" in this team.`, 'not_found', 'dataset.not_found', { p1: name });
+}

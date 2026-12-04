@@ -154,6 +154,8 @@ export interface SourceInfo {
   dataset: string;
   params: Record<string, unknown>;
   description: string | null;
+  certified: boolean;
+  certified_by: string | null;
   columns: { name: string; type: string }[];
   sql: string | null;
 }
@@ -211,6 +213,28 @@ export interface TeamAdmin {
   plugins: { name: string; title: string; description: string; version: string; builtin: boolean; enabled: boolean; components: string[] }[];
   ai: AiUsage;
   guides: { name: string; description: string; size: number; updated_at: string; updated_by: string | null }[];
+  datasets: TeamDataset[];
+}
+
+/** A dataset as the team's leads review it. */
+export interface TeamDataset {
+  name: string;
+  description: string;
+  connection: string;
+  parameters: number;
+  columns: number;
+  used_by: { name: string; title: string }[];
+  updated_at: string;
+  updated_by: string | null;
+  certified: boolean;
+  certified_at: string | null;
+  certified_by: string | null;
+}
+
+export interface TeamDatasetDetail extends Omit<TeamDataset, 'parameters' | 'columns'> {
+  sql: string;
+  parameters: { name: string; type: string; description?: string }[];
+  columns: { name: string; type: string }[];
 }
 
 /** A guide for the assistant, written by the team's leads. */
@@ -377,6 +401,9 @@ export const admin = {
   deleteConnection: (team: string, name: string) => request<{ ok: true }>('DELETE', `${teamPath(team)}/connections/${enc(name)}`),
   setPlugin: (team: string, plugin: string, enabled: boolean) =>
     request<{ ok: true }>(enabled ? 'PUT' : 'DELETE', `${teamPath(team)}/plugins/${enc(plugin)}`),
+  dataset: (team: string, name: string) => request<TeamDatasetDetail>('GET', `${teamPath(team)}/datasets/${enc(name)}`),
+  certifyDataset: (team: string, name: string, on: boolean) =>
+    request<{ ok: true }>(on ? 'PUT' : 'DELETE', `${teamPath(team)}/datasets/${enc(name)}/certified`),
   guide: (team: string, name: string) => request<TeamGuide>('GET', `${teamPath(team)}/guides/${enc(name)}`),
   createGuide: (team: string, guide: { name: string; description: string; body: string }) =>
     request<{ name: string; status: 'created' }>('POST', `${teamPath(team)}/guides`, guide),

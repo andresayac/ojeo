@@ -376,3 +376,8 @@ input[type='date'] { padding: 0 8px; }
 /* The assistant's guides */
 .guide-item code { font-size: 13px; }
 .guide-body { width: 100%; min-height: 280px; resize: vertical; font: 13px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color: var(--ink); background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; }
+
+/* The team's datasets */
+.dataset-item { align-items: flex-start; }
+.dataset-detail { flex-basis: 100%; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.dataset-detail .sel-sql { max-height: 360px; overflow: auto; }

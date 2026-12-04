@@ -341,6 +341,14 @@ CREATE TABLE team_guides (
 );
 `,
   },
+  {
+    version: 10,
+    sql: `
+-- A team lead checked the dataset's rules: the assistant prefers it. Changing its query removes it.
+ALTER TABLE datasets ADD COLUMN certified_by uuid REFERENCES users(id) ON DELETE SET NULL;
+ALTER TABLE datasets ADD COLUMN certified_at timestamptz;
+`,
+  },
 ];
 
 export async function migrate(db: Db): Promise<void> {
