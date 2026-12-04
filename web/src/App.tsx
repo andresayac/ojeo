@@ -1,25 +1,84 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { Info, RefreshCw, TriangleAlert, X } from 'lucide-react';
 import { api, errorText, isApiError, onSessionEnded, onTeamChanged, setActiveTeam, type Me } from './api';
 import { currentLanguage, onLanguageChange, t } from './i18n';
-import { Icon, PageErrorBoundary } from './ui';
+import { Icon, PageErrorBoundary, PageLoading } from './ui';
 import { forgetStoredWork, setStorageUser, Shell } from './shell';
 import { Link, safeDecode, setAddress, useAddress, type Location } from './router';
 import { TabHost } from './tabs';
-import { FilesPage } from './pages/FilesPanel';
 import { useTheme } from './theme';
-import { Login } from './pages/Login';
-import { Home } from './pages/Home';
-import { Connect } from './pages/Connect';
-import { DashboardView } from './pages/DashboardView';
-import { AcceptInvitation, ForgotPassword, ResetPassword } from './pages/Account';
-import { AdminHome } from './pages/AdminHome';
-import { AdminOrganization } from './pages/AdminOrganization';
-import { AdminTeam } from './pages/AdminTeam';
-import { AnalysisPage, AssistantPage } from './pages/ChatPanel';
-import { CreateWizard } from './pages/CreateWizard';
-import { SharedView } from './pages/SharedView';
-import { Setup } from './pages/GettingStarted';
+
+/**
+ * Each page is a file of its own, loaded the first time it is shown: the
+ * sign-in page, a shared dashboard or a page of the administration do not
+ * download the rest of the app. Until it arrives, the page says it is loading.
+ */
+const pageFiles = {
+  login: () => import('./pages/Login'),
+  account: () => import('./pages/Account'),
+  shared: () => import('./pages/SharedView'),
+  setup: () => import('./pages/GettingStarted'),
+  home: () => import('./pages/Home'),
+  connect: () => import('./pages/Connect'),
+  files: () => import('./pages/FilesPanel'),
+  dashboard: () => import('./pages/DashboardView'),
+  wizard: () => import('./pages/CreateWizard'),
+  chat: () => import('./pages/ChatPanel'),
+  adminHome: () => import('./pages/AdminHome'),
+  adminOrganization: () => import('./pages/AdminOrganization'),
+  adminTeam: () => import('./pages/AdminTeam'),
+};
+
+const Login = lazy(() => pageFiles.login().then((m) => ({ default: m.Login })));
+const AcceptInvitation = lazy(() => pageFiles.account().then((m) => ({ default: m.AcceptInvitation })));
+const ForgotPassword = lazy(() => pageFiles.account().then((m) => ({ default: m.ForgotPassword })));
+const ResetPassword = lazy(() => pageFiles.account().then((m) => ({ default: m.ResetPassword })));
+const SharedView = lazy(() => pageFiles.shared().then((m) => ({ default: m.SharedView })));
+const Setup = lazy(() => pageFiles.setup().then((m) => ({ default: m.Setup })));
+const Home = lazy(() => pageFiles.home().then((m) => ({ default: m.Home })));
+const Connect = lazy(() => pageFiles.connect().then((m) => ({ default: m.Connect })));
+const FilesPage = lazy(() => pageFiles.files().then((m) => ({ default: m.FilesPage })));
+const DashboardView = lazy(() => pageFiles.dashboard().then((m) => ({ default: m.DashboardView })));
+const CreateWizard = lazy(() => pageFiles.wizard().then((m) => ({ default: m.CreateWizard })));
+const AssistantPage = lazy(() => pageFiles.chat().then((m) => ({ default: m.AssistantPage })));
+const AnalysisPage = lazy(() => pageFiles.chat().then((m) => ({ default: m.AnalysisPage })));
+const AdminHome = lazy(() => pageFiles.adminHome().then((m) => ({ default: m.AdminHome })));
+const AdminOrganization = lazy(() => pageFiles.adminOrganization().then((m) => ({ default: m.AdminOrganization })));
+const AdminTeam = lazy(() => pageFiles.adminTeam().then((m) => ({ default: m.AdminTeam })));
+
+/**
+ * Starts loading the page of the address the app opens at, while the app asks
+ * who is signed in, instead of after. A failure is left for the page to show.
+ */
+export function preloadPage(path: string) {
+  const file = path.startsWith('/s/')
+    ? pageFiles.shared
+    : path.startsWith('/invite/') || path.startsWith('/reset/') || path === '/forgot'
+      ? pageFiles.account
+      : path === '/login'
+        ? pageFiles.login
+        : path.startsWith('/d/')
+          ? pageFiles.dashboard
+          : path.startsWith('/admin/o/')
+            ? pageFiles.adminOrganization
+            : path.startsWith('/admin/t/')
+              ? pageFiles.adminTeam
+              : path.startsWith('/admin')
+                ? pageFiles.adminHome
+                : path === '/new'
+                  ? pageFiles.wizard
+                  : path === '/assistant' || path === '/analysis'
+                    ? pageFiles.chat
+                    : path === '/files'
+                      ? pageFiles.files
+                      : path === '/connect'
+                        ? pageFiles.connect
+                        : pageFiles.home;
+  file().catch(() => undefined);
+}
+
+/** A page that may still be loading its file. */
+const loaded = (page: ReactNode) => <Suspense fallback={<PageLoading />}>{page}</Suspense>;
 
 /** Who is signed in, as main.tsx asked before the first paint. */
 export type FirstMe = { me: Me } | { error: unknown };
@@ -201,10 +260,10 @@ export function App({ first }: { first?: Promise<FirstMe> | undefined }) {
 
   // Pages opened from links work signed in or out.
   // A shared dashboard opens for anyone with the link, signed in or not.
-  if (path.startsWith('/s/')) return <SharedView token={safeDecode(path.slice(3))} theme={theme.resolved} />;
-  if (path.startsWith('/invite/')) return <AcceptInvitation token={safeDecode(path.slice(8))} onJoined={load} />;
-  if (path === '/forgot') return <ForgotPassword />;
-  if (path.startsWith('/reset/')) return <ResetPassword token={safeDecode(path.slice(7))} onDone={load} />;
+  if (path.startsWith('/s/')) return loaded(<SharedView token={safeDecode(path.slice(3))} theme={theme.resolved} />);
+  if (path.startsWith('/invite/')) return loaded(<AcceptInvitation token={safeDecode(path.slice(8))} onJoined={load} />);
+  if (path === '/forgot') return loaded(<ForgotPassword />);
+  if (path.startsWith('/reset/')) return loaded(<ResetPassword token={safeDecode(path.slice(7))} onDone={load} />);
 
   if (me === undefined) {
     if (!failed) return <div className="center muted">{t('app.loading')}</div>;
@@ -227,7 +286,7 @@ export function App({ first }: { first?: Promise<FirstMe> | undefined }) {
     );
   }
   // Signed out, or the session ended: the sign-in page at this same address, which opens once signed in.
-  if (me === null) return <Login onSignedIn={load} />;
+  if (me === null) return loaded(<Login onSignedIn={load} />);
 
   const team = me.teams.find((x) => x.id === me.active_team) ?? null;
   const canAdmin = me.admin.installation || me.admin.organizations.length > 0 || me.admin.teams.length > 0;
@@ -275,7 +334,7 @@ export function App({ first }: { first?: Promise<FirstMe> | undefined }) {
         {team ? (
           <TabHost key={`${me.user.email} ${team.id}`} team={team.id} render={renderPage} />
         ) : (
-          <PageErrorBoundary resetKey={path}>{renderPage({ path, query })}</PageErrorBoundary>
+          <PageErrorBoundary resetKey={path}>{loaded(renderPage({ path, query }))}</PageErrorBoundary>
         )}
       </Shell>
       {toastView}

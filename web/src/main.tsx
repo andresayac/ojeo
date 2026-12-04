@@ -5,9 +5,9 @@ import '@fontsource/space-grotesk/600.css';
 import './styles.css';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
-import { App, type FirstMe } from './App';
+import { App, preloadPage, type FirstMe } from './App';
 import { account, api } from './api';
-import { chooseLanguage, setLanguage } from './i18n';
+import { chooseLanguage, loadLanguage, setLanguage } from './i18n';
 import { forgetStoredWork } from './shell';
 import { applyStoredTheme } from './theme';
 import { ConfirmHost, PageErrorBoundary } from './ui';
@@ -24,9 +24,22 @@ const firstMe: Promise<FirstMe> = api.me().then(
   (error: unknown) => ({ error }),
 );
 
-/** The installation's language decides the default, so it is read before the first paint. */
-function start(installationLocale: string | null) {
-  setLanguage(chooseLanguage(installationLocale));
+// Each page is a file of its own: the one at this address starts loading now, while the rest is asked.
+preloadPage(location.pathname);
+
+/**
+ * The installation's language decides the default, so it is read before the
+ * first paint, and so is that language's text (English is already here). If
+ * it cannot be loaded, the app starts in English.
+ */
+async function start(installationLocale: string | null) {
+  const language = chooseLanguage(installationLocale);
+  try {
+    await loadLanguage(language);
+    setLanguage(language);
+  } catch {
+    setLanguage('en');
+  }
   root.render(
     <StrictMode>
       {/* Anything a page does not catch ends here, with a way out, instead of a blank window. */}
@@ -38,7 +51,7 @@ function start(installationLocale: string | null) {
   );
 }
 
-account.options().then(
+void account.options().then(
   (o) => start(o.locale),
   () => start(null),
 );

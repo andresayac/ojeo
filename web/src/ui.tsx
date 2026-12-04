@@ -314,7 +314,7 @@ export function LanguageSelect({ className }: { className?: string }) {
   return (
     <label className={className ?? 'team-select'}>
       <span className="sr-only">{t('nav.language')}</span>
-      <select value={currentLanguage()} onChange={(e) => pickLanguage(e.target.value as Language)}>
+      <select value={currentLanguage()} onChange={(e) => void pickLanguage(e.target.value as Language)}>
         {(Object.keys(LANGUAGES) as Language[]).map((code) => (
           <option key={code} value={code} lang={code}>
             {LANGUAGES[code]}
@@ -343,6 +343,11 @@ export function DeliveryNote({ delivery, onClose }: { delivery: Delivery; onClos
       )}
     </Notice>
   );
+}
+
+/** What a page shows while its file loads (the first time it is opened). */
+export function PageLoading() {
+  return <div className="center muted">{t('app.loading')}</div>;
 }
 
 /**
