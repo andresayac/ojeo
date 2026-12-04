@@ -400,7 +400,7 @@ export class Workspace {
     const conn = await this.#connection(input.connection);
     const sql = checkSqlFor(conn, input.sql);
     const parameters = input.parameters ?? [];
-    checkParamDefs(sql, parameters);
+    checkParamDefs(sql, parameters, conn.kind === 'files' ? 'duckdb' : 'clickhouse');
     for (const p of parameters) {
       if (p.default === undefined && p.required !== false) {
         throw new UserError(
@@ -521,6 +521,8 @@ export class Workspace {
         params: values,
         maxRows: rowLimit(conn.settings.maxRows),
         timeoutMs: conn.settings.timeoutMs,
+        // A tool's result goes to the model: it gets the tool budget, not a dashboard's.
+        ...(source === 'run_dataset' ? { maxBytes: RESULT_BYTES.tool } : {}),
         ...(signal ? { signal } : {}),
       }),
     );

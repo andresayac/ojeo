@@ -1,6 +1,6 @@
 import { useRef, useState, type FormEvent } from 'react';
-import { files as filesApi, type FilesState, type ImportedTable } from '../api';
-import { currentLanguage, plural, t } from '../i18n';
+import { files as filesApi, type FilesState, type ImportedTable, type ImportWarning } from '../api';
+import { currentLanguage, plural, t, translateError } from '../i18n';
 import { Link } from '../router';
 import { confirmAction, ErrorText, formatDate, Notice, useAction, useLoad } from '../ui';
 
@@ -53,7 +53,7 @@ function ImportForm({ state, reload, onImported }: { state: FilesState; reload: 
   const [file, setFile] = useState<File | null>(null);
   const [table, setTable] = useState('');
   const [replace, setReplace] = useState(false);
-  const [done, setDone] = useState<(ImportedTable & { connection: string }) | null>(null);
+  const [done, setDone] = useState<((ImportedTable & { connection: string })) & { warnings?: ImportWarning[] } | null>(null);
   const input = useRef<HTMLInputElement>(null);
   const action = useAction();
   const exists = state.tables.some((x) => x.name === table);
@@ -118,6 +118,16 @@ function ImportForm({ state, reload, onImported }: { state: FilesState; reload: 
           </p>
         </Notice>
       )}
+      {done?.warnings?.length ? (
+        <Notice tone="warn">
+          <p>{t('files.warnings')}</p>
+          <ul>
+            {done.warnings.map((w) => (
+              <li key={w.column}>{translateError(w.message, w.code, w.params)}</li>
+            ))}
+          </ul>
+        </Notice>
+      ) : null}
       {file && (
         <div className="row">
           <button type="submit" className="btn btn-primary btn-small" disabled={action.busy || tooLarge || !table.trim() || (exists && !replace)}>

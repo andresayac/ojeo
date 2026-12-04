@@ -778,6 +778,7 @@ export const en = {
   'files.replaceGo': 'Replace',
   'files.importing': 'Importing…',
   'files.imported': 'Imported as the table {name}: {rows}, {columns}.',
+  'files.warnings': 'Some values did not fit their column and were left empty:',
   'files.viewer': 'Editors and team leads import files.',
   'files.unavailable': 'This installation does not keep imported files.',
   'files.empty': 'The team has not imported any file yet.',

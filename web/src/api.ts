@@ -205,6 +205,16 @@ export interface ImportedTable {
   imported_at: string;
 }
 
+/** Values of a column the import could not read as its type, left empty. */
+export interface ImportWarning {
+  column: string;
+  count: number;
+  example: string;
+  message: string;
+  code: string;
+  params: Record<string, string | number>;
+}
+
 export interface FilesState {
   available: boolean;
   connection: string | null;
@@ -216,7 +226,7 @@ export interface FilesState {
 export const files = {
   list: () => request<FilesState>('GET', '/api/files'),
   /** Imports a file as a table of the team; replace overwrites a table of that name. */
-  upload(file: File, table: string, replace: boolean): Promise<ImportedTable & { connection: string }> {
+  upload(file: File, table: string, replace: boolean): Promise<ImportedTable & { connection: string; warnings?: ImportWarning[] }> {
     const q = new URLSearchParams({ name: file.name, ...(table ? { table } : {}), ...(replace ? { replace: '1' } : {}) });
     return request('POST', `/api/files?${q.toString()}`, file, { headers: { 'content-type': 'application/octet-stream' } });
   },
