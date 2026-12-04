@@ -772,8 +772,9 @@ input[type='checkbox'], input[type='radio'] { min-height: 0; accent-color: var(-
 .dash-meta { margin: 0; font-size: 13px; color: var(--muted); }
 .dash-desc { margin: 0; max-width: 80ch; color: var(--muted); }
 .dash-tabs { margin-top: var(--space-1); }
-.dash-filters { display: flex; align-items: flex-start; gap: var(--space-4); min-height: 36px; }
-.dash-filter-list { flex: 1; min-width: 0; display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2) var(--space-6); }
+/* The filters keep their room: when they and the data status do not fit on one line, the status moves to its own line (right-aligned) instead of overlapping them. */
+.dash-filters { display: flex; align-items: flex-start; flex-wrap: wrap; gap: var(--space-2) var(--space-4); min-height: 36px; }
+.dash-filter-list { flex: 1 1 320px; min-width: 0; display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2) var(--space-6); }
 .dash-filter-list .list-filter { flex: 0 1 auto; align-items: center; }
 .dash-filter-list .filter-label { min-width: 0; padding-top: 0; }
 .dash-filters .field.inline select, .dash-filters .field.inline input { min-height: 32px; }
