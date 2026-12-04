@@ -54,6 +54,8 @@ const TOOL_KEYS = new Set([
   'save_dashboard',
   'edit_dashboard_block',
   'replace_in_dashboard',
+  'read_guide',
+  'list_dashboard_versions',
 ]);
 
 const NOTICES = new Set(['refusal', 'limit', 'max_steps', 'truncated', 'stopped', 'fallback', 'budget']);

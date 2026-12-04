@@ -295,6 +295,8 @@ export const en = {
   'chat.tool.validate_dashboard': 'Check the dashboard',
   'chat.tool.save_dashboard': 'Save a draft',
   'chat.tool.edit_dashboard_block': 'Change a block',
+  'chat.tool.read_guide': 'Read a team guide',
+  'chat.tool.list_dashboard_versions': 'List the versions',
   'chat.tool.failed': 'failed',
   'chat.change.title': 'Draft saved: {title}',
   'chat.change.undoneTitle': 'Undone: {title}',

@@ -297,6 +297,8 @@ export const es: Record<MessageKey, string> = {
   'chat.tool.validate_dashboard': 'Revisar el tablero',
   'chat.tool.save_dashboard': 'Guardar un borrador',
   'chat.tool.edit_dashboard_block': 'Cambiar un bloque',
+  'chat.tool.read_guide': 'Leer una guía del equipo',
+  'chat.tool.list_dashboard_versions': 'Ver las versiones',
   'chat.tool.failed': 'falló',
   'chat.change.title': 'Borrador guardado: {title}',
   'chat.change.undoneTitle': 'Deshecho: {title}',
