@@ -228,6 +228,22 @@ export interface ConnectionHealth {
   median_ms_24h: number | null;
 }
 
+/** One entry of the audit log. */
+export interface AuditEntry {
+  id: number;
+  at: string;
+  action: string;
+  target: string;
+  details: Record<string, unknown>;
+  actor: { name: string; email: string } | null;
+  team: { id: string; name: string } | null;
+}
+
+export interface AuditPage {
+  entries: AuditEntry[];
+  more: boolean;
+}
+
 /** A dataset as the team's leads review it. */
 export interface TeamDataset {
   name: string;
@@ -422,6 +438,9 @@ export const admin = {
   updateGuide: (team: string, name: string, guide: { name: string; description: string; body: string }) =>
     request<{ name: string; status: 'updated' }>('PUT', `${teamPath(team)}/guides/${enc(name)}`, guide),
   deleteGuide: (team: string, name: string) => request<{ ok: true }>('DELETE', `${teamPath(team)}/guides/${enc(name)}`),
+  organizationAudit: (org: string, before?: number) =>
+    request<AuditPage>('GET', `/api/admin/orgs/${enc(org)}/audit${before ? `?before=${before}` : ''}`),
+  teamAudit: (team: string, before?: number) => request<AuditPage>('GET', `${teamPath(team)}/audit${before ? `?before=${before}` : ''}`),
   organizationAi: (org: string) => request<OrganizationAi>('GET', `/api/admin/orgs/${enc(org)}/ai`),
   saveOrganizationAi: (org: string, input: { api_key?: string; model?: string; team_monthly_limit_usd?: number }) =>
     request<OrganizationAi>('PUT', `/api/admin/orgs/${enc(org)}/ai`, input),

@@ -1,4 +1,5 @@
 import Anthropic from '@anthropic-ai/sdk';
+import { audit } from '../audit.js';
 import type {
   BetaMessage,
   BetaMessageParam,
@@ -294,6 +295,8 @@ export async function runTurn(deps: TurnDeps, input: TurnInput, emit: (e: ChatEv
   /** Per dashboard: the version before the assistant's first save in this turn. */
   const firstVersion = new Map<string, number>();
   let messages = [...(await conversations.messages(conv.id)), ...opening];
+  /** Tools this turn used and how many times, for the audit log. */
+  const toolsUsed = new Map<string, number>();
   let retries = 0;
 
   try {
@@ -401,6 +404,7 @@ export async function runTurn(deps: TurnDeps, input: TurnInput, emit: (e: ChatEv
         break;
       }
 
+      for (const use of toolUses) toolsUsed.set(use.name, (toolsUsed.get(use.name) ?? 0) + 1);
       // Run every tool the model asked for, then answer them all in one message.
       const results: BetaToolResultBlockParam[] = await Promise.all(
         toolUses.map(async (use) => {
@@ -442,6 +446,19 @@ export async function runTurn(deps: TurnDeps, input: TurnInput, emit: (e: ChatEv
     emit(apiErrorEvent(err));
   } finally {
     await box.close();
+    await audit(services.db, {
+      organizationId: who.organizationId,
+      teamId: who.teamId,
+      actorId: who.userId,
+      action: analysis ? 'ai.analysis' : 'ai.question',
+      target: conv.id,
+      details: {
+        question: input.text.length > 500 ? `${input.text.slice(0, 500)}…` : input.text,
+        tools: Object.fromEntries(toolsUsed),
+        usd: Math.round(spent * 10_000) / 10_000,
+        ...(conv.dashboard_id ? { dashboard_id: conv.dashboard_id } : {}),
+      },
+    });
   }
   const usage = await teamUsage(services.db, { teamId: who.teamId, timeZone: services.timeZone });
   emit({ type: 'usage', used_usd: usage.used_usd, limit_usd: usage.limit_usd });

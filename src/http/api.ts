@@ -1,4 +1,5 @@
 import type { Hono } from 'hono';
+import { audit } from '../audit.js';
 import { deleteCookie, getCookie } from 'hono/cookie';
 import { issueToken, listTokens, revokeToken } from '../admin.js';
 import {
@@ -369,7 +370,17 @@ export function apiRoutes(root: Hono, services: McpServices, options: ApiOptions
     const visibility = (await body(c))['visibility'];
     if (visibility !== 'private' && visibility !== 'team') return c.json({ error: 'visibility must be private or team.' }, 400);
     try {
-      return c.json(await ctx.dashboards.publish(c.req.param('name'), visibility as Visibility));
+      const done = await ctx.dashboards.publish(c.req.param('name'), visibility as Visibility);
+      const who = ctx.session.principal!;
+      await audit(db, {
+        organizationId: who.organizationId,
+        teamId: who.teamId,
+        actorId: who.userId,
+        action: 'dashboard.publish',
+        target: done.name,
+        details: { visibility: done.visibility, version: done.version },
+      });
+      return c.json(done);
     } catch (err) {
       return fail(c, err);
     }
@@ -396,6 +407,7 @@ export function apiRoutes(root: Hono, services: McpServices, options: ApiOptions
     const p = ctx.session.principal!;
     const name = (await body(c))['name'];
     const t = await issueToken(db, { userId: p.userId, teamId: p.teamId, name: typeof name === 'string' ? name : undefined });
+    await audit(db, { organizationId: p.organizationId, teamId: p.teamId, actorId: p.userId, action: 'token.create', target: t.prefix });
     return c.json({ token: t.token, prefix: t.prefix, mcp_url: `${options.publicUrl}/mcp` });
   });
 
@@ -403,7 +415,9 @@ export function apiRoutes(root: Hono, services: McpServices, options: ApiOptions
     const ctx = withTeam(c);
     if (ctx.error) return ctx.error;
     try {
-      await revokeToken(db, c.req.param('prefix'), { userId: ctx.session.principal!.userId });
+      const p = ctx.session.principal!;
+      await revokeToken(db, c.req.param('prefix'), { userId: p.userId });
+      await audit(db, { organizationId: p.organizationId, teamId: p.teamId, actorId: p.userId, action: 'token.revoke', target: c.req.param('prefix') });
       return c.json({ ok: true });
     } catch (err) {
       return fail(c, err);

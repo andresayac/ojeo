@@ -50,6 +50,7 @@ import type { PlatformServices } from '../dashboards/service.js';
 import { UserError } from '../errors.js';
 import { deleteGuide, listGuidesForAdmin, readGuide, saveGuide } from '../guides.js';
 import { setCertified, teamDataset, teamDatasets } from '../catalog.js';
+import { adminAction, audit, listAudit, redact } from '../audit.js';
 import { invitationMail, trySend, type Mailer } from '../mail.js';
 import { body, fail, str, type ApiApp, type Ctx } from './common.js';
 
@@ -87,6 +88,41 @@ export function adminRoutes(app: ApiApp, services: PlatformServices, options: Ad
   const pool = services.pool;
 
   const session = (c: Ctx) => c.get('session') ?? null;
+
+  // Every administration change that worked goes to the audit log.
+  app.use('/api/admin/*', async (c, next) => {
+    await next();
+    if (c.req.method === 'GET' || c.res.status >= 400) return;
+    const found = adminAction(c.req.method, c.req.path);
+    const s = session(c);
+    if (!found || !s) return;
+    let organizationId: string | null = null;
+    let teamId: string | null = null;
+    if (found.org && found.team) {
+      const team = await findTeam(db, `${found.org}/${found.team}`).catch(() => null);
+      organizationId = team?.organizationId ?? null;
+      teamId = team?.id ?? null;
+    } else {
+      let slug = found.org;
+      if (!slug && found.action === 'organization.create') {
+        slug = ((await c.res.clone().json().catch(() => ({}))) as { id?: string }).id ?? null;
+      }
+      if (slug) organizationId = (await findOrganization(db, slug).catch(() => null))?.id ?? null;
+    }
+    // Installation-wide actions (a reset link) belong to no organization's log.
+    if (!organizationId) return;
+    const b = await body(c);
+    // What it acts on: named in the path, or for something new, its name or email.
+    const named = typeof b['name'] === 'string' ? b['name'] : typeof b['email'] === 'string' ? b['email'] : '';
+    await audit(db, {
+      organizationId,
+      teamId,
+      actorId: s.userId,
+      action: found.action,
+      target: found.target || named || found.team || found.org || '',
+      details: redact(b) as Record<string, unknown>,
+    });
+  });
 
   /** Runs a handler with a session, mapping errors to answers. */
   const guarded = (handler: (c: Ctx, s: NonNullable<ReturnType<typeof session>>) => Promise<Response>) => async (c: Ctx) => {
@@ -368,6 +404,31 @@ export function adminRoutes(app: ApiApp, services: PlatformServices, options: Ad
         invitations: await listInvitations(db, { teamId: team.id }),
         mail: Boolean(options.mailer),
       });
+    }),
+  );
+
+  // The audit log: an organization's for its admins, a team's for its leads.
+  const auditQuery = (c: Ctx) => {
+    const before = Number(c.req.query('before'));
+    return Number.isInteger(before) && before > 0 ? before : undefined;
+  };
+
+  app.get(
+    '/api/admin/orgs/:org/audit',
+    guarded(async (c, s) => {
+      const org = await managedOrganization(c, s.userId);
+      const teamParam = c.req.query('team');
+      const team = teamParam ? await findTeam(db, `${org.slug}/${teamParam}`).catch(() => null) : null;
+      if (teamParam && !team) throw new UserError(NOT_FOUND, 'not_found');
+      return c.json(await listAudit(db, { organizationId: org.id, teamId: team?.id, before: auditQuery(c) }));
+    }),
+  );
+
+  app.get(
+    '/api/admin/teams/:org/:team/audit',
+    guarded(async (c, s) => {
+      const team = await managedTeam(c, s.userId);
+      return c.json(await listAudit(db, { organizationId: team.organizationId, teamId: team.id, before: auditQuery(c) }));
     }),
   );
 

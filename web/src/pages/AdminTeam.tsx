@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useCallback, useState, type FormEvent } from 'react';
 import { admin, type Delivery, type Invitation, type Me, type Role, type TeamAdmin } from '../api';
 import { currentLanguage, relativeTime, t, type MessageKey } from '../i18n';
 import { Link, navigate, useLocation } from '../router';
@@ -6,9 +6,10 @@ import { DeliveryNote, ErrorText, formatDate, useAction, useLoad } from '../ui';
 import { AssistantUsage } from './AdminAssistant';
 import { Guides } from './AdminGuides';
 import { Datasets } from './AdminDatasets';
+import { AuditLog } from './AdminAudit';
 
 const ROLES: Role[] = ['lead', 'editor', 'viewer'];
-const TABS = ['members', 'areas', 'connections', 'datasets', 'plugins', 'guides'] as const;
+const TABS = ['members', 'areas', 'connections', 'datasets', 'plugins', 'guides', 'activity'] as const;
 type Tab = (typeof TABS)[number];
 
 /** A team's administration: members, areas, connections, plugins and the assistant's guides. */
@@ -16,6 +17,7 @@ export function AdminTeam({ team, me, onChanged }: { team: string; me: Me; onCha
   const { query } = useLocation();
   const tab: Tab = (TABS as readonly string[]).includes(query.get('tab') ?? '') ? (query.get('tab') as Tab) : 'members';
   const { data, error, reload } = useLoad(() => admin.team(team), [team]);
+  const teamAudit = useCallback((before?: number) => admin.teamAudit(team, before), [team]);
 
   if (error) return <div className="empty">{error}</div>;
   if (!data) return <div className="center muted">{t('app.loading')}</div>;
@@ -62,6 +64,7 @@ export function AdminTeam({ team, me, onChanged }: { team: string; me: Me; onCha
       {tab === 'datasets' && <Datasets team={team} data={data} reload={reload} />}
       {tab === 'plugins' && <Plugins team={team} data={data} reload={reload} />}
       {tab === 'guides' && <Guides team={team} data={data} reload={reload} />}
+      {tab === 'activity' && <AuditLog load={teamAudit} showTeam={false} title={t('team.tab.activity')} />}
     </section>
   );
 }

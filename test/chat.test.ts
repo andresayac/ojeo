@@ -641,6 +641,18 @@ describe('spending', () => {
     await world.db.query('DELETE FROM ai_usage WHERE conversation_id = $1', [c]);
   });
 
+  it('records each question to the assistant and the tools it used in the audit log', async () => {
+    const rows = await world.db.query<{ action: string; details: { question: string; tools: Record<string, number>; usd: number } }>(
+      "SELECT action, details FROM audit_log WHERE action IN ('ai.question', 'ai.analysis') ORDER BY id",
+    );
+    expect(rows.length).toBeGreaterThan(5);
+    expect(rows.some((r) => r.action === 'ai.analysis')).toBe(true);
+    const withTools = rows.find((r) => Object.keys(r.details.tools).length > 0)!;
+    expect(withTools.details.question.length).toBeGreaterThan(0);
+    expect(Object.values(withTools.details.tools).every((n) => n >= 1)).toBe(true);
+    expect(typeof withTools.details.usd).toBe('number');
+  });
+
   it('refuses requests too large to read', async () => {
     const big = await ana.req('POST', `/api/chat/${conversation}/messages`, { text: 'x'.repeat(1_100_000) });
     expect(big.status).toBe(413);

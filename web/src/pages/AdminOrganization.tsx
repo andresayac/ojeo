@@ -1,14 +1,16 @@
-import { useState, type FormEvent } from 'react';
+import { useCallback, useState, type FormEvent } from 'react';
 import { admin, type Delivery } from '../api';
 import { t } from '../i18n';
 import { Link } from '../router';
 import { DeliveryNote, ErrorText, useAction, useLoad } from '../ui';
 import { PendingInvitations } from './AdminTeam';
 import { AssistantSettings } from './AdminAssistant';
+import { AuditLog } from './AdminAudit';
 
 /** An organization: its admins and its teams. */
 export function AdminOrganization({ org, onChanged }: { org: string; onChanged: () => Promise<void> }) {
   const { data, error, reload } = useLoad(() => admin.organization(org), [org]);
+  const orgAudit = useCallback((before?: number) => admin.organizationAudit(org, before), [org]);
   const [email, setEmail] = useState('');
   const [delivery, setDelivery] = useState<Delivery | null>(null);
   const [teamName, setTeamName] = useState('');
@@ -174,6 +176,7 @@ export function AdminOrganization({ org, onChanged }: { org: string; onChanged: 
       </div>
 
       <AssistantSettings org={org} />
+      <AuditLog load={orgAudit} showTeam title={t('audit.title')} />
     </section>
   );
 }
