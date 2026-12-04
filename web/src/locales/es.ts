@@ -575,6 +575,8 @@ export const errorsEs: Record<string, string> = {
   'guide.invalid_body': 'Escribe las instrucciones de la guía, en {p1} caracteres como mucho.',
   'guide.exists': 'Ya hay una guía «{p1}».',
   'guide.too_many': 'Un equipo puede tener {p1} guías como mucho.',
+  'chat.too_many': 'El asistente ya está respondiendo varias preguntas a la vez. Espera a que termine una.',
+  'request.too_large': 'La petición es demasiado grande (máximo {p1}).',
   'pin.no_column': '{p1} no tiene la columna «{p2}».',
   'pin.chart_columns': 'Un gráfico necesita sus columnas x e y.',
   'pin.no_dataset': 'El dataset «{p1}» ya no existe.',

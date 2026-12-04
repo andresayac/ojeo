@@ -5,7 +5,8 @@ import {
   localhostOriginValidation,
   originValidation,
 } from '@modelcontextprotocol/hono';
-import { Hono } from 'hono';
+import { Hono, type Context } from 'hono';
+import { bodyLimit } from 'hono/body-limit';
 import { authenticate, type Principal } from './auth.js';
 import { apiRoutes, type ApiOptions } from './http/api.js';
 import { staticRoutes } from './http/static.js';
@@ -33,6 +34,9 @@ function principalOf(auth: AuthInfo | undefined): Principal {
   return principal;
 }
 
+export const MCP_BODY_LIMIT = 8 * 1024 * 1024;
+export const API_BODY_LIMIT = 1024 * 1024;
+
 /** HTTP entry point: the MCP endpoint (personal tokens), the web API (sessions), the web app and the dashboard frame. */
 export function createApp(services: McpServices, options: AppOptions) {
   const app = new Hono();
@@ -46,6 +50,12 @@ export function createApp(services: McpServices, options: AppOptions) {
     app.use('*', localhostHostValidation());
     app.use('/mcp', localhostOriginValidation());
   }
+  // Bodies are read whole into memory: a cap keeps one request from exhausting it.
+  // MCP carries whole dashboard documents; the web API only small inputs.
+  const tooLarge = (max: string) => (c: Context) =>
+    c.json({ error: `The request is too large (at most ${max}).`, code: 'request.too_large', params: { p1: max } }, 413);
+  app.use('/mcp', bodyLimit({ maxSize: MCP_BODY_LIMIT, onError: tooLarge('8 MB') }));
+  app.use('/api/*', bodyLimit({ maxSize: API_BODY_LIMIT, onError: tooLarge('1 MB') }));
   const mcp = createMcpHandler((ctx) => buildMcpServer(services, principalOf(ctx.authInfo)), {
     onerror: (err) => console.error('[mcp]', err.message),
   });

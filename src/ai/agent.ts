@@ -6,6 +6,7 @@ import type {
   BetaTool,
   BetaToolResultBlockParam,
   BetaToolUseBlock,
+  BetaUsage,
 } from '@anthropic-ai/sdk/resources/beta/messages/messages';
 import { Client, InMemoryTransport } from '@modelcontextprotocol/client';
 import type { Principal } from '../auth.js';
@@ -75,6 +76,8 @@ export interface StreamHandlers {
   onBlock(kind: 'text' | 'progress' | 'tool', block: { id?: string; name?: string }): void;
   onText(delta: string): void;
   onThinking(delta: string): void;
+  /** The usage so far, as the stream reports it: billed even when the call is stopped or breaks off. */
+  onUsage?(usage: BetaUsage): void;
 }
 
 /** One streamed model call. Replaced by a fake in tests. */
@@ -85,7 +88,20 @@ export function anthropicModel(apiKey: string): ModelCall {
   const client = new Anthropic({ apiKey, maxRetries: 2 });
   return async (params, on, signal) => {
     const stream = client.beta.messages.stream(params, { signal });
+    let usage: BetaUsage | null = null;
     stream.on('streamEvent', (event) => {
+      if (event.type === 'message_start') {
+        usage = { ...event.message.usage };
+        on.onUsage?.(usage);
+        return;
+      }
+      if (event.type === 'message_delta' && usage) {
+        // Counts in message_delta are totals so far; missing ones keep their earlier value.
+        const delta = Object.fromEntries(Object.entries(event.usage).filter(([, v]) => v !== null && v !== undefined));
+        usage = { ...usage, ...delta } as BetaUsage;
+        on.onUsage?.(usage);
+        return;
+      }
       if (event.type !== 'content_block_start') return;
       const block = event.content_block;
       if (block.type === 'text') on.onBlock('text', {});
@@ -304,6 +320,8 @@ export async function runTurn(deps: TurnDeps, input: TurnInput, emit: (e: ChatEv
       }
 
       let message: BetaMessage;
+      /** What the call reported using before it ended, in case it does not finish. */
+      let partial: BetaUsage | null = null;
       try {
         message = await deps.model(
           buildRequest(model, tools, messages, systemPrompt),
@@ -319,11 +337,22 @@ export async function runTurn(deps: TurnDeps, input: TurnInput, emit: (e: ChatEv
             onThinking: (delta) => {
               if (delta) emit({ type: 'progress', delta });
             },
+            onUsage: (u) => {
+              partial = u;
+            },
           },
           signal,
         );
         retries = 0;
       } catch (err) {
+        // A call that was stopped or broke off is still billed for what it used.
+        if (partial) {
+          const cost = costOf(partial, model);
+          spent += cost.usd;
+          await recordUsage(services.db, { organizationId: who.organizationId, teamId: who.teamId, userId: who.userId, conversationId: conv.id, model, cost }).catch(
+            (e: unknown) => console.error('[ai] could not record usage', e),
+          );
+        }
         if (signal.aborted) {
           emit({ type: 'notice', code: 'stopped', message: 'Stopped.' });
           break;

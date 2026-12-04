@@ -30,6 +30,15 @@ const LANGUAGE = /^[a-z]{2}$/;
 
 /** Conversations with a turn running in this process. One turn at a time per conversation. */
 const running = new Set<string>();
+/** Turns running now, per person and per team: each one may spend before the monthly limit is checked again. */
+const runningBy = new Map<string, number>();
+export const MAX_TURNS_PER_PERSON = 2;
+export const MAX_TURNS_PER_TEAM = 6;
+const bump = (key: string, by: number) => {
+  const n = (runningBy.get(key) ?? 0) + by;
+  if (n > 0) runningBy.set(key, n);
+  else runningBy.delete(key);
+};
 
 /** A row of values from the browser: plain values only, short, few. */
 function rowFrom(value: unknown): Record<string, unknown> | undefined {
@@ -182,8 +191,15 @@ export function chatRoutes(app: ApiApp, services: McpServices, options: ChatApiO
     try {
       const conversations = new Conversations(db, ctx.who);
       const conv = await conversations.get(c.req.param('id'));
+      // The dashboard it was about, while the person can still see it.
       const slug = conv.dashboard_id
-        ? ((await db.query<{ slug: string }>('SELECT slug FROM dashboards WHERE id = $1', [conv.dashboard_id]))[0]?.slug ?? null)
+        ? ((
+            await db.query<{ slug: string }>(
+              `SELECT slug FROM dashboards WHERE id = $1 AND team_id = $2
+                 AND (owner_id = $3 OR (visibility = 'team' AND (published_version IS NOT NULL OR $4 <> 'viewer')))`,
+              [conv.dashboard_id, ctx.who.teamId, ctx.who.userId, ctx.who.role],
+            )
+          )[0]?.slug ?? null)
         : null;
       return c.json({
         id: conv.id,
@@ -274,6 +290,14 @@ export function chatRoutes(app: ApiApp, services: McpServices, options: ChatApiO
     let conv;
     let model: ModelCall;
     let context: string | undefined;
+    let claimed: string | null = null;
+    const release = () => {
+      if (!claimed) return;
+      running.delete(claimed);
+      bump(`u:${ctx.who.userId}`, -1);
+      bump(`t:${ctx.who.teamId}`, -1);
+      claimed = null;
+    };
     const b = await body(c);
     const text = (str(b, 'text') ?? '').trim();
     try {
@@ -283,16 +307,24 @@ export function chatRoutes(app: ApiApp, services: McpServices, options: ChatApiO
         throw new UserError(`The message is too long (at most ${MAX_MESSAGE_CHARS} characters).`, 'invalid', 'chat.too_long', { max: MAX_MESSAGE_CHARS });
       }
       if (running.has(conv.id)) throw new UserError('The assistant is still answering in this conversation.', 'invalid', 'chat.busy');
+      if ((runningBy.get(`u:${ctx.who.userId}`) ?? 0) >= MAX_TURNS_PER_PERSON || (runningBy.get(`t:${ctx.who.teamId}`) ?? 0) >= MAX_TURNS_PER_TEAM) {
+        throw new UserError('The assistant is already answering several questions at once. Wait for one to finish.', 'invalid', 'chat.too_many');
+      }
+      // Claimed before any wait, so the same conversation cannot run twice.
+      running.add(conv.id);
+      claimed = conv.id;
+      bump(`u:${ctx.who.userId}`, 1);
+      bump(`t:${ctx.who.teamId}`, 1);
       const creds = await aiCredentials(db, services.pool.box, ctx.who.organizationId);
       if (!creds) throw new UserError('The assistant is not set up for this organization.', 'invalid', 'ai.not_configured');
       model = (options.model ?? anthropicModel)(creds.apiKey);
       const message = contextMessage(await resolveContext(ctx.who, b['context']));
       context = message !== conv.last_context ? message : undefined;
     } catch (err) {
+      release();
       return fail(c, err);
     }
 
-    running.add(conv.id);
     const controller = new AbortController();
     c.header('X-Accel-Buffering', 'no');
     return streamSSE(
@@ -311,12 +343,12 @@ export function chatRoutes(app: ApiApp, services: McpServices, options: ChatApiO
             controller.signal,
           );
         } finally {
-          running.delete(conv.id);
+          release();
           await queue;
         }
       },
       async (err, stream) => {
-        running.delete(conv.id);
+        release();
         console.error('[chat]', err);
         await stream.writeSSE({ event: 'error', data: JSON.stringify({ type: 'error', code: 'ai.failed', message: 'The assistant stopped because of an unexpected error.' }) });
       },

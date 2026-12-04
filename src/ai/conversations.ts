@@ -251,9 +251,11 @@ export class Conversations {
               min(c.from_version) AS from_version, max(c.to_version) AS to_version, bool_or(c.undone) AS undone
          FROM conversation_changes c JOIN dashboards d ON d.id = c.dashboard_id
         WHERE c.conversation_id = $1 AND d.team_id = $2
+          -- Only dashboards the person can still edit: access may have changed since.
+          AND (d.owner_id = $3 OR (d.visibility = 'team' AND $4 <> 'viewer'))
         GROUP BY c.turn, c.dashboard_id, d.slug, d.title, d.draft_version
         ORDER BY c.turn, d.slug`,
-      [id, this.#who.teamId],
+      [id, this.#who.teamId, this.#who.userId, this.#who.role],
     );
     const out: ({ turn: number; dashboardId: string } & TurnChange)[] = [];
     for (const r of rows) {

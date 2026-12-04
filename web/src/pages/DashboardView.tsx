@@ -963,8 +963,13 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
                 },
                 cleared: () => setSelection(null),
                 stopped: () => setSelecting(false),
-                edit: applyEdit,
-                key: (k) => (k === 'undo' ? undo() : redo()),
+                // Only while the person edits the draft: the frame cannot start edits on its own.
+                edit: (e) => {
+                  if (editing && dash.version.kind === 'draft' && dash.can_edit) applyEdit(e);
+                },
+                key: (k) => {
+                  if (dash.can_edit && keys.current.active) (k === 'undo' ? undo : redo)();
+                },
               }}
             />
           </div>
