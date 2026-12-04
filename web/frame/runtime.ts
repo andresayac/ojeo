@@ -59,6 +59,8 @@ interface RenderMessage {
   currency?: string;
   /** The data is still on its way: draw the page's blocks with placeholders where the data goes. */
   skeleton?: boolean;
+  /** The version of the dashboard being drawn; edits made on it carry it back. */
+  rev?: number;
 }
 
 /** A data point inside a component: a table cell, a bar. */
@@ -1023,8 +1025,11 @@ function markPicked(scroll: boolean) {
   if (scroll && found) toParent({ type: 'focus', top: found.getBoundingClientRect().top + window.scrollY });
 }
 
+/** The dashboard version on screen: an edit names it, so the parent can tell an edit of an older drawing. */
+let shownRev: number | undefined;
+
 function sendEdit(edit: Record<string, unknown>) {
-  toParent({ type: 'edit', edit });
+  toParent({ type: 'edit', edit, ...(shownRev !== undefined ? { rev: shownRev } : {}) });
 }
 
 /** Fixed text: no data in it, no other elements, not repeated by a loop. */
@@ -1147,8 +1152,13 @@ function showDrop(target: HTMLElement | null, placeAt: 'before' | 'after') {
   }
 }
 
+/** Ends the drag under way: drops the block (true) or leaves everything as it was (false). */
+let endDrag: ((drop: boolean) => void) | null = null;
+
 function startDrag(e: PointerEvent, block: HTMLElement) {
+  if (e.button !== 0) return;
   e.preventDefault();
+  endDrag?.(false);
   dragging = { block, target: null, place: 'after' };
   block.classList.add('pt-dragging');
   document.documentElement.classList.add('pt-drag-active');
@@ -1159,25 +1169,35 @@ function startDrag(e: PointerEvent, block: HTMLElement) {
     dragging.place = at?.place ?? 'after';
     showDrop(dragging.target, dragging.place);
   };
-  const up = () => {
+  const end = (drop: boolean) => {
     document.removeEventListener('pointermove', move);
     document.removeEventListener('pointerup', up);
+    document.removeEventListener('pointercancel', cancel);
     document.documentElement.classList.remove('pt-drag-active');
     block.classList.remove('pt-dragging');
     if (dropLine) dropLine.hidden = true;
     const d = dragging;
     dragging = null;
-    if (d?.target) {
+    endDrag = null;
+    // A drawing that arrived meanwhile has other blocks: the drop no longer means anything.
+    if (drop && d?.target && block.isConnected && d.target.isConnected) {
       sendEdit({ op: 'move', block: block.getAttribute('data-block'), target: d.target.getAttribute('data-block'), place: d.place });
     }
   };
+  const up = () => end(true);
+  // The browser took the pointer (a scroll, a system gesture): nothing moves.
+  const cancel = () => end(false);
+  endDrag = end;
   document.addEventListener('pointermove', move);
   document.addEventListener('pointerup', up);
+  document.addEventListener('pointercancel', cancel);
 }
 
 function startTyping(el: HTMLElement) {
   if (typing?.el === el) return;
   finishTyping(true);
+  // Finishing the earlier text may have drawn a waiting update: this element is gone.
+  if (!el.isConnected) return;
   typing = { el, node: Number(el.getAttribute(NODE)), before: el.textContent ?? '' };
   try {
     el.contentEditable = 'plaintext-only';
@@ -1240,11 +1260,14 @@ document.addEventListener(
     e.preventDefault();
     e.stopPropagation();
     e.stopImmediatePropagation();
+    let block = target.closest<HTMLElement>('.pt-block');
+    const name = block?.getAttribute('data-block') ?? null;
     const text = target.closest(`[${NODE}]`);
     if (text && canType(text)) startTyping(text);
     else finishTyping(true);
+    // Finishing a text may have drawn a waiting update: the block is the new one of the same name.
+    if (block && !block.isConnected) block = blocks().find((b) => b.getAttribute('data-block') === name) ?? null;
     // On touch screens there is no hover: a tap shows the block's bar.
-    const block = target.closest<HTMLElement>('.pt-block');
     if (block) {
       showBar(block);
       picked = block.getAttribute('data-block');
@@ -1255,10 +1278,22 @@ document.addEventListener(
   true,
 );
 
+/** Fields whose keys belong to what is typed in them: Ctrl+Z there undoes the typing, not the dashboard. */
+function isField(target: EventTarget | null): boolean {
+  return target instanceof HTMLElement && (target.isContentEditable || Boolean(target.closest('input, select, textarea')));
+}
+
 document.addEventListener(
   'keydown',
   (e) => {
+    if (dragging && e.key === 'Escape') {
+      e.preventDefault();
+      endDrag?.(false);
+      return;
+    }
     if (typing) {
+      // While an input method composes a character, Enter and Escape belong to it.
+      if (e.isComposing || e.keyCode === 229) return;
       if (e.key === 'Enter' && !e.shiftKey) {
         e.preventDefault();
         finishTyping(true);
@@ -1268,7 +1303,15 @@ document.addEventListener(
       }
       return;
     }
-    if (!editing) return;
+    // In selection and edit mode a click on a figure never opens its detail list; nor do Enter and Space.
+    if ((selecting || editing) && (e.key === 'Enter' || e.key === ' ') && e.target instanceof Element && e.target.closest('.pt-drill')) {
+      e.preventDefault();
+      e.stopPropagation();
+      e.stopImmediatePropagation();
+      if (selecting) select(e.target);
+      return;
+    }
+    if (!editing || isField(e.target)) return;
     const mod = e.ctrlKey || e.metaKey;
     if (mod && e.key.toLowerCase() === 'z') {
       e.preventDefault();
@@ -1370,9 +1413,14 @@ function render(msg: RenderMessage) {
   hoverBox = null;
   selectBox = null;
   typing = null;
+  // A drag under way was over the old blocks: it ends without moving anything.
+  endDrag?.(false);
+  dragging = null;
+  document.documentElement.classList.remove('pt-drag-active');
   bar = null;
   barBlock = null;
   dropLine = null;
+  shownRev = typeof msg.rev === 'number' && Number.isFinite(msg.rev) ? msg.rev : undefined;
   const mode = msg.theme === 'dark' ? 'dark' : 'light';
   shownMode = mode;
   shownLook = cleanLook(msg.look);
