@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { createHash } from 'node:crypto';
 import type { Hono } from 'hono';
 import { createApp } from '../src/app.js';
 import { Dashboards } from '../src/dashboards/service.js';
@@ -172,15 +173,30 @@ describe('frame and plugin files', () => {
     expect(csp).toContain("default-src 'none'");
     expect(csp).toContain("connect-src 'none'");
     expect(csp).toContain('sandbox allow-scripts');
-    // Scripts are allowed by address only: code in the frame cannot add a script from elsewhere.
-    const scripts = /script-src ([^;]*)/.exec(csp)?.[1]?.split(' ') ?? [];
-    expect(scripts.map((s) => new URL(s).pathname)).toEqual([
+    // Scripts are allowed by the hash of their text, and by address for the fallback:
+    // code in the frame cannot add a script from anywhere else.
+    const sources = /script-src ([^;]*)/.exec(csp)?.[1]?.split(' ') ?? [];
+    const addresses = sources.filter((s) => s.startsWith('http'));
+    expect(addresses.map((s) => new URL(s).pathname)).toEqual([
       '/static/vendor/echarts.min.js',
       '/static/frame/frame.js',
       '/plugins/core/index.js',
       '/plugins/funnel/index.js',
     ]);
+    expect(sources.every((s) => s.startsWith('http') || /^'sha256-[A-Za-z0-9+/=]+'$/.test(s))).toBe(true);
     expect(csp).not.toContain('nonce-');
+    expect(/script-src[^;]*'unsafe-inline'/.test(csp)).toBe(false);
+    // The bootstrap, the only inline script, is the one the policy names.
+    const inline = [...res.text.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]!);
+    expect(inline).toHaveLength(1);
+    expect(sources).toContain(`'sha256-${createHash('sha256').update(inline[0]!).digest('base64')}'`);
+    // The list the bootstrap reads names each script with its version; the versioned
+    // address is kept for good, and its text has the hash the policy allows.
+    const list = JSON.parse(/<script type="application\/json" id="pt-scripts">([^<]*)<\/script>/.exec(res.text)![1]!) as { src: string; v: string }[];
+    const echarts = list.find((x) => x.src === '/static/vendor/echarts.min.js')!;
+    const served = await new Browser().req('GET', `${echarts.src}?v=${echarts.v}`);
+    expect(served.headers.get('cache-control')).toContain('immutable');
+    expect(sources).toContain(`'sha256-${createHash('sha256').update(served.text).digest('base64')}'`);
     expect(res.text).toContain('/plugins/core/index.js');
     expect(res.text).toContain('/plugins/funnel/index.js');
     expect(res.text).not.toContain('etc');

@@ -61,6 +61,7 @@ import { downloadDataUrl, ExportMenu, exportName } from './exportPage';
 import { LookPicker } from './LookPicker';
 import { kindOf, SelectionCard, selectionLabel } from './SelectionCard';
 import { HistoryPanel } from './HistoryPanel';
+import { answerScriptRequest } from '../frameScripts';
 import { plural, relativeTime, t, type MessageKey } from '../i18n';
 import { Link, useLocation, useNavigate } from '../router';
 import { useTab, useTabActive, useTabTitle } from '../tabs';
@@ -351,6 +352,7 @@ export function DashboardFrame({
       if (!ref.current || event.source !== ref.current.contentWindow) return;
       const msg = event.data as Record<string, unknown> | null;
       if (!msg || typeof msg !== 'object') return;
+      if (answerScriptRequest(msg, ref.current.contentWindow!)) return;
       const type = msg['type'];
       const mode = modes.current;
       if (type === 'ready') setReady(true);

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { readFile, stat } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { dirname, extname, join, resolve, sep } from 'node:path';
@@ -54,6 +55,8 @@ interface Cached {
   size: number;
   etag: string;
   raw: Buffer;
+  /** For scripts: the hash a Content-Security-Policy names it by (of its text, without a byte order mark). */
+  sha256: string;
   br?: Promise<Buffer>;
   gzip?: Promise<Buffer>;
 }
@@ -75,7 +78,14 @@ async function load(file: string): Promise<Cached | null> {
   const hit = files.get(file);
   if (hit && hit.mtimeMs === info.mtimeMs && hit.size === info.size) return hit;
   const raw = await readFile(file);
-  const cached: Cached = { mtimeMs: info.mtimeMs, size: info.size, etag: `W/"${info.size.toString(36)}-${Math.floor(info.mtimeMs).toString(36)}"`, raw };
+  const text = raw[0] === 0xef && raw[1] === 0xbb && raw[2] === 0xbf ? raw.subarray(3) : raw;
+  const cached: Cached = {
+    mtimeMs: info.mtimeMs,
+    size: info.size,
+    etag: `W/"${info.size.toString(36)}-${Math.floor(info.mtimeMs).toString(36)}"`,
+    raw,
+    sha256: createHash('sha256').update(text).digest('base64'),
+  };
   files.set(file, cached);
   return cached;
 }
@@ -123,6 +133,9 @@ async function sendFile(c: Context, root: string, relative: string, headers: Rec
 // fonts need CORS; none of these files carries anything private.
 const PUBLIC_ASSET = { 'access-control-allow-origin': '*', 'cross-origin-resource-policy': 'cross-origin', 'content-security-policy': FILE_CSP };
 
+/** Cache rule for a file whose address names its version (?v=…): it never changes, so it is kept for good. */
+const versioned = (c: Context, otherwise: string) => (c.req.query('v') ? 'public, max-age=31536000, immutable' : otherwise);
+
 /** A file name with a content hash in it (Vite's name-HASH.ext): it never changes. */
 const HASHED = /-[A-Za-z0-9_-]{8,}\.[a-z0-9]+$/;
 
@@ -138,6 +151,50 @@ const APP_CSP = [
   "form-action 'self'",
   "frame-ancestors 'none'",
 ].join('; ');
+
+/**
+ * The frame's first script: it asks the parent for the scripts' text and runs
+ * them in order, or loads them by address when no text comes, then says the
+ * frame is ready. Kept small and fixed: the policy allows it by its hash.
+ */
+const BOOT = `(function () {
+  var list = JSON.parse(document.getElementById('pt-scripts').textContent);
+  var started = false;
+  window.__ptBoot = true;
+  function ready() { window.parent.postMessage({ type: 'ready' }, '*'); }
+  function fromText(texts) {
+    for (var i = 0; i < texts.length; i++) {
+      var s = document.createElement('script');
+      s.textContent = texts[i];
+      document.head.appendChild(s);
+    }
+    ready();
+  }
+  function byAddress(i) {
+    if (i >= list.length) return ready();
+    var s = document.createElement('script');
+    s.src = list[i].src;
+    s.onload = s.onerror = function () { byAddress(i + 1); };
+    document.head.appendChild(s);
+  }
+  function onMessage(e) {
+    var d = e.data;
+    if (e.source !== window.parent || !d || d.type !== 'scripts' || started) return;
+    if (!Array.isArray(d.texts) || d.texts.length !== list.length) return;
+    started = true;
+    window.removeEventListener('message', onMessage);
+    fromText(d.texts);
+  }
+  window.addEventListener('message', onMessage);
+  window.parent.postMessage({ type: 'scripts-needed', scripts: list }, '*');
+  setTimeout(function () {
+    if (started) return;
+    started = true;
+    window.removeEventListener('message', onMessage);
+    byAddress(0);
+  }, 3000);
+})();`;
+const BOOT_HASH = `sha256-${createHash('sha256').update(BOOT).digest('base64')}`;
 
 export function staticRoutes(app: Hono, plugins: PluginRegistry) {
   const echarts = echartsFile();
@@ -155,13 +212,13 @@ export function staticRoutes(app: Hono, plugins: PluginRegistry) {
     const res = await sendFile(c, join(WEB_DIR, 'frame'), relative, {
       ...PUBLIC_ASSET,
       // Fonts carry a hash in their name; frame.js and frame.css keep theirs and are checked each time.
-      'cache-control': HASHED.test(relative) ? 'public, max-age=31536000, immutable' : 'no-cache',
+      'cache-control': HASHED.test(relative) ? 'public, max-age=31536000, immutable' : versioned(c, 'no-cache'),
     });
     return res ?? c.notFound();
   });
 
   app.get('/static/vendor/echarts.min.js', async (c) => {
-    const res = await sendFile(c, dirname(echarts), 'echarts.min.js', { ...PUBLIC_ASSET, 'cache-control': 'public, max-age=86400' });
+    const res = await sendFile(c, dirname(echarts), 'echarts.min.js', { ...PUBLIC_ASSET, 'cache-control': versioned(c, 'public, max-age=86400') });
     return res ?? new Response('Not found', { status: 404 });
   });
 
@@ -171,7 +228,7 @@ export function staticRoutes(app: Hono, plugins: PluginRegistry) {
     const plugin = plugins.get(name);
     const file = plugin ? plugins.file(name, relative) : undefined;
     if (!plugin || !file || !PLUGIN_FILES.has(extname(relative).toLowerCase())) return c.notFound();
-    const res = await sendFile(c, plugin.dir, relative, { ...PUBLIC_ASSET, 'cache-control': 'no-cache' });
+    const res = await sendFile(c, plugin.dir, relative, { ...PUBLIC_ASSET, 'cache-control': versioned(c, 'no-cache') });
     return res ?? c.notFound();
   });
 
@@ -180,22 +237,38 @@ export function staticRoutes(app: Hono, plugins: PluginRegistry) {
    * sandbox="allow-scripts", so it runs in an opaque origin: no cookies, no
    * session, no network. The parent page sends it the page and its data.
    *
-   * Scripts are allowed by address, not by a nonce: code running in the frame
-   * (a plugin's) cannot add a script from anywhere else, which a nonce it can
-   * read would let it do.
+   * Its scripts (the chart library, the frame's script, the plugins) come from
+   * the parent page too: a frame with an opaque origin cannot use the browser's
+   * cache, so loading them by address downloaded about a megabyte on every
+   * view. The parent fetches each script once, from its own cache, and posts
+   * the text; the frame runs it. The policy allows each script by the hash of
+   * its text, so only these exact files run, and code in the frame (a
+   * plugin's) cannot add a script of its own. When no text arrives (a page of
+   * an older version of the app), the frame loads the same files by address.
    */
   app.get('/frame', async (c) => {
     const requested = (c.req.query('plugins') ?? '').split(',').filter((n) => plugins.get(n));
     const names = [...new Set(['core', ...requested])].filter((n) => plugins.get(n));
     const origin = new URL(c.req.url).origin;
-    const sources = [
-      '/static/vendor/echarts.min.js',
-      '/static/frame/frame.js',
-      ...names.map((n) => `/plugins/${n}/${plugins.get(n)!.entry}`),
+    const files = [
+      { src: '/static/vendor/echarts.min.js', file: echarts },
+      { src: '/static/frame/frame.js', file: join(WEB_DIR, 'frame', 'frame.js') },
+      ...names.map((n) => ({ src: `/plugins/${n}/${plugins.get(n)!.entry}`, file: plugins.file(n, plugins.get(n)!.entry) })),
     ];
+    const scripts: { src: string; v: string; sha256: string | null }[] = [];
+    for (const f of files) {
+      const cached = f.file ? await load(f.file) : null;
+      // The version in the address is the hash itself, made safe for a URL. A file
+      // that is missing (an app not built yet) stays listed, so the error is visible.
+      scripts.push(
+        cached
+          ? { src: f.src, v: cached.sha256.slice(0, 16).replace(/\+/g, '-').replace(/\//g, '_'), sha256: cached.sha256 }
+          : { src: f.src, v: 'missing', sha256: null },
+      );
+    }
     const csp = [
       "default-src 'none'",
-      `script-src ${sources.map((s) => origin + s).join(' ')}`,
+      `script-src '${BOOT_HASH}' ${scripts.flatMap((x) => (x.sha256 ? [`'sha256-${x.sha256}'`] : [])).join(' ')} ${scripts.map((x) => origin + x.src).join(' ')}`,
       `style-src 'unsafe-inline' ${origin}`,
       `font-src ${origin}`,
       'img-src data: blob:',
@@ -205,7 +278,7 @@ export function staticRoutes(app: Hono, plugins: PluginRegistry) {
       "frame-ancestors 'self'",
       'sandbox allow-scripts',
     ].join('; ');
-    const scripts = sources.map((src) => `<script src="${src}"></script>`).join('\n');
+    const list = JSON.stringify(scripts.map(({ src, v }) => ({ src, v }))).replace(/</g, '\\u003c');
     const css = (await load(join(WEB_DIR, 'frame', 'frame.css'))) ? '<link rel="stylesheet" href="/static/frame/frame.css">' : '';
     const html = `<!doctype html>
 <html lang="en">
@@ -214,7 +287,8 @@ export function staticRoutes(app: Hono, plugins: PluginRegistry) {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Dashboard</title>
 ${css}
-${scripts}
+<script type="application/json" id="pt-scripts">${list}</script>
+<script>${BOOT}</script>
 </head>
 <body></body>
 </html>`;

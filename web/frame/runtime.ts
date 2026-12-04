@@ -1781,4 +1781,8 @@ function applyRender(msg: RenderMessage) {
   }
 }
 
-window.addEventListener('DOMContentLoaded', () => window.parent.postMessage({ type: 'ready' }, '*'));
+// Started by the frame's bootstrap (scripts posted by the parent), which says
+// "ready" itself once every script ran; loaded by address, it says so here.
+if (!(window as unknown as { __ptBoot?: boolean }).__ptBoot) {
+  window.addEventListener('DOMContentLoaded', () => window.parent.postMessage({ type: 'ready' }, '*'));
+}

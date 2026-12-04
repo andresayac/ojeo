@@ -6,6 +6,7 @@ import { useTabActive } from '../tabs';
 import { currentLanguage, t, type MessageKey } from '../i18n';
 import { compare, parseCondition } from '../../../src/shared/template';
 import { CopyButton, ErrorText, Icon, useDialogFocus } from '../ui';
+import { answerScriptRequest } from '../frameScripts';
 
 /**
  * An analysis answer: the conclusion, findings with how sure they are and the
@@ -98,6 +99,7 @@ function VisualFrame({
     const onMessage = (event: MessageEvent) => {
       if (!ref.current || event.source !== ref.current.contentWindow) return;
       const msg = event.data as { type?: string; height?: unknown } | null;
+      if (answerScriptRequest(msg, ref.current.contentWindow!)) return;
       if (msg?.type === 'ready') setReady(true);
       if (msg?.type === 'height' && typeof msg.height === 'number') setHeight(Math.min(Math.max(msg.height, 80), wide ? 4000 : 900));
     };
