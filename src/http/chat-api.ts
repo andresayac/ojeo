@@ -97,7 +97,8 @@ export function chatRoutes(app: ApiApp, services: McpServices, options: ChatApiO
     if (LANGUAGE.test(language)) context.language = language;
     const name = typeof r['dashboard'] === 'string' ? r['dashboard'] : '';
     if (name) {
-      const kind = r['version'] === 'draft' ? 'draft' : r['version'] === 'published' ? 'published' : undefined;
+      const v = r['version'];
+      const kind = v === 'draft' || v === 'published' ? v : typeof v === 'number' && Number.isInteger(v) ? v : undefined;
       try {
         const d = await new Dashboards(services, who).get(name, kind);
         const versions = await db.query<{ draft_version: number; published_version: number | null }>(

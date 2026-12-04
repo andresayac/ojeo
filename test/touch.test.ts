@@ -131,6 +131,39 @@ describe('editing in the web app', () => {
     expect((await req('POST', '/api/dashboards/sales/revert', { version: now, base_version: now })).json.code).toBe('dashboard.stale');
   });
 
+  it('lists the versions with who saved each, how, and what it changed', async () => {
+    const d = await draft();
+    const h = await req('GET', '/api/dashboards/sales/versions');
+    expect(h.status).toBe(200);
+    expect(h.json.draft).toBe(d.version.number);
+    expect(h.json.published).toBeNull();
+    const numbers = h.json.versions.map((v: { number: number }) => v.number);
+    expect(numbers[0]).toBe(d.version.number);
+    expect(numbers.at(-1)).toBe(1);
+    expect([...numbers].sort((x: number, y: number) => y - x)).toEqual(numbers);
+    const first = h.json.versions.at(-1);
+    expect(first).toMatchObject({ number: 1, author: 'Ana', source: 'mcp' });
+    expect(first.changes.added).toEqual(['Summary', 'By campaign', 'Detail']);
+    const second = h.json.versions.at(-2);
+    expect(second).toMatchObject({ number: 2, source: 'web' });
+    expect(second.changes).toEqual({ added: [], changed: ['Summary'], removed: [], settings: false });
+  });
+
+  it('shows an earlier version, with its data, to editors only', async () => {
+    const old = await req('GET', '/api/dashboards/sales?version=1');
+    expect(old.status).toBe(200);
+    expect(old.json.version).toMatchObject({ kind: 'history', number: 1 });
+    expect(old.json.doc.html).toBe(sampleDashboard().html);
+    expect(old.json.frame_html).toContain('data-pt-node');
+    expect((await req('GET', '/api/dashboards/sales/data?version=1')).status).toBe(200);
+    const latest = (await draft()).version.number;
+    expect((await req('GET', `/api/dashboards/sales?version=${latest}`)).json.version.kind).toBe('draft');
+    expect((await req('GET', `/api/dashboards/sales?version=${latest + 1}`)).status).toBe(404);
+    const luis = await signIn('luis@demo.com');
+    expect((await req('GET', '/api/dashboards/sales/versions', undefined, luis)).status).toBe(404);
+    expect((await req('GET', '/api/dashboards/sales?version=1', undefined, luis)).status).toBe(404);
+  });
+
   it('refuses edits from people who cannot edit, and malformed ones', async () => {
     const luis = await signIn('luis@demo.com');
     const d = await draft();

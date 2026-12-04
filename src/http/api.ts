@@ -10,7 +10,7 @@ import {
   readPasswordReset,
   resetPassword,
 } from '../access.js';
-import { Dashboards, type VersionKind, type Visibility } from '../dashboards/service.js';
+import { Dashboards, type VersionRef, type Visibility } from '../dashboards/service.js';
 import { resetMail, trySend, type Mailer } from '../mail.js';
 import { openSession, readSession, SESSION_COOKIE, signIn, signOut, switchTeam, type Session } from '../sessions.js';
 import type { checkApiKey } from '../ai/agent.js';
@@ -205,9 +205,8 @@ export function apiRoutes(root: Hono, services: McpServices, options: ApiOptions
   app.get('/api/dashboards/:name', async (c) => {
     const ctx = withTeam(c);
     if (ctx.error) return ctx.error;
-    const v = c.req.query('version');
     try {
-      const dashboard = await ctx.dashboards.get(c.req.param('name'), v === 'draft' || v === 'published' ? v : undefined);
+      const dashboard = await ctx.dashboards.get(c.req.param('name'), versionOf(c.req.query('version')));
       return c.json({
         ...dashboard,
         // The page as the frame draws it: every element numbered, so a selection can name it.
@@ -220,6 +219,10 @@ export function apiRoutes(root: Hono, services: McpServices, options: ApiOptions
     }
   });
 
+  /** draft, published, or an earlier version by number. */
+  const versionOf = (v: string | undefined): VersionRef | undefined =>
+    v === 'draft' || v === 'published' ? v : v && /^\d{1,6}$/.test(v) ? Number(v) : undefined;
+
   /** Splits a data request's query: filter values, detail-list inputs (in.NAME) and options. */
   const dataQuery = (c: Ctx) => {
     const { version, fresh, tab, ...rest } = c.req.queries();
@@ -229,9 +232,8 @@ export function apiRoutes(root: Hono, services: McpServices, options: ApiOptions
       if (key.startsWith('in.')) inputs[key.slice(3)] = list[0] ?? '';
       else values[key] = list;
     }
-    const v = version?.[0];
     return {
-      kind: (v === 'draft' || v === 'published' ? v : undefined) as VersionKind | undefined,
+      kind: versionOf(version?.[0]),
       fresh: fresh?.[0] === '1',
       tab: tab?.[0],
       values,
@@ -304,13 +306,23 @@ export function apiRoutes(root: Hono, services: McpServices, options: ApiOptions
     }
   });
 
+  /** The versions of a dashboard and what each changed. */
+  app.get('/api/dashboards/:name/versions', async (c) => {
+    const ctx = withTeam(c);
+    if (ctx.error) return ctx.error;
+    try {
+      return c.json(await ctx.dashboards.history(c.req.param('name')));
+    } catch (err) {
+      return fail(c, err);
+    }
+  });
+
   /** Where a data source comes from: its dataset, parameters and query. */
   app.get('/api/dashboards/:name/sources/:source', async (c) => {
     const ctx = withTeam(c);
     if (ctx.error) return ctx.error;
-    const v = c.req.query('version');
     try {
-      return c.json(await ctx.dashboards.sourceInfo(c.req.param('name'), v === 'draft' || v === 'published' ? v : undefined, c.req.param('source')));
+      return c.json(await ctx.dashboards.sourceInfo(c.req.param('name'), versionOf(c.req.query('version')), c.req.param('source')));
     } catch (err) {
       return fail(c, err);
     }

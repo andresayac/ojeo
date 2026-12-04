@@ -76,7 +76,7 @@ function Values({ row }: { row: Record<string, unknown> }) {
   );
 }
 
-function Source({ dashboard, version, source, loadedAt }: { dashboard: Dashboard; version: 'draft' | 'published'; source: string; loadedAt: string | null }) {
+function Source({ dashboard, version, source, loadedAt }: { dashboard: Dashboard; version: 'draft' | 'published' | number; source: string; loadedAt: string | null }) {
   const [info, setInfo] = useState<SourceInfo | null>(null);
   const [error, setError] = useState('');
   const [open, setOpen] = useState(false);
@@ -179,7 +179,13 @@ export function SelectionCard(props: {
           <p className="subhead">{t('sel.sources')}</p>
           <ul className="sel-sources">
             {s.sources.map((source) => (
-              <Source key={source} dashboard={dashboard} version={dashboard.version.kind} source={source} loadedAt={props.data?.loaded_at ?? null} />
+              <Source
+                key={source}
+                dashboard={dashboard}
+                version={dashboard.version.kind === 'history' ? dashboard.version.number : dashboard.version.kind}
+                source={source}
+                loadedAt={props.data?.loaded_at ?? null}
+              />
             ))}
           </ul>
         </>

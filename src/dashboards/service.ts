@@ -5,6 +5,7 @@ import type { PluginRegistry } from '../plugins.js';
 import { DATE_PRESETS, DATE_RANGE_FIELDS, isIsoDate, resolveDateRange, todayIn, type DatePreset, type DateRange } from '../shared/template.js';
 import { Workspace, type Services } from '../workspace.js';
 import { applyTouchEdit, type TouchEdit } from './touch.js';
+import { diffDashboards } from './diff.js';
 import {
   PARAM_FILTER_REF,
   sourcesForTab,
@@ -32,6 +33,8 @@ export interface PlatformServices extends Services {
 export type Visibility = 'private' | 'team';
 export type FilterValues = Record<string, string | string[] | undefined>;
 export type VersionKind = 'draft' | 'published';
+/** A version to show: the draft, the published one, or an earlier one by number (editors only). */
+export type VersionRef = VersionKind | number;
 /** Who saved a version: an assistant through MCP, a person in the web app, or the web app's assistant. */
 export type VersionSource = 'mcp' | 'web' | 'ai';
 
@@ -133,6 +136,8 @@ export class Dashboards {
       area: d.area_slug ? { id: d.area_slug, name: d.area_name } : null,
       published: d.published_version !== null,
       unpublished_changes: d.published_version === null || d.draft_version > d.published_version,
+      draft_version: d.draft_version,
+      published_version: d.published_version,
       can_edit: this.canEdit(d),
       updated_at: new Date(d.updated_at).toISOString(),
     };
@@ -167,16 +172,28 @@ export class Dashboards {
     };
   }
 
-  async get(slug: string, kind?: VersionKind) {
+  async get(slug: string, ref?: VersionRef) {
     const d = await this.#visible(slug);
-    const chosen: VersionKind = kind ?? (this.canView(d, 'published') ? 'published' : 'draft');
-    if (!this.canView(d, chosen)) {
-      throw new UserError(
-        chosen === 'published' ? `Dashboard "${slug}" has not been published yet.` : `You cannot see the draft of "${slug}".`,
-        'not_found',
-      );
+    let chosen: VersionKind | 'history';
+    let version: number;
+    if (typeof ref === 'number') {
+      // Earlier versions are part of the history, which only editors see.
+      if (!this.canEdit(d) || !Number.isInteger(ref) || ref < 1 || ref > d.draft_version) {
+        throw new UserError(`"${slug}" has no version ${ref} that you can see.`, 'not_found', 'dashboard.no_version', { p1: slug, p2: ref });
+      }
+      version = ref;
+      chosen = ref === d.draft_version ? 'draft' : 'history';
+    } else {
+      const kind: VersionKind = ref ?? (this.canView(d, 'published') ? 'published' : 'draft');
+      if (!this.canView(d, kind)) {
+        throw new UserError(
+          kind === 'published' ? `Dashboard "${slug}" has not been published yet.` : `You cannot see the draft of "${slug}".`,
+          'not_found',
+        );
+      }
+      chosen = kind;
+      version = kind === 'published' ? d.published_version! : d.draft_version;
     }
-    const version = chosen === 'published' ? d.published_version! : d.draft_version;
     const rows = await this.#s.db.query<{ doc: DashboardDoc; created_at: Date | string; author: string | null }>(
       `SELECT v.doc, v.created_at, u.name AS author
          FROM dashboard_versions v LEFT JOIN users u ON u.id = v.author_id
@@ -364,7 +381,32 @@ export class Dashboards {
   }
 
   /** Where a data source of a dashboard comes from, for a person who can see that version. */
-  async sourceInfo(slug: string, kind: VersionKind | undefined, source: string) {
+  /** The versions of a dashboard, newest first, with who saved each, how, and what it changed. Editors only. */
+  async history(slug: string, limit = 50) {
+    const d = await this.#find(slug);
+    if (!d || !this.canEdit(d)) {
+      throw new UserError(`There is no dashboard "${slug}" that you can edit in this team.`, 'not_found', 'dashboard.not_found', { p1: slug });
+    }
+    const rows = await this.#s.db.query<{ version: number; doc: DashboardDoc; created_at: Date | string; author: string | null; source: VersionSource }>(
+      `SELECT v.version, v.doc, v.created_at, u.name AS author, v.source
+         FROM dashboard_versions v LEFT JOIN users u ON u.id = v.author_id
+        WHERE v.dashboard_id = $1 ORDER BY v.version DESC LIMIT $2`,
+      [d.id, limit + 1],
+    );
+    return {
+      draft: d.draft_version,
+      published: d.published_version,
+      versions: rows.slice(0, limit).map((r, i) => ({
+        number: r.version,
+        author: r.author,
+        source: r.source,
+        saved_at: new Date(r.created_at).toISOString(),
+        changes: diffDashboards(rows[i + 1]?.doc ?? null, r.doc),
+      })),
+    };
+  }
+
+  async sourceInfo(slug: string, kind: VersionRef | undefined, source: string) {
     const dashboard = await this.get(slug, kind);
     const entry = dashboard.doc.data?.[source];
     if (!entry) throw new UserError(`This dashboard has no data source "${source}".`, 'not_found', 'dashboard.no_source', { p1: source });
@@ -497,7 +539,7 @@ export class Dashboards {
 
   async data(
     name: string,
-    kind: VersionKind | undefined,
+    kind: VersionRef | undefined,
     values: FilterValues,
     signal?: AbortSignal,
     options: { fresh?: boolean; tab?: string | undefined } = {},
@@ -531,7 +573,7 @@ export class Dashboards {
   }
 
   /** The rows of one data source with the current filters, for downloads. */
-  async sourceRows(name: string, kind: VersionKind | undefined, values: FilterValues, source: string, signal?: AbortSignal) {
+  async sourceRows(name: string, kind: VersionRef | undefined, values: FilterValues, source: string, signal?: AbortSignal) {
     const dashboard = await this.get(name, kind);
     const entry = dashboard.doc.data?.[source];
     if (!entry) throw new UserError(`This dashboard has no data source "${source}".`, 'not_found', 'dashboard.no_source', { p1: source });
@@ -546,7 +588,7 @@ export class Dashboards {
    */
   async drill(
     name: string,
-    kind: VersionKind | undefined,
+    kind: VersionRef | undefined,
     values: FilterValues,
     drillName: string,
     inputs: Record<string, string>,

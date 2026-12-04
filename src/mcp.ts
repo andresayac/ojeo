@@ -233,7 +233,7 @@ Give every output column a plain name with AS: dashboards refer to columns by na
     (args) =>
       guard(async () => {
         const d = await boards.get(args.name, args.version);
-        return { ...d, url: link(d.name, d.version.kind) };
+        return { ...d, url: link(d.name, d.version.kind === 'published' ? 'published' : 'draft') };
       }),
   );
 

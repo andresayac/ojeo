@@ -332,3 +332,15 @@ input[type='date'] { padding: 0 8px; }
 .ana-visual figcaption { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .ana-pin { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--sunken); }
 .ana-visual figcaption .row { gap: 2px; flex-wrap: nowrap; }
+
+/* Version history */
+.hist { flex: 0 1 auto; max-height: 60%; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; padding: 12px 14px; background: var(--surface); border: 1px solid var(--line); border-radius: 14px; }
+.hist:only-child { max-height: none; }
+.hist-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.hist-list li { padding: 8px 0; border-top: 1px solid var(--line); display: flex; flex-direction: column; gap: 4px; }
+.hist-list li:first-child { border-top: 0; }
+.hist-list li.current { background: var(--accent-soft); margin: 0 -14px; padding: 8px 14px; border-radius: 8px; }
+.hist-list p { margin: 0; }
+.hist-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.hist-changes { color: var(--ink); overflow-wrap: anywhere; }
+.hist-notice { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }

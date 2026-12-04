@@ -49,7 +49,16 @@ export interface DashboardSummary {
   published: boolean;
   unpublished_changes: boolean;
   can_edit: boolean;
+  draft_version: number;
+  published_version: number | null;
   updated_at: string;
+}
+
+/** A dashboard's versions, newest first, and what each changed. */
+export interface DashboardVersions {
+  draft: number;
+  published: number | null;
+  versions: { number: number; author: string | null; source: 'web' | 'ai' | 'mcp'; saved_at: string; changes: BlockChanges }[];
 }
 
 export type DashboardFilter =
@@ -61,7 +70,8 @@ export type FilterValues = Record<string, string | string[]>;
 export type SourceData = { columns: { name: string; type: string }[]; rows: unknown[][]; truncated: boolean } | { error: string };
 
 export interface Dashboard extends DashboardSummary {
-  version: { kind: 'draft' | 'published'; number: number; author: string | null; saved_at: string };
+  /** history: an earlier version, shown to editors. */
+  version: { kind: 'draft' | 'published' | 'history'; number: number; author: string | null; saved_at: string };
   can_publish_team: boolean;
   can_publish_private: boolean;
   doc: {
@@ -272,7 +282,7 @@ export type ChatEvent =
 /** Where the person is, so the assistant knows what "this chart" means. */
 export interface ChatContext {
   dashboard?: string;
-  version?: 'draft' | 'published';
+  version?: 'draft' | 'published' | number;
   tab?: string;
   filters?: FilterValues;
   language?: string;
@@ -448,7 +458,8 @@ export const api = {
   /** Saves an earlier version as the new draft (undo and redo). */
   revert: (name: string, version: number, base: number) =>
     request<{ version: number }>('POST', `/api/dashboards/${encodeURIComponent(name)}/revert`, { version, base_version: base }),
-  source: (name: string, source: string, version: 'draft' | 'published') =>
+  versions: (name: string) => request<DashboardVersions>('GET', `/api/dashboards/${encodeURIComponent(name)}/versions`),
+  source: (name: string, source: string, version: 'draft' | 'published' | number) =>
     request<SourceInfo>('GET', `/api/dashboards/${encodeURIComponent(name)}/sources/${encodeURIComponent(source)}?version=${version}`),
   publish: (name: string, visibility: 'private' | 'team') =>
     request<{ ok: true }>('POST', `/api/dashboards/${encodeURIComponent(name)}/publish`, { visibility }),

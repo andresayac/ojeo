@@ -16,6 +16,7 @@ import {
 } from '../api';
 import { ChatPanel } from './ChatPanel';
 import { SelectionCard, selectionLabel } from './SelectionCard';
+import { HistoryPanel } from './HistoryPanel';
 import { relativeTime, t, type MessageKey } from '../i18n';
 import { Link, navigate, useLocation } from '../router';
 
@@ -363,6 +364,11 @@ function DateRangeFilter(props: {
   );
 }
 
+/** The version a data request is for: draft, published, or an earlier one by number. */
+function versionQuery(dash: Dashboard): string {
+  return dash.version.kind === 'history' ? String(dash.version.number) : dash.version.kind;
+}
+
 function filterValuesFrom(query: URLSearchParams): FilterValues {
   const out: FilterValues = {};
   for (const [k, v] of query) {
@@ -382,7 +388,9 @@ function toParams(values: FilterValues): URLSearchParams {
 export function DashboardView(props: { name: string; me: Me; team: Me['teams'][number]; theme: 'light' | 'dark' }) {
   const { name, team, theme } = props;
   const { query } = useLocation();
-  const version = query.get('version') === 'draft' ? 'draft' : undefined;
+  // draft, an earlier version by number (editors), or by default the published one.
+  const asked = query.get('version');
+  const version = asked === 'draft' ? 'draft' : asked && /^\d{1,6}$/.test(asked) ? asked : undefined;
   const [dash, setDash] = useState<Dashboard | null | 'missing'>(null);
   const [values, setValues] = useState<FilterValues>(() => filterValuesFrom(query));
   const fresh = useRef(false);
@@ -399,6 +407,7 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
   // The assistant: open when a link names a conversation.
   const [chatOpen, setChatOpen] = useState(() => query.has('chat'));
   const [chatId] = useState(() => query.get('chat'));
+  const [historyOpen, setHistoryOpen] = useState(false);
   const [aiUsage, setAiUsage] = useState<AiUsage | null>(null);
   const [highlight, setHighlight] = useState<string[]>([]);
   // Selecting part of the dashboard: what it is and where it comes from.
@@ -462,7 +471,7 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
     if (!dash || dash === 'missing') return;
     const controller = new AbortController();
     const params = toParams(values);
-    params.set('version', dash.version.kind);
+    params.set('version', versionQuery(dash));
     if (activeTab) params.set('tab', activeTab);
     if (fresh.current) params.set('fresh', '1');
     fresh.current = false;
@@ -525,7 +534,7 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
 
   const chatContext = (): ChatContext => ({
     dashboard: name,
-    version: dash && dash !== 'missing' ? dash.version.kind : (version ?? 'published'),
+    version: dash && dash !== 'missing' ? (dash.version.kind === 'history' ? dash.version.number : dash.version.kind) : version === 'draft' ? 'draft' : 'published',
     ...(activeTab ? { tab: activeTab } : {}),
     filters: values,
     ...(selection ? { selection: { node: selection.node, text: selection.text, rows: selection.rows, ...(selection.point ? { point: selection.point } : {}) } } : {}),
@@ -550,7 +559,8 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
   const change = async (run: (base: number) => Promise<{ version: number }>, record: (base: number, saved: number) => void) => {
     if (!dash || dash === 'missing' || editBusy.current) return;
     editBusy.current = true;
-    const base = dash.version.number;
+    // Changes always apply to the latest draft, even when an earlier version is on screen.
+    const base = dash.draft_version;
     setEditStatus({ kind: 'saving', text: t('edit.saving') });
     try {
       const saved = await run(base);
@@ -612,7 +622,7 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
   }
 
   const canPublish = dash.version.kind === 'draft' && (dash.can_publish_team || dash.can_publish_private);
-  const showSwitch = dash.published && dash.can_edit && dash.unpublished_changes;
+  const showSwitch = dash.published && dash.can_edit && (dash.unpublished_changes || dash.version.kind === 'history');
   const go = (kind: 'draft' | 'published') => {
     const url = toParams(values);
     if (kind === 'draft') url.set('version', 'draft');
@@ -623,9 +633,23 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
   /** Query for data requests: the filters as people see them, and the version. */
   const dataParams = () => {
     const params = toParams(values);
-    params.set('version', dash.version.kind);
+    params.set('version', versionQuery(dash));
     return params;
   };
+
+  /** Shows a version: the latest draft by its name, an earlier one by its number. */
+  const viewVersion = (n: number, latest: boolean) => {
+    const url = toParams(values);
+    url.set('version', latest ? 'draft' : String(n));
+    navigate(`/d/${encodeURIComponent(name)}?${url.toString()}`);
+  };
+
+  /** Brings an earlier version back as the new draft; the history keeps everything. */
+  const restore = (n: number) =>
+    void change(
+      (base) => api.revert(name, n, base),
+      (base, saved) => setEdits((h) => ({ undo: [...h.undo, { from: base, to: saved }].slice(-50), redo: [] })),
+    );
 
   const download = (source: string) => {
     if (!dash.doc.data?.[source]) return;
@@ -652,8 +676,8 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
   };
 
   return (
-    <section className={`page wide${chatOpen || selection ? ' with-chat' : ''}`}>
-      <div className={`dash-layout${chatOpen || selection ? ' open' : ''}`}>
+    <section className={`page wide${chatOpen || selection || historyOpen ? ' with-chat' : ''}`}>
+      <div className={`dash-layout${chatOpen || selection || historyOpen ? ' open' : ''}`}>
         <div className="dash-main">
           <nav className="crumbs">
             <Link href="/">{t('dash.back')}</Link>
@@ -662,7 +686,7 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
             <div className="stack-tight">
               <h1>{dash.doc.title}</h1>
               <div className="row">
-                <span className={`tag ${dash.version.kind === 'draft' ? 'warn' : 'good'}`}>{t(`dash.version.${dash.version.kind}` as MessageKey)}</span>
+                <span className={`tag ${dash.version.kind === 'published' ? 'good' : 'warn'}`}>{t(`dash.version.${dash.version.kind}` as MessageKey)}</span>
                 <span className="tag">{t(`dash.visibility.${dash.visibility}` as MessageKey)}</span>
                 <span className="muted small">
                   {t('dash.savedBy', { number: dash.version.number, author: dash.version.author ?? '–', when: relativeTime(dash.version.saved_at) })}
@@ -698,6 +722,11 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
               >
                 {t('sel.mode')}
               </button>
+              {dash.can_edit && (
+                <button type="button" className="btn" aria-pressed={historyOpen} onClick={() => setHistoryOpen((v) => !v)}>
+                  {t('hist.open')}
+                </button>
+              )}
               {aiUsage?.enabled && (
                 <button type="button" className="btn" aria-pressed={chatOpen} onClick={() => setChatOpen((v) => !v)}>
                   {t('chat.open')}
@@ -749,6 +778,19 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
           </div>
 
           {dash.version.kind === 'draft' && <p className="notice">{t('dash.draftNotice')}</p>}
+          {dash.version.kind === 'history' && (
+            <div className="notice hist-notice" role="status">
+              <span>{t('hist.notice', { n: dash.version.number, when: relativeTime(dash.version.saved_at), draft: dash.draft_version })}</span>
+              <span className="row">
+                <button type="button" className="btn btn-small btn-primary" onClick={() => restore(dash.version.number)}>
+                  {t('hist.restore')}
+                </button>
+                <button type="button" className="btn btn-small" onClick={() => go('draft')}>
+                  {t('hist.toDraft')}
+                </button>
+              </span>
+            </div>
+          )}
           {notice && (
             <p className="notice good" role="status">
               {notice}
@@ -878,8 +920,19 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
             />
           )}
         </div>
-        {(chatOpen || selection) && (
+        {(chatOpen || selection || historyOpen) && (
           <div className="side">
+            {historyOpen && (
+              <HistoryPanel
+                name={name}
+                shown={dash.version.number}
+                reloadKey={dash.draft_version}
+                busy={editBusy.current}
+                onView={viewVersion}
+                onRestore={restore}
+                onClose={() => setHistoryOpen(false)}
+              />
+            )}
             {selection && (
               <SelectionCard
                 selection={selection}

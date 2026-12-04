@@ -46,7 +46,7 @@ export interface ChatSelection {
 
 export interface ChatContext {
   /** The dashboard on screen, if any. */
-  dashboard?: { name: string; title: string; version: 'draft' | 'published'; number: number; draft: number; published: number | null } | undefined;
+  dashboard?: { name: string; title: string; version: 'draft' | 'published' | 'history'; number: number; draft: number; published: number | null } | undefined;
   tab?: string | undefined;
   filters?: Record<string, string | string[]> | undefined;
   /** The interface language, e.g. "es". */
@@ -65,7 +65,7 @@ export function contextMessage(c: ChatContext): string {
     const d = c.dashboard;
     const versions = `latest draft: version ${d.draft}; published: ${d.published === null ? 'never' : `version ${d.published}`}`;
     lines.push(
-      `- The person is looking at the dashboard "${d.name}" (title ${JSON.stringify(d.title)}), ${d.version === 'draft' ? 'draft' : 'published'} version ${d.number} (${versions}).`,
+      `- The person is looking at the dashboard "${d.name}" (title ${JSON.stringify(d.title)}), ${d.version === 'history' ? 'an earlier' : d.version} version ${d.number} (${versions}).`,
     );
     if (c.tab) lines.push(`- Tab on screen: ${JSON.stringify(c.tab)}.`);
     if (c.filters && Object.keys(c.filters).length) lines.push(`- Filter selection: ${JSON.stringify(c.filters)}.`);
