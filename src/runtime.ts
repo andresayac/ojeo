@@ -1,3 +1,4 @@
+import { FileStore, fileConnector } from './connectors/files.js';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Config } from './config.js';
@@ -12,6 +13,8 @@ export interface Runtime {
   db: Db;
   box: SecretBox;
   pool: ConnectorPool;
+  /** Files the teams imported, one DuckDB database per team. */
+  files: FileStore;
   plugins: PluginRegistry;
   close(): Promise<void>;
 }
@@ -55,7 +58,8 @@ export async function openRuntime(config: Config): Promise<Runtime> {
     throw err;
   }
   const box = new SecretBox(config.secretKey);
-  const pool = new ConnectorPool({ clickhouse: createClickHouseConnector }, box);
+  const files = new FileStore(join(config.dataDir, 'files'));
+  const pool = new ConnectorPool({ clickhouse: createClickHouseConnector, files: (settings) => fileConnector(files, settings) }, box);
   const plugins = PluginRegistry.load(config.pluginsDir);
   return {
     config,
@@ -63,8 +67,10 @@ export async function openRuntime(config: Config): Promise<Runtime> {
     box,
     pool,
     plugins,
+    files,
     async close() {
       await pool.closeAll();
+      await files.closeAll();
       await db.close();
       unlock();
     },

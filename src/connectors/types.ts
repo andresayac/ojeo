@@ -1,4 +1,4 @@
-/** What every data source plugs into. ClickHouse is the first; MySQL comes next. */
+/** What every data source plugs into: ClickHouse databases, and the files a team imported (DuckDB). */
 
 export interface ConnectionSettings {
   url: string;
@@ -41,7 +41,11 @@ export interface QueryResult {
   elapsedMs: number;
 }
 
+/** The SQL a connection speaks. Placeholders are always {name:Type}; each connector binds them its way. */
+export type SqlDialect = 'clickhouse' | 'duckdb';
+
 export interface Connector {
+  dialect?: SqlDialect;
   /** Databases the credential can reach (system databases excluded). */
   listDatabases(): Promise<string[]>;
   listTables(databases: readonly string[]): Promise<TableInfo[]>;

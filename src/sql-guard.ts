@@ -135,6 +135,23 @@ export function checkReadOnlySql(sql: string, databases: readonly string[]): str
   return text;
 }
 
+/**
+ * A query for imported files (DuckDB): one statement that starts as a read.
+ * DuckDB's parser checks it again before it runs, and its database cannot read
+ * anything outside the team's own tables.
+ */
+export function checkFileSql(sql: string): string {
+  const text = sql.trim().replace(/;\s*$/, '').trim();
+  if (!text) throw new UserError('The SQL is empty.');
+  const { bare } = scanSql(text);
+  if (bare.includes(';')) throw new UserError('Send one statement at a time: remove the ";" between statements.');
+  const first = /^[\s(]*([A-Za-z]+)/.exec(bare)?.[1]?.toUpperCase();
+  if (!first || !['SELECT', 'WITH', 'FROM'].includes(first)) {
+    throw new UserError(`Only read queries are allowed on imported files (SELECT, WITH or FROM). This one starts with "${first ?? text.slice(0, 20)}".`);
+  }
+  return text;
+}
+
 /** ClickHouse query parameters written as {name:Type}, outside strings and comments. */
 export function findPlaceholders(sql: string): Map<string, string> {
   const { withIds } = scanSql(sql);

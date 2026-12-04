@@ -551,3 +551,9 @@ input[type='date'] { padding: 0 8px; }
 .start-steps > li:first-child { border-top: 0; }
 .start-steps > li::before { content: counter(start); position: absolute; left: 0; top: 12px; width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; font-size: 12px; font-weight: 600; background: var(--sunken); color: var(--muted); }
 .start-steps > li.done::before { content: '✓'; background: var(--good-soft); color: var(--good); }
+
+/* Imported files */
+.files-pick { align-items: flex-end; }
+.files-pick .field { min-width: min(260px, 100%); }
+.files-sample, .files-list { border-top: 1px solid var(--line); padding-top: 12px; }
+.start-steps .files-choice { margin-top: 10px; }

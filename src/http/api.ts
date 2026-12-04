@@ -23,6 +23,7 @@ import type { checkApiKey } from '../ai/agent.js';
 import type { McpServices } from '../mcp.js';
 import { adminRoutes } from './admin-api.js';
 import { chatRoutes, type ChatApiOptions } from './chat-api.js';
+import { filesRoutes } from './files-api.js';
 import { body, fail, setSessionCookie, str, type ApiApp, type Ctx } from './common.js';
 import { csvFileName, toCsv } from './csv.js';
 import { numberNodes } from '../dashboards/nodes.js';
@@ -219,6 +220,7 @@ export function apiRoutes(root: Hono, services: McpServices, options: ApiOptions
         dashboard: dashboards[0]!.n > 0,
         can_connect: await canManageTeam(db, who.userId, who.teamId),
         can_set_ai: await canManageOrganization(db, who.userId, who.organizationId),
+        can_import: Boolean(services.files) && who.role !== 'viewer',
       });
     } catch (err) {
       return fail(c, err);
@@ -742,4 +744,5 @@ export function apiRoutes(root: Hono, services: McpServices, options: ApiOptions
 
   adminRoutes(app, services, { publicUrl: options.publicUrl, locale: options.locale, mailer: options.mailer, checkAiKey: options.ai?.checkKey });
   chatRoutes(app, services, options.ai);
+  filesRoutes(app, services);
 }

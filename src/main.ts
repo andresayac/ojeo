@@ -19,6 +19,7 @@ const { app, close } = createApp(
   {
     db: runtime.db,
     pool: runtime.pool,
+    files: runtime.files,
     plugins: runtime.plugins,
     timeZone: config.timeZone,
     publicUrl: config.publicUrl,

@@ -442,6 +442,12 @@ export function connectionUrl(value: string): string {
 /** Deletes a connection that no dataset uses. */
 export async function deleteConnection(db: Db, input: { team: string; name: string }) {
   const conn = await getConnection(db, input.team, input.name);
+  if (conn.kind === 'files') {
+    const tables = await db.query<{ n: number }>('SELECT count(*)::int AS n FROM file_tables WHERE team_id = $1', [conn.team_id]);
+    if (tables[0]!.n > 0) {
+      throw new UserError('This connection holds the files the team imported. Delete those files first.', 'invalid', 'connection.files_left', { p1: tables[0]!.n });
+    }
+  }
   const used = await db.query<{ name: string }>('SELECT name FROM datasets WHERE connection_id = $1 ORDER BY name', [conn.id]);
   if (used.length) {
     throw new UserError(

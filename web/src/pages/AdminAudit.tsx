@@ -72,6 +72,7 @@ export function AuditLog(props: { load: (before?: number) => Promise<AuditPage>;
 }
 
 const KNOWN = new Set([
+  'file.import', 'file.sample', 'file.delete',
   'organization.create', 'team.create', 'team.rename', 'org_admin.add', 'org_admin.remove', 'invitation.create', 'invitation.renew',
   'invitation.revoke', 'ai.settings', 'ai.key_removed', 'ai.team_limit', 'member.role', 'member.remove', 'area.create', 'area.rename',
   'area.delete', 'area.member_add', 'area.member_remove', 'connection.create', 'connection.update', 'connection.delete', 'plugin.enable',

@@ -1,5 +1,9 @@
 import { randomBytes } from 'node:crypto';
-import { resolve } from 'node:path';
+import { mkdtempSync } from 'node:fs';
+import { deflateRawSync } from 'node:zlib';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { FileStore, fileConnector } from '../src/connectors/files.js';
 import { openDb, type Db } from '../src/db.js';
 import { SecretBox } from '../src/crypto.js';
 import { ConnectorPool } from '../src/connectors/pool.js';
@@ -72,6 +76,7 @@ export interface World {
   services: McpServices;
   calls: Call[];
   tokens: Record<'anaSpain' | 'luisSpain' | 'evaColombia' | 'anaColombia', string>;
+  files: FileStore;
 }
 
 /**
@@ -83,7 +88,9 @@ export async function buildWorld(): Promise<World> {
   const db = await openDb({ dataDir: 'memory' });
   const box = new SecretBox(randomBytes(32));
   const calls: Call[] = [];
-  const pool = new ConnectorPool({ clickhouse: fakeFactory(calls) }, box);
+  // Imported files live in a real file store, in a folder of its own for each world.
+  const files = new FileStore(mkdtempSync(join(tmpdir(), 'platform-files-')));
+  const pool = new ConnectorPool({ clickhouse: fakeFactory(calls), files: (settings) => fileConnector(files, settings) }, box);
   const plugins = PluginRegistry.load(resolve('plugins'), () => undefined);
 
   await createOrganization(db, { name: 'Demo Company', slug: 'demo' });
@@ -117,7 +124,8 @@ export async function buildWorld(): Promise<World> {
     db,
     calls,
     tokens,
-    services: { db, pool, plugins, timeZone: 'Europe/Madrid', publicUrl: 'http://127.0.0.1:4000' },
+    files,
+    services: { db, pool, files, plugins, timeZone: 'Europe/Madrid', publicUrl: 'http://127.0.0.1:4000' },
   };
 }
 
@@ -152,3 +160,42 @@ export const DATASET = {
   sql: 'SELECT campaign, count() AS sales FROM orders WHERE day >= {from:Date} GROUP BY campaign',
   parameters: [{ name: 'from', type: 'date', default: '2026-11-01' }] as ParamDef[],
 };
+
+/** A minimal zip archive, stored with deflate, for a workbook in a test. */
+export function zip(files: Record<string, string>): Buffer {
+  const locals: Buffer[] = [];
+  const centrals: Buffer[] = [];
+  let offset = 0;
+  for (const [name, text] of Object.entries(files)) {
+    const data = Buffer.from(text, 'utf8');
+    const packed = deflateRawSync(data);
+    const nameBytes = Buffer.from(name, 'utf8');
+    const local = Buffer.alloc(30);
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt16LE(20, 4);
+    local.writeUInt16LE(8, 8);
+    local.writeUInt32LE(packed.length, 18);
+    local.writeUInt32LE(data.length, 22);
+    local.writeUInt16LE(nameBytes.length, 26);
+    const central = Buffer.alloc(46);
+    central.writeUInt32LE(0x02014b50, 0);
+    central.writeUInt16LE(20, 4);
+    central.writeUInt16LE(20, 6);
+    central.writeUInt16LE(8, 10);
+    central.writeUInt32LE(packed.length, 20);
+    central.writeUInt32LE(data.length, 24);
+    central.writeUInt16LE(nameBytes.length, 28);
+    central.writeUInt32LE(offset, 42);
+    locals.push(local, nameBytes, packed);
+    centrals.push(central, nameBytes);
+    offset += 30 + nameBytes.length + packed.length;
+  }
+  const directory = Buffer.concat(centrals);
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0);
+  end.writeUInt16LE(Object.keys(files).length, 8);
+  end.writeUInt16LE(Object.keys(files).length, 10);
+  end.writeUInt32LE(directory.length, 12);
+  end.writeUInt32LE(offset, 16);
+  return Buffer.concat([...locals, directory, end]);
+}

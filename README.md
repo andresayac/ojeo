@@ -4,12 +4,12 @@ An open source platform to create reports and dashboards from your own data by a
 
 ## What it does today
 
-Creating a report with the assistant, adjusting it, trusting its numbers and getting it to people (by link, PDF, image or CSV) is built and works. What is left in the core is reaching a first report quickly: a first report still takes several setup steps, and data comes from ClickHouse only. The requirements list every item with its status (section 5), where the project stands (section 6) and what to build next (section 7).
+Creating a report with the assistant, adjusting it, trusting its numbers and getting it to people (by link, PDF, image or CSV) is built and works, on a ClickHouse database or on files the team imports (CSV, Excel, JSON); sample data gives a working dashboard without either. What is left in the core is the open source basics and a few components. The requirements list every item with its status (section 5), where the project stands (section 6) and what to build next (section 7).
 
 **Create a report with the assistant**
 
-- **First run.** After the first sign-in, the installation admin names the organization and its first team on a welcome page, and becomes their admin and lead. **Getting started** on the home page then connects the team's data, adds the assistant's key and opens the creation wizard, each in place; it goes away once the team has its first dashboard.
-- **Creation wizard.** **New dashboard** opens four steps. *How to start*: describe it, attach a report the person already receives (Excel, CSV, PDF or image) for the assistant to rebuild with the team's data, start from a dashboard of the team or a common layout, or explore the data and pick one of the dashboards the assistant suggests. *Data*: the person chooses the connection (with one, the step starts by itself) and the assistant, read-only, answers with a plan in plain words: where each figure comes from (certified dataset, saved dataset or a new query, whose SQL is shown only on request), what it counts and leaves out, the filters, the blocks, what it did not find in the data, what it assumed and any question; the person corrects it in words and gets a new plan. *Look*: format, accent color and density, with a preview. *Draft*: the assistant builds the approved plan and the draft opens with its conversation next to it, to go on changing it by talking or touching. Viewers plan with saved datasets only. Attached files are stored once with the conversation and the messages keep a reference.
+- **First run.** After the first sign-in, the installation admin names the organization and its first team on a welcome page, and becomes their admin and lead. **Getting started** on the home page then connects the team's data (a database, a file, or the sample data), adds the assistant's key and opens the creation wizard, each in place; it goes away once the team has its first dashboard.
+- **Creation wizard.** **New dashboard** opens four steps. *How to start*: describe it, attach a report the person already receives (Excel, CSV, PDF or image) for the assistant to rebuild with the team's data, start from a dashboard of the team or a common layout, or explore the data and pick one of the dashboards the assistant suggests. *Data*: the person chooses the connection (with one, the step starts by itself), or imports a file there, and the assistant, read-only, answers with a plan in plain words: where each figure comes from (certified dataset, saved dataset or a new query, whose SQL is shown only on request), what it counts and leaves out, the filters, the blocks, what it did not find in the data, what it assumed and any question; the person corrects it in words and gets a new plan. *Look*: format, accent color and density, with a preview. *Draft*: the assistant builds the approved plan and the draft opens with its conversation next to it, to go on changing it by talking or touching. Viewers plan with saved datasets only. Attached files are stored once with the conversation and the messages keep a reference.
 - MCP tools for dashboards: guide, components, validate, save drafts, edit one block. Only a person can publish.
 - Dashboards are live pages: HTML blocks with data bindings, loops and rules, written by the AI and checked by the platform before saving (see `get_dashboard_guide`).
 - **Look of a dashboard.** A dashboard is a *panel* (figures and charts in a grid) or a *visual analysis* (a narrated document read in one column, its sentences built from bindings and rules so they stay true when filters change), with one of six accent colors (each readable at 4.5:1 in both themes; charts with one series take it) and a comfortable or compact density. Editors change it from **Edit › Look**; it never changes the content.
@@ -56,6 +56,8 @@ Creating a report with the assistant, adjusting it, trusting its numbers and get
 **Connect your data**
 
 - Each team has its own ClickHouse connection and only uses the databases its lead chooses.
+- **Files as data.** In **Files**, editors and leads import a CSV, an Excel workbook (its first sheet) or a JSON list, up to 25 MB and 200,000 rows, as a table of the team. The platform names the columns so SQL can use them and works out their types: whole numbers, decimals (with a point or, in files separated by `;`, a comma), dates (ISO, day first or month first), date and time, true/false; codes with leading zeros stay text. The tables appear under one more connection, `files`, and datasets, dashboards and the assistant use them like any other table (in DuckDB's SQL). Each team's tables live in a file store of its own (DuckDB) that reads nothing from disk or network and only accepts one read statement per query. A table can be replaced by a new file; one that a dataset reads cannot be deleted until the dataset goes.
+- **Sample data.** **Load sample data** (in Getting started or Files) imports the made-up orders and web traffic of a small shop with three stores and a website, ending today, with its datasets and a dashboard (`sample-sales`) to open, change or ask the assistant about. Loading it again moves the dates up to today and keeps the dashboard as the team left it.
 - Read-only queries with row and time limits. Every query is logged.
 - Datasets: named, reusable queries with typed parameters.
 - Connections are checked before saving: the platform lists the databases the credential reaches and the lead chooses the team's.
@@ -73,7 +75,7 @@ Creating a report with the assistant, adjusting it, trusting its numbers and get
 - Conversations are private to their author and stored exactly as sent to the model, so later turns keep the earlier reasoning and reuse the cached prompt. The cache lasts an hour, so a pause to read an answer does not mean paying for the whole conversation again.
 - If Claude declines a request, the API retries it on another Claude model (server-side fallback), billed at that model's prices; the admin screen says so.
 - **Team guides** (Agent Skills format, `SKILL.md`). Team leads write instructions for the assistant in **Administration › Guides**: how to investigate a kind of question, which datasets hold the business rules, how the team names and formats things. Guides can be imported from and downloaded as `SKILL.md` files. Every member's assistant sees each guide's name and description and reads the whole guide (`read_guide`) when a request fits it; Claude over MCP sees them in `get_workspace`.
-- **Limits.** Requests over 1 MB (8 MB on `/mcp`, 10 MB for a file for the assistant, 5 MB for an image) are refused before being read. A person runs at most two assistant answers at once and a team six, so the monthly limit cannot be outrun in parallel; what a stopped or broken-off answer already used is counted.
+- **Limits.** Requests over 1 MB (8 MB on `/mcp`, 10 MB for a file for the assistant, 5 MB for an image, 25 MB for a file imported as a table) are refused before being read. A person runs at most two assistant answers at once and a team six, so the monthly limit cannot be outrun in parallel; what a stopped or broken-off answer already used is counted.
 
 **Work as a team**
 
@@ -101,12 +103,15 @@ docker compose up -d
 docker compose logs app
 ```
 
-The log shows a one-time link to choose the admin's password (valid 24 hours; restart the app for a new one). Sign in, open **Admin**, create the organization and its first team, and invite people.
+The log shows a one-time link to choose the admin's password (valid 24 hours; restart the app for a new one). Sign in: a welcome page creates the organization and its first team, and **Getting started** connects the data (or loads sample data) and adds the assistant's key. Invite people from **Admin**.
+
+Imported files are kept in the `app-data` volume (`/app/data/files`, one DuckDB file per team).
 
 - Keep a copy of `SECRET_KEY`: without it, saved connection passwords cannot be read.
 - By default the port is only published on this machine. To open it, set `BIND_ADDRESS=0.0.0.0` and `PUBLIC_URL` to the address people use, ideally https behind a reverse proxy.
 - The command line runs inside the container: `docker compose exec app node dist/cli.js show`.
 - The data lives in the `db-data` volume. Back it up with `docker compose exec -T db pg_dump -U dashboards dashboards > backup.sql`.
+- Imported files live in the `app-data` volume; back it up too (copy `/app/data/files` while the app is stopped).
 
 ## Try it (development)
 
@@ -220,12 +225,13 @@ CLICKHOUSE_TEST_URL=http://127.0.0.1:18123 CLICKHOUSE_TEST_USER=admin CLICKHOUSE
 | `src/dashboards/` | Dashboard format, validation, drafts, publishing and data |
 | `src/ai/` | The assistant: settings and spending, conversations, the agent loop and its instructions, the creation wizard's plan (`create.ts`) |
 | `src/files.ts` | Files attached for the assistant: images and PDFs as they are, Excel and CSV as text |
+| `src/imports.ts`, `src/sample.ts` | Files imported as tables: reading CSV, Excel and JSON, column types, the sample data and its dashboard |
 | `src/guides.ts`, `src/shared/skill.ts` | Team guides for the assistant and the `SKILL.md` format |
 | `src/audit.ts` | The audit log |
 | `src/catalog.ts` | The team's datasets as leads review them: where each is used, certification |
 | `src/shared/template.ts` | Template language shared by the server and the frame |
 | `src/http/` | Web API (including the assistant's streamed chat), static files and the sandboxed frame |
-| `src/connectors/` | Data connectors: ClickHouse now, MySQL next |
+| `src/connectors/` | Data connectors: ClickHouse, and the file store of imported files (DuckDB) |
 | `src/admin.ts`, `src/access.ts`, `src/cli.ts` | Administration: who manages what, invitations, password recovery, command line |
 | `src/mail.ts` | Outgoing mail |
 | `web/src/` | Web app (React) |

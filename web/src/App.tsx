@@ -3,6 +3,7 @@ import { api, type Me } from './api';
 import { onLanguageChange, t, type MessageKey } from './i18n';
 import { LanguageSelect, PageErrorBoundary } from './ui';
 import { Link, navigate, useLocation } from './router';
+import { FilesPage } from './pages/FilesPanel';
 import { useTheme } from './theme';
 import { Login } from './pages/Login';
 import { Home } from './pages/Home';
@@ -95,6 +96,7 @@ export function App() {
     );
   } else if (path.startsWith('/d/')) page = <DashboardView key={`${team.id}${path}`} name={decodeURIComponent(path.slice(3))} me={me} team={team} theme={theme.resolved} />;
   else if (path === '/connect') page = <Connect key={team.id} team={team} />;
+  else if (path === '/files') page = <FilesPage key={team.id} />;
   else if (path === '/new') page = <CreateWizard key={team.id} conversation={query.get('chat')} theme={theme.resolved} />;
   else if (path === '/assistant') page = <AssistantPage key={`${team.id}:${query.get('chat') ?? ''}`} conversation={query.get('chat')} />;
   else if (path === '/analysis') page = <AnalysisPage key={`${team.id}:${query.get('chat') ?? ''}`} conversation={query.get('chat')} locale={me.locale} />;
@@ -132,6 +134,11 @@ export function App() {
           {team && (
             <Link href="/analysis" className="btn btn-ghost" aria-current={path === '/analysis' ? 'page' : undefined}>
               {t('nav.analysis')}
+            </Link>
+          )}
+          {team && (
+            <Link href="/files" className="btn btn-ghost" aria-current={path === '/files' ? 'page' : undefined}>
+              {t('nav.files')}
             </Link>
           )}
           {team && (
