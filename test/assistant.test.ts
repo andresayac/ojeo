@@ -441,3 +441,37 @@ describe('pinning a table or chart of an answer', () => {
     await world.db.query('UPDATE dashboard_versions SET doc = $3 WHERE dashboard_id = $1 AND version = $2', [id, d.version.number, JSON.stringify(d.doc)]);
   });
 });
+
+describe('when an analysis runs out of budget', () => {
+  const answer = { conclusion: 'Not enough was checked.', findings: [], ruled_out: [], unverified: ['Everything after the budget.'], next_step: '', visuals: [] };
+  const busy = (n: number) => Array.from({ length: n }, (_, i) => ({ content: [{ type: 'tool_use', id: `toolu_busy${i}`, name: 'list_tables', input: {} }] }));
+
+  it('gets one last call that may only deliver the answer', async () => {
+    const { ANALYSIS_BUDGET, FINAL_NOTE } = await import('../src/ai/analysis.js');
+    const conv = await newConversation('analysis');
+    replies.push(...busy(ANALYSIS_BUDGET.steps), {
+      content: [
+        { type: 'tool_use', id: 'toolu_more', name: 'run_query', input: { sql: SQL_A } },
+        { type: 'tool_use', id: 'toolu_answer', name: 'submit_analysis', input: answer },
+      ],
+    });
+    const events = await turn(conv, 'Investigate everything');
+    const last = seen.at(-1)!.messages;
+    expect(last.at(-1)).toEqual({ role: 'system', content: FINAL_NOTE });
+    expect(last.at(-2)!.role).toBe('user');
+    expect(events.find((e) => e.type === 'analysis')).toBeTruthy();
+    expect(events.filter((e) => e.type === 'notice' && e.code !== 'fallback')).toEqual([]);
+    const stored = await world.db.query<{ content: string }>('SELECT content FROM conversation_messages WHERE conversation_id = $1 ORDER BY seq DESC LIMIT 1', [conv.id]);
+    expect(stored[0]!.content).toContain('only submit_analysis can run now');
+  });
+
+  it('then stops, saying so, if no answer comes', async () => {
+    const { ANALYSIS_BUDGET } = await import('../src/ai/analysis.js');
+    const conv = await newConversation('analysis');
+    replies.push(...busy(ANALYSIS_BUDGET.steps), { content: [{ type: 'tool_use', id: 'toolu_still', name: 'run_query', input: { sql: SQL_A } }] });
+    const events = await turn(conv, 'Investigate everything');
+    expect(seen).toHaveLength(ANALYSIS_BUDGET.steps + 1);
+    expect(events.find((e) => e.type === 'notice')).toMatchObject({ code: 'max_steps' });
+    expect(await world.db.query('SELECT 1 FROM conversation_evidence WHERE conversation_id = $1', [conv.id])).toEqual([]);
+  });
+});

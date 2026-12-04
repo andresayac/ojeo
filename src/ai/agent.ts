@@ -23,6 +23,7 @@ import {
   AnalysisAnswerSchema,
   answerProblems,
   BUDGET_NOTE,
+  FINAL_NOTE,
   BUDGET_WARNING,
   EVIDENCE_TOOLS,
   evidenceFrom,
@@ -271,6 +272,8 @@ export interface TurnInput {
   text: string;
   /** A context message for this turn, when it differs from the last one sent. */
   context?: string | undefined;
+  /** What the person selected in the dashboard, sent with their message as data (never as a system message). */
+  selection?: string | undefined;
   /** The creation wizard's step; a conversation of the wizard builds by default. */
   phase?: WizardPhase | undefined;
   /** Files attached to the message, already stored in the conversation. */
@@ -365,7 +368,10 @@ export async function runTurn(deps: TurnDeps, input: TurnInput, emit: (e: ChatEv
   const note = await conversations.note(conv.id);
   const refs: FileRef[] = (input.files ?? []).map((id) => ({ type: 'platform_file', id }));
   // A file is stored once, apart; the message keeps a reference to it.
-  const opening = [{ role: 'user', content: [...refs, { type: 'text', text: input.text }] }] as BetaMessageParam[];
+  // A selection goes with the message as data, like an attached file, before the person's words.
+  const opening = [
+    { role: 'user', content: [...refs, ...(input.selection ? [{ type: 'text', text: input.selection }] : []), { type: 'text', text: input.text }] },
+  ] as BetaMessageParam[];
   const system = [input.context ?? (note ? CONTEXT_HEADER : null), note].filter(Boolean).join('\n');
   if (system) opening.push({ role: 'system', content: system });
   await conversations.update(conv.id, { title: titleFrom(input.text) });
@@ -404,6 +410,20 @@ export async function runTurn(deps: TurnDeps, input: TurnInput, emit: (e: ChatEv
   let spent = 0;
   let warned = false;
   let answered = false;
+  /**
+   * The budget ran out: an analysis (or the wizard's plan) gets one last call
+   * that may only deliver its answer, instead of ending with nothing.
+   */
+  let lastCall = false;
+  /** Which limit ran out, told to the person when no answer came of the last call. */
+  let overrun: 'max_steps' | 'budget' = 'max_steps';
+  const deliverTool = analysis ? SUBMIT_ANALYSIS : submitTool;
+  const stopNotice = (code: 'max_steps' | 'budget') =>
+    emit(
+      code === 'max_steps'
+        ? { type: 'notice', code, message: 'The assistant took too many steps and was stopped. Ask it to continue if needed.' }
+        : { type: 'notice', code, message: 'This question used up its budget, so the analysis stopped. Ask a narrower question, or ask it to continue.' },
+    );
   /** A note for the model sent with the next request, stored with the step that answers it. */
   let pendingNote: BetaMessageParam | null = null;
   /** Per dashboard: the version before the assistant's first save in this turn. */
@@ -419,14 +439,26 @@ export async function runTurn(deps: TurnDeps, input: TurnInput, emit: (e: ChatEv
         emit({ type: 'notice', code: 'stopped', message: 'Stopped.' });
         break;
       }
-      if (step >= budget.steps) {
-        emit({ type: 'notice', code: 'max_steps', message: 'The assistant took too many steps and was stopped. Ask it to continue if needed.' });
-        break;
-      }
       const elapsed = (Date.now() - started) / 1000;
-      if (spent >= budget.usd || elapsed >= budget.seconds) {
-        emit({ type: 'notice', code: 'budget', message: "This question used up its budget, so the analysis stopped. Ask a narrower question, or ask it to continue." });
-        break;
+      const over = step >= budget.steps ? 'max_steps' : spent >= budget.usd || elapsed >= budget.seconds ? 'budget' : null;
+      if (over) {
+        if (!(analysis || planning) || lastCall || answered) {
+          stopNotice(lastCall ? overrun : over);
+          break;
+        }
+        // One last call, told to deliver what it has; any other tool is refused (runTool).
+        lastCall = true;
+        overrun = over;
+        warned = true;
+        const last: BetaMessageParam = {
+          role: 'system',
+          content: analysis
+            ? FINAL_NOTE
+            : `Context from the web app:\n- The budget for this step is spent. Do not call any other tool: call ${submitTool} now with what you have, and say in it what you could not check.`,
+        };
+        // A note not sent yet (its call failed) gives way to this one, so what is stored is what was sent.
+        messages = [...messages.filter((m) => m !== pendingNote), last];
+        pendingNote = last;
       }
       if (step > 0 && (await limitReached())) break;
       // Near the end of the budget, the analysis (or the plan) is asked to answer with what it has.
@@ -520,6 +552,7 @@ export async function runTurn(deps: TurnDeps, input: TurnInput, emit: (e: ChatEv
         if (message.stop_reason === 'max_tokens') {
           emit({ type: 'notice', code: 'truncated', message: 'The answer was too long and was cut off.' });
         }
+        if (lastCall && !answered) stopNotice(overrun);
         break;
       }
 
@@ -574,6 +607,7 @@ export async function runTurn(deps: TurnDeps, input: TurnInput, emit: (e: ChatEv
 
   /** One tool the model asked for: the platform's own, or one of the MCP tools. */
   async function runTool(use: BetaToolUseBlock, stepSaves: Map<string, { from: number; to: number }>): Promise<{ text: string; isError: boolean }> {
+    if (lastCall && use.name !== deliverTool) return { text: `The budget is spent: only ${deliverTool} can run now.`, isError: true };
     if (use.name === SUBMIT_ANALYSIS) return submit(use.input);
     if (analysis && !ANALYSIS_TOOLS.has(use.name)) return { text: `${use.name} is not available here: the analysis assistant only reads.`, isError: true };
     if (creating && (use.name === SUBMIT_PLAN || use.name === SUBMIT_PROPOSALS)) return deliver(use.name, use.input);

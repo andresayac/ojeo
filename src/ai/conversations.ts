@@ -8,6 +8,7 @@ import { AnalysisAnswerSchema, SUBMIT_ANALYSIS, type AnalysisAnswer, type Eviden
 import { planView, PlanSchema, ProposalsSchema, SUBMIT_PLAN, SUBMIT_PROPOSALS, type PlanView, type Proposals } from './create.js';
 import type { FileKind, ReadFile } from '../files.js';
 import type { DashboardDoc } from '../dashboards/validate.js';
+import { SELECTION_HEADER } from './prompt.js';
 
 /**
  * Conversations with the web app's assistant. Each belongs to one person in
@@ -374,7 +375,8 @@ export class Conversations {
           continue;
         }
         if (r.role === 'user') {
-          if (b.type === 'text' && b.text.trim()) items.push({ kind: 'user', turn: r.turn, text: b.text });
+          // The selection that went with the message is data for the model, not the person's words.
+          if (b.type === 'text' && b.text.trim() && !b.text.startsWith(SELECTION_HEADER)) items.push({ kind: 'user', turn: r.turn, text: b.text });
           if (b.type === 'tool_result' && delivered.has(b.tool_use_id)) {
             const item = delivered.get(b.tool_use_id)!;
             if (b.is_error) items.splice(items.indexOf(item), 1);

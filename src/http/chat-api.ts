@@ -1,7 +1,7 @@
 import { streamSSE } from 'hono/streaming';
 import { anthropicModel, runTurn, type ChatEvent, type ModelCall, type ToolBox } from '../ai/agent.js';
 import { Conversations } from '../ai/conversations.js';
-import { contextMessage, type ChatContext, type ChatSelection } from '../ai/prompt.js';
+import { contextMessage, selectionData, type ChatContext, type ChatSelection } from '../ai/prompt.js';
 import { listGuides } from '../guides.js';
 import { nodeInfo } from '../dashboards/nodes.js';
 import { pinVisual, PinSchema } from '../ai/pin.js';
@@ -370,6 +370,8 @@ export function chatRoutes(app: ApiApp, services: McpServices, options: ChatApiO
     let conv;
     let model: ModelCall;
     let context: string | undefined;
+    /** What the person selected, sent with their message as data. */
+    let selection: string | undefined;
     let wizard: WizardContext | undefined;
     let files: string[] = [];
     let claimed: string | null = null;
@@ -402,8 +404,10 @@ export function chatRoutes(app: ApiApp, services: McpServices, options: ChatApiO
       model = (options.model ?? anthropicModel)(creds.apiKey);
       // The wizard's choices only count in a conversation that started in it.
       wizard = conv.mode === 'create' ? await resolveWizard(ctx.who, b['context']) : undefined;
-      const message = [contextMessage(await resolveContext(ctx.who, b['context'])), ...(wizard ? wizardLines(wizard) : [])].join('\n');
+      const resolved = await resolveContext(ctx.who, b['context']);
+      const message = [contextMessage(resolved), ...(wizard ? wizardLines(wizard) : [])].join('\n');
       context = message !== conv.last_context ? message : undefined;
+      selection = resolved.selection ? selectionData(resolved.selection) : undefined;
       if (Array.isArray(b['files']) && b['files'].length) {
         const known = await conversations.files(conv.id);
         const ids = [...new Set(b['files'].filter((x): x is string => typeof x === 'string'))];
@@ -438,7 +442,7 @@ export function chatRoutes(app: ApiApp, services: McpServices, options: ChatApiO
       try {
         await runTurn(
           { services, who: ctx.who, conversations, model, ...(options.toolBox ? { toolBox: options.toolBox } : {}) },
-          { conversation: conv, text, context, phase: wizard?.phase, files },
+          { conversation: conv, text, context, selection, phase: wizard?.phase, files },
           emit,
           controller.signal,
         );
