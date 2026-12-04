@@ -1,7 +1,7 @@
 /*
  * pt-funnel: an example plugin. It draws with plain HTML and CSS and only
  * uses what the platform gives every component: its attributes, its data,
- * formatting and the theme colors.
+ * the shared helpers (toNumber, kind, format), interface text and the theme colors.
  */
 (function () {
   'use strict';
@@ -20,13 +20,18 @@
     '@media (max-width: 520px) { .pt-funnel-row { grid-template-columns: minmax(0, 1fr) auto; } .pt-funnel-track { grid-column: 1 / 3; order: 3; } .pt-funnel-rate { grid-column: 1 / 3; } }',
   ].join('\n');
 
-  function toNumber(v) {
-    if (typeof v === 'number') return Number.isFinite(v) ? v : null;
-    if (typeof v === 'string' && v.trim() !== '') {
-      var n = Number(v);
-      return Number.isFinite(n) ? n : null;
-    }
-    return null;
+  /*
+   * The plugin's own text, by language. ctx.t looks a key up in the platform's
+   * text first and falls back to what the plugin passes.
+   */
+  var TEXT = {
+    en: { 'funnel.rates': '↓ {previous} of previous · {first} of first' },
+    es: { 'funnel.rates': '↓ {previous} de la anterior · {first} de la primera' },
+  };
+
+  function text(ctx, key, vars) {
+    var table = TEXT[String(ctx.locale).split('-')[0]] || TEXT.en;
+    return ctx.t(key, vars, table[key] || TEXT.en[key]);
   }
 
   function ensureStyle() {
@@ -45,6 +50,9 @@
       var valueCol = ctx.attr('value');
       var format = ctx.attr('format') || 'num';
       var rates = ctx.bool('rates', true);
+      // Stages that are dates read as dates, not as 2026-11-01.
+      var stageKind = ctx.kind(stage);
+      var stageFormat = stageKind === 'date' || stageKind === 'datetime' ? stageKind : undefined;
 
       var title = ctx.attr('title');
       if (title) {
@@ -56,12 +64,12 @@
       if (!table.rows.length) {
         var e = document.createElement('div');
         e.className = 'pt-empty';
-        e.textContent = 'No data for this selection.';
+        e.textContent = ctx.t('data.empty');
         ctx.el.appendChild(e);
         return;
       }
 
-      var values = table.rows.map(function (r) { return toNumber(r[valueCol]) || 0; });
+      var values = table.rows.map(function (r) { return ctx.toNumber(r[valueCol]) || 0; });
       var max = Math.max.apply(null, values.concat([1]));
       var first = values[0] || 0;
       var list = document.createElement('div');
@@ -74,9 +82,10 @@
           var rate = document.createElement('div');
           rate.className = 'pt-funnel-rate';
           var prev = values[i - 1];
-          var fromPrev = prev ? ctx.format(value / prev, 'ratio') : '–';
-          var fromFirst = first ? ctx.format(value / first, 'ratio') : '–';
-          rate.textContent = '↓ ' + fromPrev + ' of previous · ' + fromFirst + ' of first';
+          rate.textContent = text(ctx, 'funnel.rates', {
+            previous: prev ? ctx.format(value / prev, 'ratio') : '–',
+            first: first ? ctx.format(value / first, 'ratio') : '–',
+          });
           list.appendChild(rate);
         }
         var row = document.createElement('div');
@@ -84,7 +93,10 @@
         row.setAttribute('role', 'listitem');
         var name = document.createElement('div');
         name.className = 'pt-funnel-stage';
-        name.textContent = r[stage] === null || r[stage] === undefined ? '–' : String(r[stage]);
+        var stageValue = r[stage];
+        name.textContent = stageFormat
+          ? ctx.format(stageValue, stageFormat)
+          : stageValue === null || stageValue === undefined || stageValue === '' ? '–' : String(stageValue);
         name.title = name.textContent;
         var track = document.createElement('div');
         track.className = 'pt-funnel-track';
@@ -102,6 +114,14 @@
         list.appendChild(row);
       });
       ctx.el.appendChild(list);
+      // The data source was cut off: later stages are missing.
+      if (table.truncated) {
+        var cut = document.createElement('div');
+        cut.className = 'pt-truncated';
+        cut.setAttribute('role', 'note');
+        cut.textContent = ctx.t('data.truncated', { n: ctx.format(table.rows.length, 'int') });
+        ctx.el.appendChild(cut);
+      }
     },
   });
 })();

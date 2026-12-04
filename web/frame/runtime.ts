@@ -1,11 +1,13 @@
 /**
  * Runs inside the sandboxed dashboard frame (opaque origin, no network).
- * The parent page sends {type:'render', html, data, filters, theme, locale, tab};
+ * The parent page sends {type:'render', html, data, filters, theme, locale, tab, rev};
  * this script turns the template into DOM and asks plugin components to draw.
  * The frame can only ask the parent for two things: open a detail list
  * ({type:'drill'}) and download a data source ({type:'download'}). In
  * selection mode it also tells the parent what the person clicked
  * ({type:'select'}): which numbered element of the page, and the data it shows.
+ * In edit mode it sends each change ({type:'edit', edit, rev}) with the rev of
+ * the drawing it was made on. A drawing that throws is reported as {type:'error'}.
  */
 import '@fontsource-variable/geist/index.css';
 import '@fontsource/space-grotesk/500.css';
@@ -18,6 +20,7 @@ import {
   aggregate,
   compare,
   formatValue,
+  isAggregate,
   isFormat,
   parseBinding,
   parseCondition,
@@ -29,11 +32,15 @@ import {
   isCurrency,
   MONEY_FORMATS,
   parseFormatSpec,
+  toNumber,
   type FormatSpec,
   type Look,
 } from '../../src/shared/template.js';
 
 type Column = { name: string; type: string };
+
+/** What a column holds, whatever database it came from. */
+export type ColumnKind = 'number' | 'date' | 'datetime' | 'text';
 type SourcePayload = { columns: Column[]; rows: unknown[][]; truncated: boolean } | { error: string };
 type DateRange = { from: string; to: string; preset: string; previous_from: string; previous_to: string };
 
@@ -54,6 +61,8 @@ interface RenderMessage {
   currency?: string;
   /** The data is still on its way: draw the page's blocks with placeholders where the data goes. */
   skeleton?: boolean;
+  /** The version of the dashboard being drawn; edits made on it carry it back. */
+  rev?: number;
 }
 
 /** A data point inside a component: a table cell, a bar. */
@@ -89,6 +98,18 @@ export interface ComponentContext {
   list(name: string): string[];
   /** The data source named by an attribute (default "data"). */
   data(attribute?: string): Table | undefined;
+  /**
+   * What a column of the data source holds: "number", "date", "datetime" or "text".
+   * Read from its type in ClickHouse's or DuckDB's words (Nullable(Int32), BIGINT,
+   * DECIMAL(18,3), TIMESTAMP…), or from its values when the type says nothing.
+   */
+  kind(column: string, attribute?: string): ColumnKind;
+  /** A value as a number, or null: numbers, numeric text, and true/false as 1/0. */
+  toNumber(value: unknown): number | null;
+  /** Combines values: sum, avg, min, max, count, first or last (the default, and for unknown names: first). */
+  aggregate(values: unknown[], fn?: string): unknown;
+  /** Whether a format is one the platform knows ("num", "money:EUR", "money:currency"…), to refuse a wrong one clearly. */
+  isFormat(format: string): boolean;
   /** Evaluates a condition such as "leads == 0" against one row of data. */
   test(condition: string, row: Record<string, unknown>): boolean;
   /**
@@ -143,6 +164,8 @@ const ALLOWED_TAGS = new Set([
   'header', 'footer', 'article', 'details', 'summary', 'sup', 'sub', 'mark',
 ]);
 const TEMPLATE_ATTRS = new Set(['data-each', 'data-if', 'data-when', 'data-when-style', 'data-block', 'data-width', 'data-tab']);
+/** The class the frame gives every component element (it is not part of the page). */
+const COMPONENT_CLASS = 'pt-component';
 
 /** Text of the components' own controls, by language. */
 const MESSAGES: Record<string, Record<string, string>> = {
@@ -162,10 +185,15 @@ const MESSAGES: Record<string, Record<string, string>> = {
     'width.third': 'One third',
     'width.quarter': 'One quarter',
     'data.truncated': 'Showing the first {n} rows; the data source returned more.',
+    'data.truncatedTotal': 'Computed from the first {n} rows only; the data source returned more.',
+    'loop.capped': 'Showing the first {n} of {total} rows.',
+    'loop.cappedMore': 'Showing the first {n} of {total} rows; the data source returned more.',
     'table.search': 'Search',
     'table.searchLabel': 'Search the table',
     'table.noMatch': 'No rows match the search.',
-    'table.showAll': 'Show all {n} rows',
+    'table.shown': 'Showing {shown} of {total} rows.',
+    'table.showMore': 'Show {n} more',
+    'table.capped': 'Showing the first {shown} of {total} rows. Download the CSV to see them all.',
     'table.download': 'Download CSV',
     'table.total': 'Total ({n} rows)',
     'money.mixed': 'Mixed currencies',
@@ -180,10 +208,32 @@ const MESSAGES: Record<string, Record<string, string>> = {
     'tree.pctParent': '% of parent',
     'chart.unavailable': 'Charts are not available in this frame.',
     'chart.other': 'Other',
+    'chart.limited': 'Showing the first {n} of {total} categories.',
+    'chart.line': 'Line chart',
+    'chart.bar': 'Bar chart',
+    'chart.points': '{n} points, from {from} to {to}',
+    'chart.categories': '{n} categories, from {from} to {to}',
+    'chart.onePoint': 'One point, {at}',
+    'chart.oneCategory': 'One category, {at}',
+    'chart.series': '{name}: first {first}, last {last}, lowest {min} ({minAt}), highest {max} ({maxAt})',
+    'delta.up': 'Up {value}',
+    'delta.down': 'Down {value}',
+    'delta.same': 'No change',
+    'delta.better': 'better',
+    'delta.worse': 'worse',
     'kpi.previous': 'vs previous period',
     'drill.hint': 'Show the rows behind this figure',
     'component.missing': 'The component <{tag}> is not available.',
     'component.failed': 'This component failed to draw: {message}',
+    'attr.column': '{attribute}: "{column}" is not a column of the data source.',
+    'attr.format': '{attribute}: "{format}" is not a format.',
+    'attr.ratio': 'ratios: "{item}" is not valid. Write name=numerator/denominator with columns from totals, e.g. ctr=clicks/impressions*100.',
+    'attr.compare': 'compare: "{item}" is not valid. Write column:previous_column:better, with better up, down or none.',
+    'attr.pair': '{attribute}: "{item}" is not valid. Write pairs separated by a colon, e.g. {example}.',
+    'snapshot.empty': 'Nothing is drawn yet.',
+    'snapshot.tooBig': 'This page has too many parts ({n}) to save as an image. Save it as PDF, or download its data as CSV.',
+    'snapshot.tooTall': 'This page is too long to save as an image. Save it as PDF.',
+    'snapshot.noCanvas': 'The browser cannot draw the image.',
   },
   es: {
     'data.empty': 'No hay datos para esta selección.',
@@ -201,10 +251,15 @@ const MESSAGES: Record<string, Record<string, string>> = {
     'width.third': 'Un tercio',
     'width.quarter': 'Un cuarto',
     'data.truncated': 'Se muestran las primeras {n} filas; hay más.',
+    'data.truncatedTotal': 'Calculado solo con las primeras {n} filas; hay más.',
+    'loop.capped': 'Se muestran las primeras {n} de {total} filas.',
+    'loop.cappedMore': 'Se muestran las primeras {n} de {total} filas; hay más.',
     'table.search': 'Buscar',
     'table.searchLabel': 'Buscar en la tabla',
     'table.noMatch': 'Ninguna fila coincide con la búsqueda.',
-    'table.showAll': 'Ver las {n} filas',
+    'table.shown': 'Se muestran {shown} de {total} filas.',
+    'table.showMore': 'Ver {n} más',
+    'table.capped': 'Se muestran las primeras {shown} de {total} filas. Descarga el CSV para verlas todas.',
     'table.download': 'Descargar CSV',
     'table.total': 'Total ({n} filas)',
     'money.mixed': 'Varias monedas',
@@ -219,10 +274,32 @@ const MESSAGES: Record<string, Record<string, string>> = {
     'tree.pctParent': '% del nivel',
     'chart.unavailable': 'Los gráficos no están disponibles en este marco.',
     'chart.other': 'Otros',
+    'chart.limited': 'Se muestran las primeras {n} de {total} categorías.',
+    'chart.line': 'Gráfico de líneas',
+    'chart.bar': 'Gráfico de barras',
+    'chart.points': '{n} puntos, de {from} a {to}',
+    'chart.categories': '{n} categorías, de {from} a {to}',
+    'chart.onePoint': 'Un punto, {at}',
+    'chart.oneCategory': 'Una categoría, {at}',
+    'chart.series': '{name}: primero {first}, último {last}, mínimo {min} ({minAt}), máximo {max} ({maxAt})',
+    'delta.up': 'Sube {value}',
+    'delta.down': 'Baja {value}',
+    'delta.same': 'Sin cambio',
+    'delta.better': 'mejor',
+    'delta.worse': 'peor',
     'kpi.previous': 'frente al periodo anterior',
     'drill.hint': 'Ver las filas que hay detrás de esta cifra',
     'component.missing': 'El componente <{tag}> no está disponible.',
     'component.failed': 'Este componente no se pudo dibujar: {message}',
+    'attr.column': '{attribute}: "{column}" no es una columna de los datos.',
+    'attr.format': '{attribute}: "{format}" no es un formato.',
+    'attr.ratio': 'ratios: "{item}" no es válido. Escribe nombre=numerador/denominador con columnas de totals, p. ej. ctr=clicks/impressions*100.',
+    'attr.compare': 'compare: "{item}" no es válido. Escribe columna:columna_anterior:mejor, con mejor up, down o none.',
+    'attr.pair': '{attribute}: "{item}" no es válido. Escribe pares separados por dos puntos, p. ej. {example}.',
+    'snapshot.empty': 'Todavía no hay nada dibujado.',
+    'snapshot.tooBig': 'Esta página tiene demasiadas partes ({n}) para guardarla como imagen. Guárdala como PDF o descarga sus datos en CSV.',
+    'snapshot.tooTall': 'Esta página es demasiado larga para guardarla como imagen. Guárdala como PDF.',
+    'snapshot.noCanvas': 'El navegador no puede dibujar la imagen.',
   },
 };
 
@@ -268,8 +345,17 @@ function makeDrillable(el: HTMLElement, open: () => void) {
 const registry = new Map<string, ComponentImpl>();
 window.platform = {
   version: 1,
+  // A plugin that registers wrongly is told so in the console, rather than its component silently missing.
   defineComponent(tag, impl) {
-    if (/^pt-[a-z][a-z0-9-]*$/.test(tag) && impl && typeof impl.render === 'function') registry.set(tag, impl);
+    if (typeof tag !== 'string' || !/^pt-[a-z][a-z0-9-]*$/.test(tag)) {
+      console.warn(`defineComponent: "${String(tag)}" is not a component name; use pt- and lower-case letters, digits and dashes.`);
+    } else if (!impl || typeof impl.render !== 'function') {
+      console.warn(`defineComponent: <${tag}> needs an object with a render(ctx) function.`);
+    } else if (registry.has(tag)) {
+      console.warn(`defineComponent: <${tag}> is already defined; the first definition stays.`);
+    } else {
+      registry.set(tag, impl);
+    }
   },
 };
 
@@ -277,37 +363,104 @@ let tables = new Map<string, Table>();
 let filters: Record<string, DateRange> = {};
 let locale = 'en-US';
 let currency = DEFAULT_CURRENCY;
-let cleanups: (() => void)[] = [];
+/** What each drawn component asked to be undone before it is drawn again (its chart, its observers). */
+let cleanups = new Map<HTMLElement, (() => void)[]>();
+
+function runCleanups(list: (() => void)[] | undefined) {
+  for (const fn of list ?? []) {
+    try {
+      fn();
+    } catch {
+      // A component's cleanup failing must not stop the others.
+    }
+  }
+}
+
+// ---- column kinds ---------------------------------------------------------------
+
+/** ClickHouse wraps types in Nullable(…) and LowCardinality(…), in either order. */
+const WRAPPER = /^(?:Nullable|LowCardinality)\((.*)\)$/i;
+/** Number types in ClickHouse's words (Int32, UInt64, Float64, Decimal(18, 3)) and DuckDB's (INTEGER, BIGINT, DOUBLE, DECIMAL(18,3)). */
+const NUMBER_TYPE =
+  /^(?:U?Int(?:8|16|32|64|128|256)|Float(?:32|64)|BFloat16|Decimal(?:32|64|128|256)?|TINYINT|SMALLINT|INTEGER|BIGINT|HUGEINT|UTINYINT|USMALLINT|UINTEGER|UBIGINT|UHUGEINT|VARINT|BIGNUM|NUMERIC|FLOAT|REAL|DOUBLE)(?:\s*\(.*\))?$/i;
+const DATE_TYPE = /^Date(?:32)?$/i;
+const DATETIME_TYPE = /^(?:DateTime(?:64)?(?:\s*\(.*\))?|TIMESTAMP(?:_S|_MS|_NS)?(?: WITH TIME ZONE)?|TIMESTAMPTZ)$/i;
+
+function kindOfType(type: string): ColumnKind | null {
+  let t = type.trim();
+  for (let m = WRAPPER.exec(t); m; m = WRAPPER.exec(t)) t = m[1]!.trim();
+  if (NUMBER_TYPE.test(t)) return 'number';
+  if (DATE_TYPE.test(t)) return 'date';
+  if (DATETIME_TYPE.test(t)) return 'datetime';
+  return null;
+}
+
+let kinds = new WeakMap<Table, Map<string, ColumnKind>>();
+
+/** What a column holds: by its type, or, when the type names none of the kinds, by its first value. */
+function columnKind(table: Table, column: string): ColumnKind {
+  let known = kinds.get(table);
+  if (!known) kinds.set(table, (known = new Map()));
+  let kind = known.get(column);
+  if (kind) return kind;
+  kind = kindOfType(table.columns.find((c) => c.name === column)?.type ?? '') ?? 'text';
+  if (kind === 'text') {
+    const first = table.rows.find((r) => r[column] !== null && r[column] !== undefined && r[column] !== '')?.[column];
+    if (typeof first === 'number') kind = 'number';
+  }
+  known.set(column, kind);
+  return kind;
+}
 
 type Scope = Map<string, Record<string, unknown>>;
+
+/** A value the object holds itself: a column named "constructor" or "__proto__" never reaches Object's own. */
+function own(obj: object | null | undefined, key: string): unknown {
+  return obj && Object.hasOwn(obj, key) ? (obj as Record<string, unknown>)[key] : undefined;
+}
 
 function lookup(path: string[], scope: Scope, agg?: string): unknown {
   const [head, ...rest] = path;
   if (!head) return undefined;
   if (head === 'filters') {
-    const f = filters[rest[0] ?? ''];
-    return f ? (f as unknown as Record<string, unknown>)[rest[1] ?? ''] : undefined;
+    const f = own(filters, rest[0] ?? '');
+    return f && typeof f === 'object' ? own(f, rest[1] ?? '') : undefined;
   }
   const row = scope.get(head);
-  if (row) return row[rest[0] ?? ''];
+  if (row) return own(row, rest[0] ?? '');
   const table = tables.get(head);
   if (!table || table.error) return undefined;
   const column = rest[0] ?? '';
-  if (agg) return aggregate(table.rows.map((r) => r[column]), agg as Parameters<typeof aggregate>[1]);
-  return table.rows[0]?.[column];
+  if (agg) return aggregate(table.rows.map((r) => own(r, column)), agg as Parameters<typeof aggregate>[1]);
+  return own(table.rows[0], column);
+}
+
+/** What a style may receive from the data: a plain number, or a short word such as #e05a2b or 45.5; anything else is 0. */
+const STYLE_WORD = /^[\w#.%-]{1,40}$/;
+
+function styleValue(value: unknown): string {
+  if (typeof value === 'number') return Number.isFinite(value) ? String(value) : '0';
+  if (typeof value === 'string' || typeof value === 'boolean') {
+    const text = String(value).trim();
+    return STYLE_WORD.test(text) ? text : '0';
+  }
+  return '0';
 }
 
 /**
- * Replaces bindings with formatted values. "style" keeps plain numbers (null
- * becomes 0); "value" keeps plain values (null becomes empty), for inputs.
+ * Replaces bindings with formatted values. "style" never formats (a number in
+ * the viewer's language, 45,5, would break the declaration): numbers stay plain
+ * and other values pass only as one short word, else 0. "value" keeps plain
+ * values (null becomes empty), for inputs.
  */
 function fill(text: string, scope: Scope, mode: 'text' | 'style' | 'value' = 'text'): string {
   BINDING.lastIndex = 0;
   return text.replace(BINDING, (_all, expr: string, pipes: string) => {
     const b = parseBinding(expr, pipes);
-    if (typeof b === 'string') return '';
+    if (typeof b === 'string') return mode === 'style' ? '0' : '';
     const value = lookup(b.path, scope, b.aggregate);
-    if (mode !== 'text' && !b.format) return value === null || value === undefined ? (mode === 'style' ? '0' : '') : String(value);
+    if (mode === 'style') return styleValue(value);
+    if (mode === 'value' && !b.format) return value === null || value === undefined ? '' : String(value);
     let code = currency;
     if (b.currency && 'code' in b.currency) code = b.currency.code;
     else if (b.currency) {
@@ -320,6 +473,49 @@ function fill(text: string, scope: Scope, mode: 'text' | 'style' | 'value' = 'te
   });
 }
 
+/** The cut-off data source a binding combines the rows of (sum, avg, count…), if any. */
+function partialSource(expr: string, pipes: string, scope: Scope): Table | null {
+  const b = parseBinding(expr, pipes);
+  if (typeof b === 'string' || !b.aggregate || b.aggregate === 'first') return null;
+  const head = b.path[0] ?? '';
+  if (head === 'filters' || scope.has(head)) return null;
+  const table = tables.get(head);
+  return table && !table.error && table.truncated ? table : null;
+}
+
+/**
+ * Text with bindings, as nodes. A figure that combines the rows of a data source
+ * that was cut off ({{orders.total|sum}} over the first 5,000 rows) is marked,
+ * with the reason as its title, so it does not pass for the whole total.
+ */
+function fillNodes(text: string, scope: Scope): Node[] {
+  const out: Node[] = [];
+  let plain = '';
+  let at = 0;
+  BINDING.lastIndex = 0;
+  for (const m of text.matchAll(BINDING)) {
+    const index = m.index ?? 0;
+    plain += text.slice(at, index);
+    at = index + m[0].length;
+    const value = fill(m[0], scope);
+    const cut = partialSource(m[1] ?? '', m[2] ?? '', scope);
+    if (!cut) {
+      plain += value;
+      continue;
+    }
+    if (plain) out.push(document.createTextNode(plain));
+    plain = '';
+    const mark = document.createElement('span');
+    mark.className = 'pt-partial';
+    mark.title = translate('data.truncatedTotal', { n: formatValue(cut.rows.length, 'int', locale) });
+    mark.textContent = value;
+    out.push(mark);
+  }
+  plain += text.slice(at);
+  if (plain || !out.length) out.push(document.createTextNode(plain));
+  return out;
+}
+
 /**
  * The currencies a binding's currency column gives: the loop row's, or, when the
  * binding adds up the same data source, those of every row it adds up.
@@ -327,25 +523,60 @@ function fill(text: string, scope: Scope, mode: 'text' | 'style' | 'value' = 'te
 function bindingCurrencies(path: string[], scope: Scope, aggregated: string | undefined): string[] {
   const [head, column] = path as [string, string];
   const row = scope.get(head);
-  if (row) return currencyCodes([row], column);
+  if (row) return codesOf(row, column);
   const table = tables.get(head);
   if (!table || table.error) return [];
-  return currencyCodes(aggregated === head ? table.rows : table.rows.slice(0, 1), column);
+  const rows = aggregated === head ? table.rows : table.rows[0];
+  return rows ? codesOf(rows, column) : [];
 }
 
-/** The currencies of a component's money format over some rows. */
-function formatCurrencies(spec: FormatSpec | null, rows: Record<string, unknown>[]): string[] {
+type Row = Record<string, unknown>;
+
+/** Formats as parsed, by their text: a table formats every cell with the same few. */
+const specs = new Map<string, FormatSpec | null>();
+
+function specOf(format: unknown): FormatSpec | null {
+  if (typeof format !== 'string' || !format) return null;
+  let spec = specs.get(format);
+  if (spec === undefined) {
+    spec = parseFormatSpec(format);
+    if (specs.size >= 1000) specs.clear();
+    specs.set(format, spec);
+  }
+  return spec;
+}
+
+/**
+ * The currency codes in a column of some rows (or of one row), worked out once
+ * per rows array: checking a code builds an Intl.NumberFormat, and a money
+ * column would otherwise check every row each time a cell is formatted.
+ */
+let codeCache = new WeakMap<object, Map<string, string[]>>();
+
+function codesOf(rows: Row | Row[], column: string): string[] {
+  let byColumn = codeCache.get(rows);
+  if (!byColumn) codeCache.set(rows, (byColumn = new Map()));
+  let codes = byColumn.get(column);
+  if (!codes) {
+    codes = currencyCodes(Array.isArray(rows) ? rows : [rows], column);
+    byColumn.set(column, codes);
+  }
+  return codes;
+}
+
+/** The currencies of a component's money format over some rows (or one row). Not to be changed: it may be cached. */
+function formatCurrencies(spec: FormatSpec | null, rows: Row | Row[] | undefined): readonly string[] {
   if (!spec || !MONEY_FORMATS.includes(spec.format)) return [];
   if (!spec.currency) return [currency];
   if ('code' in spec.currency) return [spec.currency.code];
-  const codes = currencyCodes(rows, spec.currency.path.at(-1)!);
+  const codes = rows ? codesOf(rows, spec.currency.path.at(-1)!) : [];
   return codes.length ? codes : [currency];
 }
 
-function componentFormat(value: unknown, format: string | undefined, rows?: Record<string, unknown> | Record<string, unknown>[]): string {
-  const spec = format ? parseFormatSpec(format) : null;
+function componentFormat(value: unknown, format: string | undefined, rows?: Row | Row[]): string {
+  const spec = specOf(format);
   if (!spec) return formatValue(value, undefined, locale, currency);
-  const codes = formatCurrencies(spec, Array.isArray(rows) ? rows : rows ? [rows] : []);
+  const codes = formatCurrencies(spec, rows);
   if (codes.length > 1) return translate('money.mixed');
   return formatValue(value, spec.format, locale, codes[0] ?? currency);
 }
@@ -373,8 +604,36 @@ let marks = new WeakMap<Element, SelectionPoint>();
 /** The data point under the pointer, per component. */
 let hovered = new WeakMap<Element, SelectionPoint | null>();
 
+/** A loop draws at most this many rows (the page could hold thousands); a note says what is left out. */
+const MAX_LOOP_ROWS = 500;
+const INLINE_TAGS = new Set(['span', 'strong', 'em', 'b', 'i', 'small', 'code', 'mark', 'sup', 'sub']);
+
+/** The note after a loop that left rows out, made to fit where the loop is: a table row, a list item, a line. */
+function loopNote(src: Element, text: string): Node {
+  const tag = src.tagName.toLowerCase();
+  const row = () => {
+    const tr = document.createElement('tr');
+    const td = document.createElement('td');
+    td.colSpan = 1000;
+    td.className = 'pt-loop-more';
+    td.textContent = text;
+    tr.appendChild(td);
+    return tr;
+  };
+  if (tag === 'tr') return row();
+  if (tag === 'thead' || tag === 'tbody' || tag === 'tfoot') {
+    const body = document.createElement('tbody');
+    body.appendChild(row());
+    return body;
+  }
+  const note = document.createElement(tag === 'li' || tag === 'td' || tag === 'th' ? tag : INLINE_TAGS.has(tag) ? 'span' : 'div');
+  note.className = 'pt-loop-more';
+  note.textContent = text;
+  return note;
+}
+
 function renderNode(node: Node, scope: Scope): Node[] {
-  if (node.nodeType === Node.TEXT_NODE) return [document.createTextNode(fill(node.nodeValue ?? '', scope))];
+  if (node.nodeType === Node.TEXT_NODE) return fillNodes(node.nodeValue ?? '', scope);
   if (node.nodeType !== Node.ELEMENT_NODE) return [];
   const src = node as Element;
   const each = src.getAttribute('data-each');
@@ -382,7 +641,15 @@ function renderNode(node: Node, scope: Scope): Node[] {
     const m = EACH.exec(each);
     const table = m ? tables.get(m[2]!) : undefined;
     if (!m || !table || table.error) return [];
-    return table.rows.flatMap((row) => renderElement(src, new Map(scope).set(m[1]!, row)));
+    const rows = table.rows.length > MAX_LOOP_ROWS ? table.rows.slice(0, MAX_LOOP_ROWS) : table.rows;
+    const out = rows.flatMap((row) => renderElement(src, new Map(scope).set(m[1]!, row)));
+    const int = (n: number) => formatValue(n, 'int', locale);
+    if (rows.length < table.rows.length) {
+      out.push(loopNote(src, translate(table.truncated ? 'loop.cappedMore' : 'loop.capped', { n: int(rows.length), total: int(table.rows.length) })));
+    } else if (table.truncated) {
+      out.push(loopNote(src, translate('data.truncated', { n: int(rows.length) })));
+    }
+    return out;
   }
   return renderElement(src, scope);
 }
@@ -420,6 +687,8 @@ function renderElement(src: Element, scope: Scope): Node[] {
   }
   if (style) el.setAttribute('style', style);
   if (isComponent) {
+    // Every component is a block, whatever plugin it comes from: the style sheet targets this class.
+    el.classList.add(COMPONENT_CLASS);
     pending.push(el);
     return [el];
   }
@@ -467,6 +736,8 @@ function drawComponent(el: HTMLElement, theme: Theme) {
     errorBox(el, translate('component.missing', { tag }));
     return;
   }
+  const undo: (() => void)[] = [];
+  cleanups.set(el, undo);
   const dataName = (attribute = 'data') => el.getAttribute(attribute) ?? undefined;
   const ctx: ComponentContext = {
     el,
@@ -489,27 +760,60 @@ function drawComponent(el: HTMLElement, theme: Theme) {
       const name = dataName(attribute);
       return name ? tables.get(name) : undefined;
     },
+    kind: (column, attribute) => {
+      const name = dataName(attribute);
+      const table = name ? tables.get(name) : undefined;
+      return table && typeof column === 'string' ? columnKind(table, column) : 'text';
+    },
+    toNumber,
+    aggregate: (values, fn) => aggregate(Array.isArray(values) ? values : [], fn && isAggregate(fn) ? fn : 'first'),
+    isFormat: (format) => specOf(format) !== null,
     format: componentFormat,
-    currencies: (format, rows) => formatCurrencies(format ? parseFormatSpec(format) : null, rows),
+    currencies: (format, rows) => formatCurrencies(specOf(format), rows).slice(),
     resolveFormat: (format, rows) => {
-      const spec = format ? parseFormatSpec(format) : null;
+      const spec = specOf(format);
       if (!spec || !MONEY_FORMATS.includes(spec.format)) return format;
       const codes = formatCurrencies(spec, rows);
       return codes.length > 1 ? null : `${spec.format}:${codes[0] ?? currency}`;
     },
     test: (condition, row) => {
-      const c = parseCondition(condition);
+      const c = typeof condition === 'string' ? parseCondition(condition) : null;
       if (!c) return false;
-      const right = c.right.kind === 'path' ? row[c.right.value[0] ?? ''] : c.right.value;
-      return compare(row[c.left[0] ?? ''], c.op, right);
+      const right = c.right.kind === 'path' ? own(row, c.right.value[0] ?? '') : c.right.value;
+      return compare(own(row, c.left[0] ?? ''), c.op, right);
     },
     theme,
     locale,
     libs: { echarts: window.echarts },
     onResize: (callback) => {
-      const ro = new ResizeObserver(() => callback());
+      // A ResizeObserver reports once as soon as it observes: that is the size the
+      // component was just drawn at, not a change. Only real changes call back,
+      // at most once per frame.
+      let width = Math.round(el.getBoundingClientRect().width);
+      let height = -1;
+      let frame = 0;
+      const ro = new ResizeObserver((entries) => {
+        const entry = entries[entries.length - 1];
+        if (!entry) return;
+        const box = entry.borderBoxSize?.[0];
+        const w = Math.round(box ? box.inlineSize : entry.contentRect.width);
+        const h = Math.round(box ? box.blockSize : entry.contentRect.height);
+        // The first report only counts if the width moved since drawing (the height
+        // grows as the component adds its notes).
+        const changed = height < 0 ? w !== width : w !== width || h !== height;
+        width = w;
+        height = h;
+        if (!changed || frame) return;
+        frame = requestAnimationFrame(() => {
+          frame = 0;
+          if (el.isConnected) callback();
+        });
+      });
       ro.observe(el);
-      cleanups.push(() => ro.disconnect());
+      undo.push(() => {
+        ro.disconnect();
+        cancelAnimationFrame(frame);
+      });
     },
     showError: (message) => errorBox(el, message),
     drill: (name, inputs, title) => openDrill(name, inputs, title),
@@ -527,7 +831,7 @@ function drawComponent(el: HTMLElement, theme: Theme) {
   }
   try {
     const cleanup = impl.render(ctx);
-    if (typeof cleanup === 'function') cleanups.push(cleanup);
+    if (typeof cleanup === 'function') undo.push(cleanup);
   } catch (err) {
     errorBox(el, translate('component.failed', { message: err instanceof Error ? err.message : String(err) }));
   }
@@ -552,8 +856,6 @@ function drawSkeleton(el: HTMLElement) {
     return d;
   };
   el.textContent = '';
-  // A component from a plugin may not say how it is laid out; its placeholder needs a block.
-  if (getComputedStyle(el).display === 'inline') el.style.display = 'block';
   if (tag === 'pt-kpi') {
     const card = box('kpi');
     const label = document.createElement('span');
@@ -679,6 +981,19 @@ function sourcesOf(el: HTMLElement): string[] {
   return [...out];
 }
 
+/** A component's attributes as the page wrote them (filled in), without the class the frame adds. */
+function pageAttributes(el: Element): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const a of Array.from(el.attributes)) {
+    if (a.name !== 'class') out[a.name] = a.value;
+    else {
+      const kept = a.value.split(/\s+/).filter((c) => c && c !== COMPONENT_CLASS).join(' ');
+      if (kept) out['class'] = kept;
+    }
+  }
+  return out;
+}
+
 function sendSelection() {
   const el = chain[chainIndex];
   if (!el) return;
@@ -699,7 +1014,7 @@ function sendSelection() {
       text: text.slice(0, 300),
       rows: (drawnRows.get(el) ?? []).map((r) => plainRow(r)),
       sources: sourcesOf(el),
-      attributes: el.tagName.toLowerCase().startsWith('pt-') ? Object.fromEntries(Array.from(el.attributes).map((a) => [a.name, a.value])) : {},
+      attributes: el.tagName.toLowerCase().startsWith('pt-') ? pageAttributes(el) : {},
       ...(point ? { point: { ...point.point, row: plainRow(point.point.row) } } : {}),
       // Wider selections the person can switch to: the numbered ancestors, from the block down.
       path: [
@@ -796,8 +1111,11 @@ function markPicked(scroll: boolean) {
   if (scroll && found) toParent({ type: 'focus', top: found.getBoundingClientRect().top + window.scrollY });
 }
 
+/** The dashboard version on screen: an edit names it, so the parent can tell an edit of an older drawing. */
+let shownRev: number | undefined;
+
 function sendEdit(edit: Record<string, unknown>) {
-  toParent({ type: 'edit', edit });
+  toParent({ type: 'edit', edit, ...(shownRev !== undefined ? { rev: shownRev } : {}) });
 }
 
 /** Fixed text: no data in it, no other elements, not repeated by a loop. */
@@ -920,8 +1238,13 @@ function showDrop(target: HTMLElement | null, placeAt: 'before' | 'after') {
   }
 }
 
+/** Ends the drag under way: drops the block (true) or leaves everything as it was (false). */
+let endDrag: ((drop: boolean) => void) | null = null;
+
 function startDrag(e: PointerEvent, block: HTMLElement) {
+  if (e.button !== 0) return;
   e.preventDefault();
+  endDrag?.(false);
   dragging = { block, target: null, place: 'after' };
   block.classList.add('pt-dragging');
   document.documentElement.classList.add('pt-drag-active');
@@ -932,25 +1255,35 @@ function startDrag(e: PointerEvent, block: HTMLElement) {
     dragging.place = at?.place ?? 'after';
     showDrop(dragging.target, dragging.place);
   };
-  const up = () => {
+  const end = (drop: boolean) => {
     document.removeEventListener('pointermove', move);
     document.removeEventListener('pointerup', up);
+    document.removeEventListener('pointercancel', cancel);
     document.documentElement.classList.remove('pt-drag-active');
     block.classList.remove('pt-dragging');
     if (dropLine) dropLine.hidden = true;
     const d = dragging;
     dragging = null;
-    if (d?.target) {
+    endDrag = null;
+    // A drawing that arrived meanwhile has other blocks: the drop no longer means anything.
+    if (drop && d?.target && block.isConnected && d.target.isConnected) {
       sendEdit({ op: 'move', block: block.getAttribute('data-block'), target: d.target.getAttribute('data-block'), place: d.place });
     }
   };
+  const up = () => end(true);
+  // The browser took the pointer (a scroll, a system gesture): nothing moves.
+  const cancel = () => end(false);
+  endDrag = end;
   document.addEventListener('pointermove', move);
   document.addEventListener('pointerup', up);
+  document.addEventListener('pointercancel', cancel);
 }
 
 function startTyping(el: HTMLElement) {
   if (typing?.el === el) return;
   finishTyping(true);
+  // Finishing the earlier text may have drawn a waiting update: this element is gone.
+  if (!el.isConnected) return;
   typing = { el, node: Number(el.getAttribute(NODE)), before: el.textContent ?? '' };
   try {
     el.contentEditable = 'plaintext-only';
@@ -1013,11 +1346,14 @@ document.addEventListener(
     e.preventDefault();
     e.stopPropagation();
     e.stopImmediatePropagation();
+    let block = target.closest<HTMLElement>('.pt-block');
+    const name = block?.getAttribute('data-block') ?? null;
     const text = target.closest(`[${NODE}]`);
     if (text && canType(text)) startTyping(text);
     else finishTyping(true);
+    // Finishing a text may have drawn a waiting update: the block is the new one of the same name.
+    if (block && !block.isConnected) block = blocks().find((b) => b.getAttribute('data-block') === name) ?? null;
     // On touch screens there is no hover: a tap shows the block's bar.
-    const block = target.closest<HTMLElement>('.pt-block');
     if (block) {
       showBar(block);
       picked = block.getAttribute('data-block');
@@ -1028,10 +1364,22 @@ document.addEventListener(
   true,
 );
 
+/** Fields whose keys belong to what is typed in them: Ctrl+Z there undoes the typing, not the dashboard. */
+function isField(target: EventTarget | null): boolean {
+  return target instanceof HTMLElement && (target.isContentEditable || Boolean(target.closest('input, select, textarea')));
+}
+
 document.addEventListener(
   'keydown',
   (e) => {
+    if (dragging && e.key === 'Escape') {
+      e.preventDefault();
+      endDrag?.(false);
+      return;
+    }
     if (typing) {
+      // While an input method composes a character, Enter and Escape belong to it.
+      if (e.isComposing || e.keyCode === 229) return;
       if (e.key === 'Enter' && !e.shiftKey) {
         e.preventDefault();
         finishTyping(true);
@@ -1041,7 +1389,15 @@ document.addEventListener(
       }
       return;
     }
-    if (!editing) return;
+    // In selection and edit mode a click on a figure never opens its detail list; nor do Enter and Space.
+    if ((selecting || editing) && (e.key === 'Enter' || e.key === ' ') && e.target instanceof Element && e.target.closest('.pt-drill')) {
+      e.preventDefault();
+      e.stopPropagation();
+      e.stopImmediatePropagation();
+      if (selecting) select(e.target);
+      return;
+    }
+    if (!editing || isField(e.target)) return;
     const mod = e.ctrlKey || e.metaKey;
     if (mod && e.key.toLowerCase() === 'z') {
       e.preventDefault();
@@ -1080,20 +1436,62 @@ function applyLook(look: Look, mode: 'light' | 'dark') {
   }
 }
 
+/** The theme and look the page is drawn in. */
+let shownMode: 'light' | 'dark' = 'light';
+let shownLook: Look = {};
+/** A print turned the dark page light; it goes back afterwards. */
+let printing = false;
+/** The components of the drawing on screen. */
+let drawn: HTMLElement[] = [];
+
+/** Draws one component again, in another theme: its own cleanups first. */
+function redraw(el: HTMLElement, theme: Theme) {
+  runCleanups(cleanups.get(el));
+  cleanups.delete(el);
+  el.textContent = '';
+  drawComponent(el, theme);
+}
+
+/**
+ * Printing from the dark theme: the style sheet turns the page light on paper,
+ * but drawings (charts) carry the colors they were drawn with, so they are drawn
+ * again in the light theme and back in the dark one after printing.
+ */
+function drawIn(mode: 'light' | 'dark') {
+  applyLook(shownLook, mode);
+  const theme = readTheme(mode);
+  for (const el of drawn) if (el.isConnected && el.querySelector('svg, canvas')) redraw(el, theme);
+}
+
+window.addEventListener('beforeprint', () => {
+  if (shownMode !== 'dark' || printing || !drawn.length) return;
+  printing = true;
+  drawIn('light');
+});
+
+window.addEventListener('afterprint', () => {
+  if (!printing) return;
+  printing = false;
+  // The colors are read from the style sheet: wait until it is no longer the one for paper.
+  const paper = window.matchMedia('print');
+  if (paper.matches) paper.addEventListener('change', () => drawIn(shownMode), { once: true });
+  else drawIn(shownMode);
+});
+
 function render(msg: RenderMessage) {
-  for (const fn of cleanups) {
-    try {
-      fn();
-    } catch {
-      // ignore
-    }
-  }
-  cleanups = [];
+  for (const list of cleanups.values()) runCleanups(list);
+  cleanups = new Map();
   pending.length = 0;
+  drawn = [];
+  printing = false;
   locale = msg.locale || 'en-US';
+  // Screen readers read the page in its language.
+  document.documentElement.lang = locale;
   currency = isCurrency(msg.currency) ? msg.currency : DEFAULT_CURRENCY;
   filters = msg.filters ?? {};
   tables = new Map(Object.entries(msg.data ?? {}).map(([k, v]) => [k, toTable(v)]));
+  kinds = new WeakMap();
+  codeCache = new WeakMap();
   rowSource = new WeakMap();
   for (const [name, table] of tables) for (const row of table.rows) rowSource.set(row, name);
   drawnRows = new WeakMap();
@@ -1105,11 +1503,18 @@ function render(msg: RenderMessage) {
   hoverBox = null;
   selectBox = null;
   typing = null;
+  // A drag under way was over the old blocks: it ends without moving anything.
+  endDrag?.(false);
+  dragging = null;
+  document.documentElement.classList.remove('pt-drag-active');
   bar = null;
   barBlock = null;
   dropLine = null;
+  shownRev = typeof msg.rev === 'number' && Number.isFinite(msg.rev) ? msg.rev : undefined;
   const mode = msg.theme === 'dark' ? 'dark' : 'light';
-  applyLook(cleanLook(msg.look), mode);
+  shownMode = mode;
+  shownLook = cleanLook(msg.look);
+  applyLook(shownLook, mode);
 
   const template = new DOMParser().parseFromString(`<body>${msg.html}</body>`, 'text/html').body;
   const page = document.createElement('main');
@@ -1138,8 +1543,9 @@ function render(msg: RenderMessage) {
     reportHeight();
     return;
   }
-  const theme = readTheme(msg.theme === 'dark' ? 'dark' : 'light');
-  for (const el of pending) drawComponent(el, theme);
+  const theme = readTheme(mode);
+  drawn = pending.slice();
+  for (const el of drawn) drawComponent(el, theme);
   if (editing) markTypeable();
   markPicked(false);
   reportHeight();
@@ -1148,34 +1554,123 @@ function render(msg: RenderMessage) {
   if (changed) toParent({ type: 'focus', top: changed.getBoundingClientRect().top + window.scrollY });
 }
 
+/** The image copies the style of every element: past these, it is refused with a reason rather than left to fail. */
+const SNAPSHOT_MAX_ELEMENTS = 20_000;
+/** Browsers do not draw a canvas much taller than this. */
+const SNAPSHOT_MAX_SIDE = 32_000;
+const SVG_NS = 'http://www.w3.org/2000/svg';
+
+/** Properties every browser passes from an element to its children: a child that has its parent's value needs none of its own. */
+const INHERITED = new Set([
+  'color', 'font-family', 'font-size', 'font-style', 'font-weight', 'font-stretch', 'font-variant', 'font-variant-ligatures',
+  'font-variant-caps', 'font-variant-numeric', 'font-variant-east-asian', 'font-variant-alternates', 'font-variant-position',
+  'font-feature-settings', 'font-kerning', 'font-optical-sizing', 'font-variation-settings', 'font-size-adjust', 'font-palette',
+  'font-synthesis', 'font-synthesis-weight', 'font-synthesis-style', 'font-synthesis-small-caps', 'line-height', 'letter-spacing',
+  'word-spacing', 'text-align', 'text-align-last', 'text-indent', 'text-transform', 'text-rendering', 'text-shadow', 'white-space',
+  'white-space-collapse', 'text-wrap', 'text-wrap-mode', 'text-wrap-style', 'word-break', 'overflow-wrap', 'word-wrap', 'hyphens',
+  'line-break', 'direction', 'writing-mode', 'text-orientation', 'visibility', 'cursor', 'pointer-events', 'caret-color',
+  'accent-color', 'color-scheme', 'list-style-type', 'list-style-position', 'list-style-image', 'border-collapse', 'border-spacing',
+  'caption-side', 'empty-cells', 'quotes', 'tab-size', 'orphans', 'widows', 'image-rendering', 'print-color-adjust',
+  '-webkit-print-color-adjust', '-webkit-font-smoothing', '-webkit-text-fill-color', '-webkit-text-stroke-color',
+  '-webkit-text-stroke-width', '-webkit-locale', 'text-underline-position', 'text-decoration-skip-ink', 'text-emphasis-color',
+  'text-emphasis-position', 'text-emphasis-style', 'ruby-position', 'paint-order', 'fill', 'fill-opacity', 'fill-rule', 'stroke',
+  'stroke-width', 'stroke-opacity', 'stroke-dasharray', 'stroke-dashoffset', 'stroke-linecap', 'stroke-linejoin',
+  'stroke-miterlimit', 'text-anchor', 'clip-rule', 'color-interpolation', 'color-interpolation-filters', 'shape-rendering',
+  'marker-start', 'marker-mid', 'marker-end',
+]);
+
 /**
- * The page as a PNG image: a copy of it with every computed style written in,
+ * What each tag looks like with none of the page's styles: elements in a shadow
+ * root (the page's style sheet does not reach it) under a host that resets
+ * what they inherit, as the image's own document will.
+ */
+function styleBaselines() {
+  const host = document.createElement('div');
+  host.style.cssText = 'all: initial; position: absolute; left: -100000px; top: 0; width: 1000px;';
+  const root = host.attachShadow({ mode: 'open' });
+  const svg = document.createElementNS(SVG_NS, 'svg');
+  root.appendChild(svg);
+  document.body.appendChild(host);
+  const known = new Map<string, CSSStyleDeclaration>();
+  return {
+    of(el: Element): CSSStyleDeclaration {
+      const inSvg = el.namespaceURI === SVG_NS;
+      const key = `${inSvg ? 'svg:' : ''}${el.localName}`;
+      let css = known.get(key);
+      if (!css) {
+        const probe = inSvg ? document.createElementNS(SVG_NS, el.localName) : document.createElement(el.localName);
+        (inSvg && el.localName !== 'svg' ? svg : root).appendChild(probe);
+        css = getComputedStyle(probe);
+        known.set(key, css);
+      }
+      return css;
+    },
+    remove: () => host.remove(),
+  };
+}
+
+type Baselines = ReturnType<typeof styleBaselines>;
+
+/**
+ * Writes the properties the copy would not get by itself: those that differ from
+ * what it inherits (for inherited ones) or from its tag's plain look (for the rest).
+ * Writing all of them, on every element, made the image too heavy to draw.
+ */
+function writeStyles(css: CSSStyleDeclaration, to: CSSStyleDeclaration, base: CSSStyleDeclaration, parent: CSSStyleDeclaration | null) {
+  for (let i = 0; i < css.length; i++) {
+    const prop = css.item(i);
+    if (prop === 'content') continue;
+    const value = css.getPropertyValue(prop);
+    const inherits = parent ? parent.getPropertyValue(prop) : base.getPropertyValue(prop);
+    if (INHERITED.has(prop) ? value === inherits : value === inherits && value === base.getPropertyValue(prop)) continue;
+    to.setProperty(prop, value);
+  }
+}
+
+function copyStyles(from: Element, to: Element, parent: CSSStyleDeclaration | null, baselines: Baselines) {
+  const css = getComputedStyle(from);
+  const style = (to as HTMLElement | SVGElement).style;
+  if (style) writeStyles(css, style, baselines.of(from), parent);
+  for (let i = 0; i < from.children.length; i++) {
+    const b = to.children[i];
+    if (b) copyStyles(from.children[i]!, b, css, baselines);
+  }
+  // Text the style sheet adds (the warning sign before a note) is not in the page: the copy gets it as text.
+  if (!(from instanceof HTMLElement)) return;
+  for (const which of ['::before', '::after'] as const) {
+    const pseudo = getComputedStyle(from, which);
+    const m = /^"((?:[^"\\]|\\.)*)"/.exec(pseudo.content);
+    if (!m) continue;
+    const span = document.createElement('span');
+    span.textContent = m[1]!.replace(/\\(.)/g, '$1');
+    writeStyles(pseudo, span.style, baselines.of(span), css);
+    if (which === '::before') to.insertBefore(span, to.firstChild);
+    else to.appendChild(span);
+  }
+}
+
+/**
+ * The page as a PNG image: a copy of it with its computed styles written in,
  * drawn through an SVG on a canvas. Nothing leaves the frame but the image.
  * The frame cannot load anything, so text uses the system's fonts.
  */
 async function snapshot(): Promise<string> {
   const page = document.querySelector<HTMLElement>('.pt-page');
-  if (!page) throw new Error('Nothing is drawn yet.');
-  const width = Math.ceil(document.documentElement.scrollWidth);
-  const height = Math.ceil(document.documentElement.scrollHeight);
+  if (!page) throw new Error(translate('snapshot.empty'));
+  // Too much to copy: a clear refusal instead of a frozen tab or a blank image.
+  const count = page.getElementsByTagName('*').length + 1;
+  if (count > SNAPSHOT_MAX_ELEMENTS) throw new Error(translate('snapshot.tooBig', { n: formatValue(count, 'int', locale) }));
+  const width = Math.ceil(document.documentElement.clientWidth);
+  const height = contentHeight();
+  if (height > SNAPSHOT_MAX_SIDE || width > SNAPSHOT_MAX_SIDE) throw new Error(translate('snapshot.tooTall'));
   const clone = page.cloneNode(true) as HTMLElement;
-  const copyStyles = (from: Element, to: Element) => {
-    const css = getComputedStyle(from);
-    const style = (to as HTMLElement | SVGElement).style;
-    if (style) {
-      for (let i = 0; i < css.length; i++) {
-        const prop = css.item(i);
-        style.setProperty(prop, css.getPropertyValue(prop), css.getPropertyPriority(prop));
-      }
-    }
-    // Controls only for the screen (selection boxes, edit bars) are left out of the image.
-    for (let i = 0; i < from.children.length; i++) {
-      const a = from.children[i]!;
-      const b = to.children[i];
-      if (b) copyStyles(a, b);
-    }
-  };
-  copyStyles(page, clone);
+  const baselines = styleBaselines();
+  try {
+    copyStyles(page, clone, null, baselines);
+  } finally {
+    baselines.remove();
+  }
+  // Controls only for the screen (selection boxes, edit bars) are left out of the image.
   clone.querySelectorAll('.pt-select-hover, .pt-select-select, .pt-edit-bar, .pt-drop-line').forEach((n) => n.remove());
   const background = getComputedStyle(document.body).backgroundColor;
   const xml = new XMLSerializer().serializeToString(clone);
@@ -1193,7 +1688,7 @@ async function snapshot(): Promise<string> {
   canvas.width = Math.round(width * scale);
   canvas.height = Math.round(height * scale);
   const ctx = canvas.getContext('2d');
-  if (!ctx) throw new Error('The browser cannot draw the image.');
+  if (!ctx) throw new Error(translate('snapshot.noCanvas'));
   ctx.fillStyle = background;
   ctx.fillRect(0, 0, canvas.width, canvas.height);
   ctx.scale(scale, scale);
@@ -1201,9 +1696,23 @@ async function snapshot(): Promise<string> {
   return canvas.toDataURL('image/png');
 }
 
+/** The parent never makes the frame taller than this; a longer page scrolls inside the frame. */
+const MAX_FRAME_HEIGHT = 30_000;
+
+/**
+ * The height of what is drawn. The document's scrollHeight never drops below the
+ * frame's own height, so a page that got shorter would keep its old height.
+ */
+function contentHeight(): number {
+  return Math.ceil((document.body ?? document.documentElement).getBoundingClientRect().height);
+}
+
 let lastHeight = 0;
 function reportHeight() {
-  const height = Math.ceil(document.documentElement.scrollHeight);
+  // Nothing drawn yet: the parent keeps its placeholder height.
+  if (!document.querySelector('.pt-page')) return;
+  const height = contentHeight();
+  document.documentElement.classList.toggle('pt-scroll', height > MAX_FRAME_HEIGHT);
   if (height !== lastHeight) {
     lastHeight = height;
     toParent({ type: 'height', height });

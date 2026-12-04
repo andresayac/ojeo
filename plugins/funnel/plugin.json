@@ -1,6 +1,6 @@
 {
   "name": "funnel",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "title": "Funnel",
   "description": "Funnel chart for processes that lose volume stage by stage, such as leads to sales. Also an example of how to write a plugin.",
   "entry": "index.js",

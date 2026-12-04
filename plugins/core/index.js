@@ -1,5 +1,5 @@
 /*
- * Core components: pt-kpi, pt-bar-chart, pt-line-chart and pt-table.
+ * Core components: pt-kpi, pt-bar-chart, pt-line-chart, pt-table and pt-tree.
  * Runs inside the sandboxed dashboard frame and uses the same plugin
  * contract as any other plugin: window.platform.defineComponent(tag, { render(ctx) }).
  */
@@ -9,48 +9,22 @@
   var platform = window.platform;
   if (!platform) return;
 
-  function toNumber(v) {
-    if (typeof v === 'number') return Number.isFinite(v) ? v : null;
-    if (typeof v === 'string' && v.trim() !== '') {
-      var n = Number(v);
-      return Number.isFinite(n) ? n : null;
-    }
-    return null;
-  }
+  var lastId = 0;
 
-  function aggregate(values, fn) {
-    if (fn === 'count') return values.filter(function (v) { return v !== null && v !== undefined && v !== ''; }).length;
-    if (fn === 'last') return values[values.length - 1];
-    if (!fn || fn === 'first') return values[0];
-    var nums = values.map(toNumber).filter(function (n) { return n !== null; });
-    if (!nums.length) return null;
-    if (fn === 'sum') return nums.reduce(function (a, b) { return a + b; }, 0);
-    if (fn === 'avg') return nums.reduce(function (a, b) { return a + b; }, 0) / nums.length;
-    if (fn === 'min') return Math.min.apply(null, nums);
-    if (fn === 'max') return Math.max.apply(null, nums);
-    return values[0];
-  }
-
-  function isDateType(type) {
-    return /^(Nullable\()?(Date|DateTime)/.test(type || '');
-  }
-
-  function isNumericType(type) {
-    return /^(Nullable\()?(LowCardinality\()?(U?Int|Float|Decimal)/.test(type || '');
-  }
-
-  function columnType(table, name) {
-    for (var i = 0; i < table.columns.length; i++) if (table.columns[i].name === name) return table.columns[i].type;
-    return '';
-  }
-
+  /** The component's title, with an id a table can be labelled by. */
   function addTitle(ctx) {
     var text = ctx.attr('title');
-    if (!text) return;
+    if (!text) return null;
     var h = document.createElement('div');
     h.className = 'pt-component-title';
+    h.id = 'pt-title-' + ++lastId;
     h.textContent = text;
     ctx.el.appendChild(h);
+    return h;
+  }
+
+  function reducedMotion() {
+    return Boolean(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
   }
 
   /** A money format may read each row's currency; older frames only know plain formats. */
@@ -77,12 +51,45 @@
     ctx.el.appendChild(p);
   }
 
-  function truncatedNote(ctx, table) {
-    if (!table.truncated) return;
-    var p = document.createElement('div');
+  /**
+   * The data source was cut off. Shown rows say how many they are; figures that
+   * combine rows (sums, averages, counts) say they are computed from part of the data.
+   * The style sheet puts a warning sign before it, so it is never colour alone.
+   */
+  function truncatedNote(ctx, table, combines, tag) {
+    if (!table || !table.truncated) return null;
+    var p = document.createElement(tag || 'div');
     p.className = 'pt-truncated';
-    p.textContent = ctx.t('data.truncated', { n: table.rows.length });
-    ctx.el.appendChild(p);
+    p.setAttribute('role', 'note');
+    p.textContent = ctx.t(combines ? 'data.truncatedTotal' : 'data.truncated', { n: ctx.format(table.rows.length, 'int') });
+    if (!tag) ctx.el.appendChild(p);
+    return p;
+  }
+
+  /**
+   * Text attributes (formats, choices, ratios, compare…) are only checked for
+   * length before saving: a wrong column or format there is said clearly here,
+   * and the frame shows it in the component's error box, instead of a blank.
+   */
+  function fail(ctx, key, vars) {
+    throw new Error(ctx.t(key, vars));
+  }
+
+  function columnSet(table) {
+    var set = new Set();
+    table.columns.forEach(function (c) { set.add(c.name); });
+    return set;
+  }
+
+  function checkColumn(ctx, known, attribute, column) {
+    if (!known.has(column)) fail(ctx, 'attr.column', { attribute: attribute, column: column });
+  }
+
+  /** A format the platform knows, whose currency column (money:currency) is in the data. */
+  function checkFormat(ctx, known, attribute, format) {
+    if (!ctx.isFormat(format)) fail(ctx, 'attr.format', { attribute: attribute, format: format });
+    var m = /^money0?\s*:\s*([^:]+)$/.exec(format);
+    if (m && !/^[A-Z]+$/.test(m[1].trim())) checkColumn(ctx, known, attribute, m[1].trim().split('.').pop());
   }
 
   /** "a:b, c:d" -> [["a","b"],["c","d"]]; a lone "a" pairs with itself. */
@@ -113,29 +120,79 @@
 
   /**
    * Change against the previous period. The arrow follows the change; the
-   * colour says whether it is better (better="up" or "down"); changes under
-   * 5 %, or with better="none", stay grey.
+   * colour says whether it is better (better="up" or "down"), and so does a
+   * sign after it (✓ better, ⚠ worse), for whoever cannot tell the colours
+   * apart; changes under 5 %, or with better="none", stay grey. Screen readers
+   * hear it in words: "Up 12.0 % vs previous period, worse".
    */
   function delta(ctx, current, previous, better, format, rows) {
-    var cur = toNumber(current);
-    var prev = toNumber(previous);
+    var cur = ctx.toNumber(current);
+    var prev = ctx.toNumber(previous);
     if (cur === null || prev === null || prev === 0) return null;
     var change = (cur - prev) / Math.abs(prev);
     var tone = 'flat';
     if ((better === 'up' || better === 'down') && Math.abs(change) >= 0.05) tone = (change > 0) === (better === 'up') ? 'good' : 'bad';
+    var pct = ctx.format(Math.abs(change), 'ratio');
     var span = document.createElement('span');
     span.className = 'pt-delta ' + tone;
-    span.textContent = (change > 0 ? '▲ ' : change < 0 ? '▼ ' : '') + ctx.format(Math.abs(change), 'ratio');
+    span.textContent = (change > 0 ? '▲ ' : change < 0 ? '▼ ' : '') + pct + (tone === 'good' ? ' ✓' : tone === 'bad' ? ' ⚠︎' : '');
+    var said = change > 0 ? ctx.t('delta.up', { value: pct }) : change < 0 ? ctx.t('delta.down', { value: pct }) : ctx.t('delta.same');
+    said += ' ' + ctx.t('kpi.previous');
+    if (tone !== 'flat') said += ', ' + ctx.t(tone === 'good' ? 'delta.better' : 'delta.worse');
+    span.setAttribute('role', 'img');
+    span.setAttribute('aria-label', said);
     span.title = ctx.t('kpi.previous') + ': ' + ctx.format(prev, format, rows);
     return span;
   }
 
-  function shortDate(ctx) {
-    var f = new Intl.DateTimeFormat(ctx.locale, { day: 'numeric', month: 'short', timeZone: 'UTC' });
+  /** A date or date-time as written (2026-11-05, 2026-11-05 14:30:00), read as UTC so it is shown as written. */
+  function parseDate(value) {
+    var m = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2}))?)?/.exec(String(value));
+    if (!m) return null;
+    var d = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3], +(m[4] || 0), +(m[5] || 0), +(m[6] || 0)));
+    return Number.isNaN(d.getTime()) ? null : d;
+  }
+
+  var YEAR_MS = 365 * 86400000;
+
+  /**
+   * Labels for a date axis, chosen from its values: day and month; the time when
+   * date-times are not all at midnight; a short year when the values cover a
+   * year or more; month and year when every value is the first of a month.
+   * Null when the column does not hold dates.
+   */
+  function dateLabels(ctx, column, values) {
+    var kind = ctx.kind(column);
+    if (kind !== 'date' && kind !== 'datetime') return null;
+    var min = Infinity;
+    var max = -Infinity;
+    var distinct = new Set();
+    var withTime = false;
+    var firsts = true;
+    values.forEach(function (v) {
+      var d = parseDate(v);
+      if (!d) return;
+      var t = d.getTime();
+      if (t < min) min = t;
+      if (t > max) max = t;
+      distinct.add(t);
+      if (d.getUTCHours() || d.getUTCMinutes()) withTime = true;
+      if (d.getUTCDate() !== 1) firsts = false;
+    });
+    if (!distinct.size) return null;
+    withTime = withTime && kind === 'datetime';
+    var monthly = !withTime && firsts && distinct.size > 1;
+    var options = monthly ? { month: 'short', year: 'numeric' } : { day: 'numeric', month: 'short' };
+    if (!monthly && max - min >= YEAR_MS) options.year = '2-digit';
+    if (withTime) {
+      options.hour = '2-digit';
+      options.minute = '2-digit';
+    }
+    options.timeZone = 'UTC';
+    var f = new Intl.DateTimeFormat(ctx.locale, options);
     return function (value) {
-      var text = String(value);
-      var d = new Date(text.length <= 10 ? text + 'T00:00:00Z' : text.replace(' ', 'T') + 'Z');
-      return Number.isNaN(d.getTime()) ? text : f.format(d);
+      var d = parseDate(value);
+      return d ? f.format(d) : String(value);
     };
   }
 
@@ -150,6 +207,7 @@
   function baseOption(ctx) {
     var c = ctx.theme.color;
     return {
+      animation: !reducedMotion(),
       animationDuration: 300,
       color: ctx.theme.series,
       textStyle: { fontFamily: ctx.theme.font, color: c.muted, fontSize: 12 },
@@ -190,6 +248,18 @@
     chart.on('globalout', function () { ctx.hover(null); });
   }
 
+  /**
+   * A text from the data, as ECharts gets it. ECharts measures texts with a cache
+   * kept in a plain object keyed by the text: "__proto__" writes into every object
+   * of the frame, and "constructor" or "toString" corrupt the cache, so that
+   * every chart after it fails. Such a text gets an invisible word joiner: it
+   * reads the same and is just another key.
+   */
+  function chartText(text) {
+    var s = String(text);
+    return Object.prototype.hasOwnProperty.call(Object.prototype, s) ? s + '⁠' : s;
+  }
+
   function startChart(ctx) {
     var echarts = ctx.libs.echarts;
     if (!echarts) {
@@ -199,10 +269,47 @@
     var host = document.createElement('div');
     host.className = 'pt-chart';
     host.style.height = ctx.number('height', 280) + 'px';
+    // A drawing says nothing to a screen reader: the chart is one image with a description (see describe).
+    host.setAttribute('role', 'img');
     ctx.el.appendChild(host);
     var chart = echarts.init(host, null, { renderer: 'svg' });
     ctx.onResize(function () { chart.resize(); });
     return chart;
+  }
+
+  /**
+   * The chart in words, for screen readers: what it is, its title, its extent and,
+   * for each series (up to 8), its first, last, lowest and highest values.
+   */
+  function describe(ctx, chart, kind, labels, lines, format) {
+    var title = ctx.attr('title');
+    var parts = [ctx.t(kind) + (title ? ': ' + title : '')];
+    if (labels.length === 1) {
+      parts.push(ctx.t(kind === 'chart.line' ? 'chart.onePoint' : 'chart.oneCategory', { at: labels[0] }));
+    } else if (labels.length) {
+      parts.push(ctx.t(kind === 'chart.line' ? 'chart.points' : 'chart.categories', {
+        n: ctx.format(labels.length, 'int'),
+        from: labels[0],
+        to: labels[labels.length - 1],
+      }));
+    }
+    lines.slice(0, MAX_LINES).forEach(function (line) {
+      var first = -1;
+      var last = -1;
+      var min = -1;
+      var max = -1;
+      line.data.forEach(function (v, i) {
+        if (v === null || v === undefined) return;
+        if (first < 0) first = i;
+        last = i;
+        if (min < 0 || v < line.data[min]) min = i;
+        if (max < 0 || v > line.data[max]) max = i;
+      });
+      if (first < 0) return;
+      var at = function (i) { return ctx.format(line.data[i], format); };
+      parts.push(ctx.t('chart.series', { name: line.name, first: at(first), last: at(last), min: at(min), minAt: labels[min], max: at(max), maxAt: labels[max] }));
+    });
+    chart.getDom().setAttribute('aria-label', parts.join('. ') + '.');
   }
 
   // ---- pt-kpi -------------------------------------------------------------
@@ -211,9 +318,10 @@
     render: function (ctx) {
       var table = ctx.data();
       var column = ctx.attr('value');
-      var value = table ? aggregate(table.rows.map(function (r) { return r[column]; }), ctx.attr('aggregate') || 'first') : null;
+      var agg = ctx.attr('aggregate') || 'first';
+      var value = table ? ctx.aggregate(table.rows.map(function (r) { return r[column]; }), agg) : null;
       // The rows the figure covers: their currency, when the format reads it from a column.
-      var covered = table ? ((ctx.attr('aggregate') || 'first') === 'first' ? table.rows.slice(0, 1) : table.rows) : [];
+      var covered = !table ? [] : agg === 'first' ? table.rows.slice(0, 1) : agg === 'last' ? table.rows.slice(-1) : table.rows;
       var card = document.createElement('div');
       card.className = 'kpi';
       var label = document.createElement('span');
@@ -227,23 +335,27 @@
       card.appendChild(number);
       var drill = ctx.attr('drill');
       if (drill) {
-        var set = {};
+        var set = Object.create(null);
         pairs(ctx.list('drill-set')).forEach(function (p) { set[p[0]] = p[1]; });
         drillable(ctx, number, function () { ctx.drill(drill, set, ctx.attr('label') || ''); });
       }
       var compareCol = ctx.attr('compare');
-      if (compareCol && table) {
-        var agg = ctx.attr('aggregate') || 'first';
-        var previous = aggregate(table.rows.map(function (r) { return r[compareCol]; }), agg);
+      var compareFormat = ctx.attr('compare-format') || ctx.attr('format');
+      // A change between amounts that add up several currencies means nothing: none is shown.
+      var mixed = currenciesOf(ctx, ctx.attr('format'), covered).length > 1 || currenciesOf(ctx, compareFormat, covered).length > 1;
+      if (compareCol && table && !mixed) {
+        var previous = ctx.aggregate(table.rows.map(function (r) { return r[compareCol]; }), agg);
         var cmpCol = ctx.attr('compare-value');
-        var current = cmpCol ? aggregate(table.rows.map(function (r) { return r[cmpCol]; }), agg) : value;
-        var d = delta(ctx, current, previous, ctx.attr('better') || 'none', ctx.attr('compare-format') || ctx.attr('format'), covered);
+        var current = cmpCol ? ctx.aggregate(table.rows.map(function (r) { return r[cmpCol]; }), agg) : value;
+        var d = delta(ctx, current, previous, ctx.attr('better') || 'none', compareFormat, covered);
         if (d) {
           var line = document.createElement('span');
           line.className = 'kpi-compare';
           line.appendChild(d);
           var vs = document.createElement('span');
           vs.textContent = ' ' + ctx.t('kpi.previous');
+          // The change already says it in words.
+          vs.setAttribute('aria-hidden', 'true');
           line.appendChild(vs);
           card.appendChild(line);
         }
@@ -255,11 +367,19 @@
         note.textContent = noteText;
         card.appendChild(note);
       }
+      // A sum (or average, count…) over a cut-off data source is not the whole figure.
+      if (agg !== 'first') {
+        var cut = truncatedNote(ctx, table, true, 'span');
+        if (cut) card.appendChild(cut);
+      }
       ctx.el.appendChild(card);
     },
   });
 
   // ---- pt-bar-chart --------------------------------------------------------
+
+  /** Categories a bar chart draws when the page sets no limit. */
+  var BAR_LIMIT = 50;
 
   platform.defineComponent('pt-bar-chart', {
     render: function (ctx) {
@@ -275,19 +395,23 @@
       var sort = ctx.attr('sort');
       if (sort === 'asc' || sort === 'desc') {
         rows.sort(function (a, b) {
-          var d = (toNumber(a[ys[0]]) || 0) - (toNumber(b[ys[0]]) || 0);
+          var d = (ctx.toNumber(a[ys[0]]) || 0) - (ctx.toNumber(b[ys[0]]) || 0);
           return sort === 'asc' ? d : -d;
         });
       }
+      // Without a limit, a chart of thousands of categories would draw none legibly (and slowly).
       var limit = ctx.number('limit', 0);
+      var allCategories = rows.length;
+      var limited = limit <= 0 && rows.length > BAR_LIMIT;
       if (limit > 0) rows = rows.slice(0, limit);
+      else if (limited) rows = rows.slice(0, BAR_LIMIT);
       if (!rows.length) return empty(ctx);
       format = fixFormat(ctx, format, rows);
       if (format === null) return mixedCurrencies(ctx);
       var chart = startChart(ctx);
       if (!chart) return;
       var c = ctx.theme.color;
-      var dateLabel = isDateType(columnType(table, x)) ? shortDate(ctx) : null;
+      var dateLabel = dateLabels(ctx, x, rows.map(function (r) { return r[x]; }));
       var categories = rows.map(function (r) {
         var v = r[x];
         if (v === null || v === undefined || v === '') return '–';
@@ -298,13 +422,13 @@
       var series = ys.map(function (col, i) {
         var last = i === ys.length - 1;
         return {
-          name: labels[i] || col,
+          name: chartText(labels[i] || col),
           type: 'bar',
           stack: stacked ? 'total' : undefined,
           barMaxWidth: horizontal ? 22 : 28,
           barGap: '12%',
           barCategoryGap: '38%',
-          data: rows.map(function (r) { return toNumber(r[col]); }),
+          data: rows.map(function (r) { return ctx.toNumber(r[col]); }),
           itemStyle: {
             borderRadius: stacked && !last ? 0 : radius,
             borderColor: stacked ? c.surface : undefined,
@@ -325,7 +449,7 @@
       };
       var categoryAxis = {
         type: 'category',
-        data: categories,
+        data: categories.map(chartText),
         inverse: horizontal,
         axisLine: { lineStyle: { color: c.line } },
         axisTick: { show: false },
@@ -343,9 +467,16 @@
       }
       if (showLabels) option.grid.right = 56;
       chart.setOption(option);
+      describe(ctx, chart, 'chart.bar', categories, ys.map(function (col, i) { return { name: labels[i] || col, data: series[i].data }; }), format);
       pointsOnHover(ctx, chart, horizontal ? 'y' : 'x', function (i) {
         return rows[i] ? { label: categories[i], column: ys.join(','), row: rows[i] } : null;
       });
+      if (limited) {
+        var more = document.createElement('div');
+        more.className = 'pt-chart-note';
+        more.textContent = ctx.t('chart.limited', { n: ctx.format(rows.length, 'int'), total: ctx.format(allCategories, 'int') });
+        ctx.el.appendChild(more);
+      }
       truncatedNote(ctx, table);
       return function () { chart.dispose(); };
     },
@@ -354,6 +485,8 @@
   // ---- pt-line-chart -------------------------------------------------------
 
   var MAX_LINES = 8;
+  /** The measure each chart shows, so drawing it again (to print it light) keeps the person's choice. */
+  var chosenMeasure = new WeakMap();
 
   platform.defineComponent('pt-line-chart', {
     render: function (ctx) {
@@ -364,15 +497,20 @@
       var labels = ctx.list('labels');
       var format = ctx.attr('format');
       // choices="spend:Spend:eur, clicks:Clicks:int": a switch picks which column is drawn.
+      var known = columnSet(table);
       var choices = ctx.list('choices').map(function (item) {
         var parts = item.split(':');
-        return { column: parts[0].trim(), label: (parts[1] || parts[0]).trim(), format: parts.slice(2).join(':').trim() || format };
+        var choice = { column: parts[0].trim(), label: (parts[1] || parts[0]).trim(), format: parts.slice(2).join(':').trim() || format };
+        checkColumn(ctx, known, 'choices', choice.column);
+        if (choice.format) checkFormat(ctx, known, 'choices', choice.format);
+        return choice;
       });
       addTitle(ctx);
       if (!table.rows.length) return empty(ctx);
       var current = null;
       if (choices.length) {
-        current = choices.filter(function (c) { return c.column === ys[0]; })[0] || choices[0];
+        var wanted = chosenMeasure.get(ctx.el) || ys[0];
+        current = choices.filter(function (c) { return c.column === wanted; })[0] || choices[0];
         var bar = document.createElement('div');
         bar.className = 'pt-switch';
         bar.setAttribute('role', 'group');
@@ -384,6 +522,7 @@
           b.addEventListener('click', function () {
             if (choice === current) return;
             current = choice;
+            chosenMeasure.set(ctx.el, choice.column);
             Array.prototype.forEach.call(bar.children, function (child) { child.setAttribute('aria-pressed', String(child === b)); });
             draw();
           });
@@ -414,75 +553,83 @@
         mixedNote.className = 'pt-error';
         mixedNote.textContent = ctx.t('money.mixedChart');
         ctx.el.appendChild(mixedNote);
+        describe(ctx, chart, 'chart.line', [], [], format);
         return;
       }
       format = fixed;
+      // Keyed by data values: Maps, so a category called "constructor" or "__proto__" is just a category.
       var categories = [];
-      var index = {};
+      var index = new Map();
       table.rows.forEach(function (r) {
         var key = String(r[x]);
-        if (!(key in index)) {
-          index[key] = categories.length;
+        if (!index.has(key)) {
+          index.set(key, categories.length);
           categories.push(key);
         }
       });
       var lines = [];
       if (split) {
         var y = ys[0];
-        var totals = {};
-        var values = {};
+        var totals = new Map();
+        var values = new Map();
         table.rows.forEach(function (r) {
           var name = r[split] === null || r[split] === undefined || r[split] === '' ? '–' : String(r[split]);
-          if (!values[name]) {
-            values[name] = categories.map(function () { return null; });
-            totals[name] = 0;
+          var line = values.get(name);
+          if (!line) {
+            line = categories.map(function () { return null; });
+            values.set(name, line);
+            totals.set(name, 0);
           }
-          var v = toNumber(r[y]);
-          var i = index[String(r[x])];
-          values[name][i] = (values[name][i] || 0) + (v || 0);
-          totals[name] += v || 0;
+          var v = ctx.toNumber(r[y]);
+          var i = index.get(String(r[x]));
+          line[i] = (line[i] || 0) + (v || 0);
+          totals.set(name, totals.get(name) + (v || 0));
         });
-        var names = Object.keys(values).sort(function (a, b) { return totals[b] - totals[a]; });
+        var names = Array.from(values.keys()).sort(function (a, b) { return totals.get(b) - totals.get(a); });
         var keep = names.length > MAX_LINES ? names.slice(0, MAX_LINES - 1) : names;
-        keep.forEach(function (name) { lines.push({ name: name, data: values[name] }); });
+        keep.forEach(function (name) { lines.push({ name: name, data: values.get(name) }); });
         if (names.length > keep.length) {
           var other = categories.map(function () { return 0; });
           names.slice(keep.length).forEach(function (name) {
-            values[name].forEach(function (v, i) { other[i] += v || 0; });
+            values.get(name).forEach(function (v, i) { other[i] += v || 0; });
           });
           lines.push({ name: ctx.t('chart.other'), data: other });
         }
       } else {
         ys.forEach(function (col, n) {
           var data = categories.map(function () { return null; });
-          table.rows.forEach(function (r) { data[index[String(r[x])]] = toNumber(r[col]); });
+          table.rows.forEach(function (r) { data[index.get(String(r[x]))] = ctx.toNumber(r[col]); });
           lines.push({ name: labels[n] || col, data: data });
         });
       }
       var direct = lines.length >= 2 && lines.length <= 4;
       var area = ctx.bool('area', false) && lines.length === 1;
-      var dateLabel = isDateType(columnType(table, x)) ? shortDate(ctx) : null;
+      var dateLabel = dateLabels(ctx, x, categories);
+      var labelAt = function (i) { return dateLabel ? dateLabel(categories[i]) : categories[i]; };
       var option = baseOption(ctx);
       if (lines.length === 1) option.color = [ctx.theme.single || ctx.theme.series[0]];
       option.xAxis = {
         type: 'category',
-        data: categories,
+        data: categories.map(chartText),
         boundaryGap: false,
         axisLine: { lineStyle: { color: c.line } },
         axisTick: { show: false },
         axisLabel: { color: c.muted, hideOverlap: true, formatter: dateLabel || undefined },
       };
+      if (dateLabel) option.xAxis.axisPointer = { label: { formatter: function (p) { return dateLabel(p.value); } } };
       option.yAxis = {
         type: 'value',
         axisLabel: { formatter: axisFormat(ctx, format), color: c.muted, hideOverlap: true },
         splitLine: { lineStyle: { color: c.line } },
       };
       option.series = lines.map(function (line) {
+        // A line needs two points: a lone point is drawn as a dot, or nothing would show.
+        var points = line.data.filter(function (v) { return v !== null && v !== undefined; }).length;
         return {
-          name: line.name,
+          name: chartText(line.name),
           type: 'line',
           data: line.data,
-          showSymbol: false,
+          showSymbol: points < 2,
           symbolSize: 8,
           lineStyle: { width: 2 },
           emphasis: { focus: 'series' },
@@ -494,22 +641,19 @@
       option.tooltip.trigger = 'axis';
       option.tooltip.axisPointer = { type: 'line', lineStyle: { color: c.muted, type: 'dashed' } };
       option.tooltip.valueFormatter = function (v) { return ctx.format(v, format); };
-      if (dateLabel) {
-        option.tooltip.formatter = undefined;
-        option.xAxis.axisPointer = { label: { formatter: function (p) { return dateLabel(p.value); } } };
-      }
       if (lines.length > 1) {
         option.legend = legend(ctx);
         option.grid.top = 36;
       }
       if (direct) option.grid.right = 96;
       chart.setOption(option, true);
-      var byCategory = {};
-      if (!split) table.rows.forEach(function (r) { if (!(String(r[x]) in byCategory)) byCategory[String(r[x])] = r; });
+      describe(ctx, chart, 'chart.line', categories.map(function (_, i) { return labelAt(i); }), lines, format);
+      var byCategory = new Map();
+      if (!split) table.rows.forEach(function (r) { if (!byCategory.has(String(r[x]))) byCategory.set(String(r[x]), r); });
       pointsOnHover(ctx, chart, 'x', function (i) {
         var key = categories[i];
         if (key === undefined) return null;
-        return { label: dateLabel ? dateLabel(key) : key, column: ys.join(','), row: byCategory[key] };
+        return { label: labelAt(i), column: ys.join(','), row: byCategory.get(key) };
       });
       }
       draw();
@@ -520,37 +664,61 @@
 
   // ---- pt-table ------------------------------------------------------------
 
+  /** Rows added by each "Show more". */
+  var TABLE_PAGE = 200;
+  /** Rows a table shows at most; the CSV download has the rest. */
+  var TABLE_CAP = 1000;
+  /** Milliseconds the search waits for typing to pause. */
+  var SEARCH_DELAY = 150;
+
   platform.defineComponent('pt-table', {
     render: function (ctx) {
       var table = ctx.data();
       var columns = ctx.list('columns');
       if (!columns.length) columns = table.columns.map(function (col) { return col.name; });
       var headers = ctx.list('headers');
-      var formats = {};
-      ctx.list('formats').forEach(function (pair) {
-        var i = pair.indexOf(':');
-        if (i > 0) formats[pair.slice(0, i).trim()] = pair.slice(i + 1).trim();
+      var known = columnSet(table);
+      /** "col:rest" pairs of a text attribute, each checked: the column must be in the data. */
+      function columnPairs(attribute, example) {
+        return ctx.list(attribute).map(function (pair) {
+          var i = pair.indexOf(':');
+          if (i <= 0) fail(ctx, 'attr.pair', { attribute: attribute, item: pair, example: example });
+          return [pair.slice(0, i).trim(), pair.slice(i + 1).trim()];
+        });
+      }
+      // Keyed by column names, which come from the data: no inherited keys.
+      var formats = Object.create(null);
+      columnPairs('formats', 'revenue:money').forEach(function (p) {
+        checkFormat(ctx, known, 'formats', p[1]);
+        formats[p[0]] = p[1];
       });
-      var numeric = {};
+      var numeric = Object.create(null);
       columns.forEach(function (col) {
         var f = formats[col];
-        numeric[col] = isNumericType(columnType(table, col)) || (f && f !== 'text' && f !== 'date' && f !== 'datetime' && f !== 'month');
+        numeric[col] = ctx.kind(col) === 'number' || Boolean(f && f !== 'text' && f !== 'date' && f !== 'datetime' && f !== 'month');
       });
       var maxRows = ctx.number('max-rows', 50);
-      var state = { sort: null, dir: 1, query: '', all: false };
-      var details = {};
-      ctx.list('details').forEach(function (pair) {
-        var i = pair.indexOf(':');
-        if (i > 0) details[pair.slice(0, i).trim()] = pair.slice(i + 1).trim();
+      // Rows are added a page at a time, up to a cap; past it the CSV has them all.
+      var cap = Math.max(TABLE_CAP, maxRows);
+      var state = { sort: null, dir: 1, query: '', limit: maxRows };
+      var details = Object.create(null);
+      columnPairs('details', 'campaign:campaign_id').forEach(function (p) {
+        checkColumn(ctx, known, 'details', p[0]);
+        checkColumn(ctx, known, 'details', p[1]);
+        details[p[0]] = p[1];
       });
-      var chips = {};
+      var chips = Object.create(null);
       ctx.list('chips').forEach(function (col) { chips[col] = true; });
       var highlight = ctx.attr('highlight');
       // Detail lists: drill-cells says which columns open it and with which value.
       var drill = ctx.attr('drill');
       var drillRow = pairs(ctx.list('drill-row'));
-      var drillCells = {};
-      pairs(ctx.list('drill-cells')).forEach(function (p) { drillCells[p[0]] = p[1]; });
+      drillRow.forEach(function (p) { checkColumn(ctx, known, 'drill-row', p[1]); });
+      var drillCells = Object.create(null);
+      pairs(ctx.list('drill-cells')).forEach(function (p) {
+        checkColumn(ctx, known, 'drill-cells', p[0]);
+        drillCells[p[0]] = p[1];
+      });
       var drillParam = ctx.attr('drill-param') || 'figure';
       // where: rows to show; total-row: rows shown at the bottom as totals, never sorted or searched.
       var where = ctx.attr('where');
@@ -560,17 +728,25 @@
       var bodyRows = totalRow ? visible.filter(function (r) { return !ctx.test(totalRow, r); }) : visible;
       // totals: columns added up in a total row over the rows shown (after search); ratios: derived from those sums.
       var sumCols = ctx.list('totals');
+      // A ratio divides sums from totals (or ratios before it): anything else would stay blank.
+      var summed = new Set(sumCols);
       var ratioDefs = ctx.list('ratios').map(function (item) {
-        var m = /^([A-Za-z_]\w*)\s*=\s*([A-Za-z_]\w*)\s*\/\s*([A-Za-z_]\w*)(?:\s*\*\s*([0-9.]+))?$/.exec(item);
-        return m ? { name: m[1], num: m[2], den: m[3], factor: m[4] ? Number(m[4]) : 1 } : null;
-      }).filter(Boolean);
+        var m = /^([A-Za-z_]\w*)\s*=\s*([A-Za-z_]\w*)\s*\/\s*([A-Za-z_]\w*)(?:\s*\*\s*([0-9]+(?:\.[0-9]+)?))?$/.exec(item);
+        if (!m || !summed.has(m[2]) || !summed.has(m[3])) fail(ctx, 'attr.ratio', { item: item });
+        summed.add(m[1]);
+        return { name: m[1], num: m[2], den: m[3], factor: m[4] ? Number(m[4]) : 1 };
+      });
+      // A format may name a column of the data, or a ratio of the total row.
+      Object.keys(formats).forEach(function (col) {
+        if (!summed.has(col)) checkColumn(ctx, known, 'formats', col);
+      });
       function totalOf(rows) {
-        var t = {};
+        var t = Object.create(null);
         sumCols.forEach(function (c) {
-          t[c] = rows.reduce(function (acc, r) { return acc + (toNumber(r[c]) || 0); }, 0);
+          t[c] = rows.reduce(function (acc, r) { return acc + (ctx.toNumber(r[c]) || 0); }, 0);
         });
         // A column of money in several currencies has no total; one in a single currency keeps it.
-        var mixed = {};
+        var mixed = Object.create(null);
         sumCols.forEach(function (c) {
           var spec = formats[c] && formats[c].split(':');
           var codes = currenciesOf(ctx, formats[c], rows);
@@ -582,24 +758,29 @@
           }
         });
         ratioDefs.forEach(function (d) {
-          var den = toNumber(t[d.den]);
-          t[d.name] = mixed[d.num] || mixed[d.den] ? null : den ? (toNumber(t[d.num]) || 0) / den * d.factor : null;
+          var den = ctx.toNumber(t[d.den]);
+          t[d.name] = mixed[d.num] || mixed[d.den] ? null : den ? (ctx.toNumber(t[d.num]) || 0) / den * d.factor : null;
         });
         t[columns[0]] = (ctx.attr('totals-label') || ctx.t('table.total')).replace('{n}', ctx.format(rows.length, 'int'));
         return t;
       }
       // compare="spend:spend_prev:none, cpc:cpc_prev:down": change against the previous period.
-      var compares = {};
+      var compares = Object.create(null);
       ctx.list('compare').forEach(function (item) {
-        var parts = item.split(':');
-        if (parts.length >= 2) compares[parts[0].trim()] = { previous: parts[1].trim(), better: (parts[2] || 'none').trim() };
+        var parts = item.split(':').map(function (s) { return s.trim(); });
+        var better = parts[2] || 'none';
+        if (parts.length < 2 || parts.length > 3 || ['up', 'down', 'none'].indexOf(better) < 0) fail(ctx, 'attr.compare', { item: item });
+        checkColumn(ctx, known, 'compare', parts[0]);
+        checkColumn(ctx, known, 'compare', parts[1]);
+        compares[parts[0]] = { previous: parts[1], better: better };
       });
 
-      addTitle(ctx);
+      var titleEl = addTitle(ctx);
       var wrap = document.createElement('div');
       wrap.className = ctx.bool('dense', false) ? 'pt-table pt-dense' : 'pt-table';
       ctx.el.appendChild(wrap);
 
+      var searchTimer = 0;
       var withSearch = ctx.bool('search', false);
       var withDownload = ctx.bool('download', false);
       if (withSearch || withDownload) {
@@ -610,9 +791,16 @@
           input.type = 'search';
           input.placeholder = ctx.t('table.search');
           input.setAttribute('aria-label', ctx.t('table.searchLabel'));
+          // Typing redraws once it pauses, not on every key.
           input.addEventListener('input', function () {
-            state.query = input.value.trim().toLowerCase();
-            draw();
+            clearTimeout(searchTimer);
+            searchTimer = setTimeout(function () {
+              var query = input.value.trim().toLowerCase();
+              if (query === state.query) return;
+              state.query = query;
+              state.limit = maxRows;
+              draw();
+            }, SEARCH_DELAY);
           });
           tools.appendChild(input);
         }
@@ -627,6 +815,7 @@
         wrap.appendChild(tools);
       }
       var el = document.createElement('table');
+      if (titleEl) el.setAttribute('aria-labelledby', titleEl.id);
       var thead = document.createElement('thead');
       var tbody = document.createElement('tbody');
       var tfoot = document.createElement('tfoot');
@@ -634,44 +823,79 @@
       el.appendChild(tbody);
       el.appendChild(tfoot);
       wrap.appendChild(el);
+      // Under the table: how many rows are shown, and either more of them or the CSV.
+      var paging = document.createElement('div');
+      paging.className = 'pt-table-paging';
+      var pagingText = document.createElement('span');
       var more = document.createElement('button');
       more.type = 'button';
       more.className = 'pt-table-more';
+      var csv = document.createElement('button');
+      csv.type = 'button';
+      csv.className = 'pt-link';
+      csv.textContent = ctx.t('table.download');
+      csv.addEventListener('click', function () { ctx.download(ctx.attr('data')); });
+      paging.appendChild(pagingText);
+      paging.appendChild(more);
+      paging.appendChild(csv);
       more.addEventListener('click', function () {
-        state.all = true;
+        state.limit = Math.min(state.limit + TABLE_PAGE, cap);
         draw();
+        // At the cap the button goes away: the CSV takes the focus.
+        if (more.hidden && csv.isConnected) csv.focus();
       });
+      function showPaging(total, shown) {
+        if (total <= shown) {
+          paging.remove();
+          return;
+        }
+        var int = function (n) { return ctx.format(n, 'int'); };
+        var capped = shown >= cap;
+        pagingText.textContent = ctx.t(capped ? 'table.capped' : 'table.shown', { shown: int(shown), total: int(total) });
+        more.hidden = capped;
+        more.textContent = ctx.t('table.showMore', { n: int(Math.min(TABLE_PAGE, total - shown, cap - shown)) });
+        csv.hidden = !capped;
+        if (!paging.isConnected) wrap.appendChild(paging);
+      }
+
+      // The header is built once: sorting updates it in place, so the button
+      // the person pressed keeps the keyboard focus.
+      var headerCells = [];
+      var headerRow = document.createElement('tr');
+      columns.forEach(function (col, i) {
+        var th = document.createElement('th');
+        if (numeric[col]) th.className = 'num';
+        var b = document.createElement('button');
+        b.type = 'button';
+        b.textContent = headers[i] || col;
+        var mark = document.createElement('span');
+        mark.className = 'pt-sort';
+        mark.setAttribute('aria-hidden', 'true');
+        b.appendChild(mark);
+        b.addEventListener('click', function () {
+          if (state.sort === col) state.dir = -state.dir;
+          else {
+            state.sort = col;
+            state.dir = numeric[col] ? -1 : 1;
+          }
+          header();
+          draw();
+        });
+        th.appendChild(b);
+        headerRow.appendChild(th);
+        headerCells.push({ th: th, mark: mark, col: col });
+      });
+      thead.appendChild(headerRow);
 
       function header() {
-        thead.textContent = '';
-        var tr = document.createElement('tr');
-        columns.forEach(function (col, i) {
-          var th = document.createElement('th');
-          if (numeric[col]) th.className = 'num';
-          th.setAttribute('aria-sort', state.sort === col ? (state.dir > 0 ? 'ascending' : 'descending') : 'none');
-          var b = document.createElement('button');
-          b.type = 'button';
-          b.textContent = headers[i] || col;
-          var mark = document.createElement('span');
-          mark.className = 'pt-sort';
-          mark.textContent = state.sort === col ? (state.dir > 0 ? '▲' : '▼') : '';
-          b.appendChild(mark);
-          b.addEventListener('click', function () {
-            if (state.sort === col) state.dir = -state.dir;
-            else {
-              state.sort = col;
-              state.dir = numeric[col] ? -1 : 1;
-            }
-            draw();
-          });
-          th.appendChild(b);
-          tr.appendChild(th);
+        headerCells.forEach(function (cell) {
+          var on = state.sort === cell.col;
+          cell.th.setAttribute('aria-sort', on ? (state.dir > 0 ? 'ascending' : 'descending') : 'none');
+          cell.mark.textContent = on ? (state.dir > 0 ? '▲' : '▼') : '';
         });
-        thead.appendChild(tr);
       }
 
       function draw() {
-        header();
         var rows = bodyRows;
         if (state.query) {
           rows = rows.filter(function (r) {
@@ -685,11 +909,11 @@
           rows = rows.slice().sort(function (a, b) {
             var x = a[col];
             var y = b[col];
-            if (numeric[col]) return ((toNumber(x) || 0) - (toNumber(y) || 0)) * state.dir;
+            if (numeric[col]) return ((ctx.toNumber(x) || 0) - (ctx.toNumber(y) || 0)) * state.dir;
             return String(x === null || x === undefined ? '' : x).localeCompare(String(y === null || y === undefined ? '' : y), ctx.locale) * state.dir;
           });
         }
-        var shown = state.all ? rows : rows.slice(0, maxRows);
+        var shown = rows.slice(0, state.limit);
         tbody.textContent = '';
         tfoot.textContent = '';
         shown.forEach(function (r) { tbody.appendChild(rowOf(r)); });
@@ -720,10 +944,10 @@
               chip.className = 'chip';
               chip.textContent = text;
               td.appendChild(chip);
-            } else if (drill && !computed && col in drillCells && toNumber(r[col])) {
+            } else if (drill && !computed && col in drillCells && ctx.toNumber(r[col])) {
               var link = document.createElement('span');
               link.textContent = text;
-              var inputs = {};
+              var inputs = Object.create(null);
               drillRow.forEach(function (p) { inputs[p[0]] = r[p[1]]; });
               inputs[drillParam] = drillCells[col];
               var rowLabel = columns.filter(function (c) { return !numeric[c]; }).map(function (c) { return r[c]; }).filter(Boolean).join(' · ');
@@ -760,16 +984,13 @@
           tr.appendChild(td);
           tbody.appendChild(tr);
         }
-        if (rows.length > shown.length) {
-          more.textContent = ctx.t('table.showAll', { n: rows.length });
-          if (!more.isConnected) wrap.appendChild(more);
-        } else if (more.isConnected) {
-          more.remove();
-        }
+        showPaging(rows.length, shown.length);
       }
 
+      header();
       draw();
       truncatedNote(ctx, table);
+      return function () { clearTimeout(searchTimer); };
     },
   });
 
@@ -787,17 +1008,17 @@
       var drill = ctx.attr('drill');
       /** The values of each level from the top down to a node: the inputs of its detail list. */
       function pathOf(node) {
-        var inputs = {};
-        var chain = [];
-        for (var n = node; n && n.depth > 0; n = n.parent) chain.unshift(n);
-        chain.forEach(function (n, i) { inputs[levels[i]] = n.label; });
+        var inputs = Object.create(null);
+        // Each node knows its level's column: a row that skips a level (empty value) does not shift the others.
+        for (var n = node; n && n.depth > 0; n = n.parent) inputs[n.level] = n.label;
         return inputs;
       }
 
-      // Build the tree in the order rows arrive.
-      var root = { label: rootLabel || '', value: 0, children: [], index: {}, depth: 0, key: 'root', rows: [] };
+      // Build the tree in the order rows arrive. Children are found by their label in a Map:
+      // a value such as "constructor" or "__proto__" is a label like any other.
+      var root = { label: rootLabel || '', value: 0, children: [], index: new Map(), depth: 0, key: 'root', rows: [] };
       table.rows.forEach(function (r) {
-        var v = toNumber(r[valueCol]) || 0;
+        var v = ctx.toNumber(r[valueCol]) || 0;
         var node = root;
         node.value += v;
         node.rows.push(r);
@@ -805,10 +1026,12 @@
           var label = r[col];
           if (label === null || label === undefined || label === '') return;
           label = String(label);
-          var child = node.index[label];
+          // A value of one level is not the same node as the same value of another (after a skipped level).
+          var id = col + '\u0001' + label;
+          var child = node.index.get(id);
           if (!child) {
-            child = { label: label, value: 0, children: [], index: {}, depth: node.depth + 1, key: node.key + '/' + label, parent: node, rows: [] };
-            node.index[label] = child;
+            child = { label: label, level: col, value: 0, children: [], index: new Map(), depth: node.depth + 1, key: node.key + '\u0002' + id, parent: node, rows: [] };
+            node.index.set(id, child);
             node.children.push(child);
           }
           child.value += v;
@@ -820,37 +1043,25 @@
       // Bars take the color of their branch: the first level that splits into several groups.
       var palette = ctx.theme.series;
       var branchDepth = root.children.length > 1 ? 1 : 2;
-      var branches = {};
+      var branches = new Map();
       var nextColor = 0;
       function colorOf(node) {
         if (node.depth < branchDepth) return ctx.theme.color.accent;
         var b = node;
         while (b.depth > branchDepth) b = b.parent;
-        if (!(b.key in branches)) branches[b.key] = palette[nextColor++ % palette.length];
-        return branches[b.key];
+        if (!branches.has(b.key)) branches.set(b.key, palette[nextColor++ % palette.length]);
+        return branches.get(b.key);
       }
 
-      var collapsed = {};
+      var collapsed = new Set();
       function setDefault(node) {
-        if (node.depth >= openLevels && node.children.length) collapsed[node.key] = true;
+        if (node.depth >= openLevels && node.children.length) collapsed.add(node.key);
         node.children.forEach(setDefault);
       }
       setDefault(root);
 
-      var title = ctx.attr('title');
-      if (title) {
-        var h = document.createElement('div');
-        h.className = 'pt-component-title';
-        h.textContent = title;
-        ctx.el.appendChild(h);
-      }
-      if (!table.rows.length) {
-        var e = document.createElement('div');
-        e.className = 'pt-empty';
-        e.textContent = ctx.t('data.empty');
-        ctx.el.appendChild(e);
-        return;
-      }
+      var titleEl = addTitle(ctx);
+      if (!table.rows.length) return empty(ctx);
 
       var wrap = document.createElement('div');
       wrap.className = 'pt-tree';
@@ -866,6 +1077,7 @@
       tools.appendChild(closeAll);
       wrap.appendChild(tools);
       var el = document.createElement('table');
+      if (titleEl) el.setAttribute('aria-labelledby', titleEl.id);
       var thead = document.createElement('thead');
       var hr = document.createElement('tr');
       [headers[0] || ctx.t('tree.level'), headers[1] || ctx.t('tree.value'), headers[2] || ctx.t('tree.pctTotal'), headers[3] || ctx.t('tree.pctParent'), ''].forEach(function (text, i) {
@@ -883,16 +1095,28 @@
 
       var total = root.value;
       var max = Math.max(total, 1);
-      var mixedCache = {};
+      var mixedCache = new Map();
       function isMixed(node) {
-        if (!(node.key in mixedCache)) mixedCache[node.key] = currenciesOf(ctx, format, node.rows).length > 1;
-        return mixedCache[node.key];
+        if (!mixedCache.has(node.key)) mixedCache.set(node.key, currenciesOf(ctx, format, node.rows).length > 1);
+        return mixedCache.get(node.key);
+      }
+      // The rows are drawn again on every fold: the branch's button is found again
+      // by its node, so the keyboard focus stays where the person left it.
+      var toggles = new Map();
+      function toggle(key) {
+        if (collapsed.has(key)) collapsed.delete(key);
+        else collapsed.add(key);
+        draw();
+        var again = toggles.get(key);
+        if (again) again.focus();
       }
       function draw() {
         tbody.textContent = '';
+        toggles.clear();
         function addRow(node, depth) {
           var tr = document.createElement('tr');
           tr.className = 'pt-depth-' + depth + (node.children.length ? ' pt-parent' : '');
+          tr.setAttribute('aria-level', String(depth + 1));
           var td = document.createElement('td');
           var label = document.createElement('div');
           label.className = 'pt-tree-label';
@@ -900,14 +1124,12 @@
           if (node.children.length) {
             var b = document.createElement('button');
             b.type = 'button';
-            var isOpen = !collapsed[node.key];
+            var isOpen = !collapsed.has(node.key);
             b.textContent = isOpen ? '▾' : '▸';
             b.setAttribute('aria-expanded', String(isOpen));
             b.setAttribute('aria-label', ctx.t(isOpen ? 'tree.collapse' : 'tree.expand', { label: node.label }));
-            b.addEventListener('click', function () {
-              collapsed[node.key] = !collapsed[node.key];
-              draw();
-            });
+            b.addEventListener('click', function () { toggle(node.key); });
+            toggles.set(node.key, b);
             label.appendChild(b);
           } else {
             var sp = document.createElement('span');
@@ -952,26 +1174,27 @@
           if (!isMixed(root)) barCell.appendChild(track);
           tr.appendChild(barCell);
           tbody.appendChild(tr);
-          if (!collapsed[node.key]) node.children.forEach(function (child) { addRow(child, depth + 1); });
+          if (!collapsed.has(node.key)) node.children.forEach(function (child) { addRow(child, depth + 1); });
         }
         if (rootLabel) addRow(root, 0);
         else root.children.forEach(function (child) { addRow(child, 0); });
       }
       openAll.addEventListener('click', function () {
-        collapsed = {};
+        collapsed.clear();
         draw();
       });
       closeAll.addEventListener('click', function () {
         function close(node) {
-          if (node.children.length && node !== root) collapsed[node.key] = true;
+          if (node.children.length && node !== root) collapsed.add(node.key);
           node.children.forEach(close);
         }
-        collapsed = {};
+        collapsed.clear();
         close(root);
         draw();
       });
       draw();
-      truncatedNote(ctx, table);
+      // Every level adds up rows: over a cut-off data source the totals are partial.
+      truncatedNote(ctx, table, true);
     },
   });
 })();
