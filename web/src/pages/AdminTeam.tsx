@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from 'react';
 import { admin, type Delivery, type Invitation, type Me, type Role, type TeamAdmin } from '../api';
-import { t, type MessageKey } from '../i18n';
+import { currentLanguage, t, type MessageKey } from '../i18n';
 import { Link, navigate, useLocation } from '../router';
 import { DeliveryNote, ErrorText, formatDate, useAction, useLoad } from '../ui';
 import { AssistantUsage } from './AdminAssistant';
@@ -522,7 +522,7 @@ function ConnectionCard({
         ))}
       </div>
       <p className="muted small">
-        {t('team.conn.limits', { timeout: conn.timeout_s, rows: conn.max_rows.toLocaleString() })} ·{' '}
+        {t('team.conn.limits', { timeout: conn.timeout_s, rows: conn.max_rows.toLocaleString(currentLanguage()) })} ·{' '}
         {t('team.conn.datasets', { n: conn.datasets })}
       </p>
       {test && (

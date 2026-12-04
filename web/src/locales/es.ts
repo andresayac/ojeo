@@ -449,6 +449,14 @@ export const es: Record<MessageKey, string> = {
   'hist.notice': 'Estás viendo la versión {n}, guardada {when}. El borrador actual es la versión {draft}.',
   'dash.version.history': 'Versión anterior',
 
+  'dash.publish.busy': 'Publicando…',
+  'dash.loadingData': 'Cargando los datos…',
+  'dash.loadingTab': 'Cargando «{tab}»…',
+  'dash.waited': '{n} s',
+  'connect.confirmRevoke': '¿Revocar el token {prefix}? Claude deja de funcionar con él en ese momento.',
+  'nav.menu': 'Menú',
+  'nav.menuClose': 'Cerrar',
+
   'time.justNow': 'ahora mismo',
   'time.minutes': 'hace {n} min',
   'time.hours': 'hace {n} h',

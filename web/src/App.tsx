@@ -16,6 +16,7 @@ import { AnalysisPage, AssistantPage } from './pages/ChatPanel';
 
 export function App() {
   const [me, setMe] = useState<Me | null | undefined>(undefined);
+  const [menuOpen, setMenuOpen] = useState(false);
   const theme = useTheme();
   const { path, query } = useLocation();
 
@@ -97,7 +98,16 @@ export function App() {
           <span className="brand-mark" aria-hidden="true" />
           <span>{t('app.name')}</span>
         </Link>
-        <div className="topbar-actions">
+        <button
+          type="button"
+          className="btn btn-ghost menu-button"
+          aria-expanded={menuOpen}
+          aria-controls="topbar-actions"
+          onClick={() => setMenuOpen((v) => !v)}
+        >
+          {menuOpen ? t('nav.menuClose') : t('nav.menu')}
+        </button>
+        <div className={`topbar-actions${menuOpen ? ' open' : ''}`} id="topbar-actions" onClick={(e) => (e.target as HTMLElement).closest('a') && setMenuOpen(false)}>
           {me.teams.length > 0 && (
             <label className="team-select">
               <span className="sr-only">{t('nav.team')}</span>

@@ -30,6 +30,7 @@ export function Connect({ team }: { team: Me['teams'][number] }) {
   };
 
   const revoke = async (prefix: string) => {
+    if (!confirm(t('connect.confirmRevoke', { prefix }))) return;
     await api.revokeToken(prefix);
     setNotice(t('connect.revoked'));
     await load();

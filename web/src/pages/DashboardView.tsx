@@ -398,7 +398,12 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [reload, setReload] = useState(0);
+  // Seconds spent waiting for the data, shown after a moment.
+  const [waited, setWaited] = useState(0);
+  const prefetched = useRef(new Set<string>());
   const [publishing, setPublishing] = useState(false);
+  const [publishBusy, setPublishBusy] = useState(false);
+  const [publishError, setPublishError] = useState('');
   const [visibility, setVisibility] = useState<'private' | 'team'>('team');
   const [notice, setNotice] = useState('');
   const [tab, setTab] = useState(() => query.get('tab') ?? '');
@@ -493,6 +498,36 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
     return () => controller.abort();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [dash, valuesKey, reload, activeTab]);
+
+  useEffect(() => {
+    if (!loading) {
+      setWaited(0);
+      return;
+    }
+    const started = Date.now();
+    const timer = setInterval(() => setWaited(Math.floor((Date.now() - started) / 1000)), 500);
+    return () => clearInterval(timer);
+  }, [loading]);
+
+  // Once the tab on screen has its data, the other tabs load quietly: the server keeps
+  // their data for a few minutes, so switching tabs does not wait again.
+  useEffect(() => {
+    if (loading || !dash || dash === 'missing' || !data || tabs.length < 2) return;
+    const timer = setTimeout(() => {
+      for (const tab of tabs) {
+        if (tab.id === activeTab) continue;
+        const params = toParams(values);
+        params.set('version', versionQuery(dash));
+        params.set('tab', tab.id);
+        const key = params.toString();
+        if (prefetched.current.has(key)) continue;
+        prefetched.current.add(key);
+        void api.data(name, params).catch(() => prefetched.current.delete(key));
+      }
+    }, 1500);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loading, data]);
 
   const payload = useMemo<FramePayload | null>(
     () =>
@@ -669,10 +704,18 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
   const loadedSources = Object.keys(data?.data ?? {}).filter((s) => !('error' in (data?.data[s] ?? {})));
 
   const publish = async () => {
-    await api.publish(name, visibility);
-    setPublishing(false);
-    setNotice(t('dash.publish.done'));
-    go('published');
+    setPublishBusy(true);
+    setPublishError('');
+    try {
+      await api.publish(name, visibility);
+      setPublishing(false);
+      setNotice(t('dash.publish.done'));
+      go('published');
+    } catch (err) {
+      setPublishError(err instanceof Error ? err.message : t('app.error'));
+    } finally {
+      setPublishBusy(false);
+    }
   };
 
   return (
@@ -762,12 +805,13 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
                           {t('dash.publish.team', { team: team.name })}
                         </label>
                       )}
+                      {publishError && <p className="form-error small">{publishError}</p>}
                       <div className="row end">
                         <button type="button" className="btn" onClick={() => setPublishing(false)}>
                           {t('dash.publish.cancel')}
                         </button>
-                        <button type="button" className="btn btn-primary" onClick={() => void publish()}>
-                          {t('dash.publish.confirm')}
+                        <button type="button" className="btn btn-primary" onClick={() => void publish()} disabled={publishBusy}>
+                          {publishBusy ? t('dash.publish.busy') : t('dash.publish.confirm')}
                         </button>
                       </div>
                     </div>
@@ -887,7 +931,18 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
               {editStatus.text}
             </p>
           )}
-          <div className={`frame-wrap${loading ? ' is-loading' : ''}`}>
+          <div className={`frame-wrap${loading ? ' is-loading' : ''}`} aria-busy={loading}>
+            {loading && (
+              <div className="frame-loading" role="status">
+                <span className="spinner" aria-hidden="true" />
+                <span>
+                  {tabs.length > 1 && data?.tab !== activeTab
+                    ? t('dash.loadingTab', { tab: tabs.find((x) => x.id === activeTab)?.label ?? '' })
+                    : t('dash.loadingData')}
+                  {waited >= 2 ? ` · ${t('dash.waited', { n: waited })}` : ''}
+                </span>
+              </div>
+            )}
             <DashboardFrame
               key={dash.frame_plugins.join(',')}
               plugins={dash.frame_plugins}
