@@ -14,7 +14,7 @@ import type { Session } from '../sessions.js';
 import { body, fail, str, type ApiApp, type Ctx } from './common.js';
 import { STARTER_NAMES, STARTS, WIZARD_PHASES, wizardLines, type Starter, type WizardContext } from '../ai/create.js';
 import { MAX_FILES_PER_MESSAGE, readUpload } from '../files.js';
-import { cleanLook, todayIn } from '../shared/template.js';
+import { cleanLook, DATE_PRESETS, isIsoDate, todayIn } from '../shared/template.js';
 import { teamRegion, Workspace } from '../workspace.js';
 
 /**
@@ -57,7 +57,8 @@ const bump = (key: string, by: number) => {
 /** A row of values from the browser: plain values only, short, few. */
 function rowFrom(value: unknown): Record<string, unknown> | undefined {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
-  const out: Record<string, unknown> = {};
+  // Keys come from the browser: without a prototype, "__proto__" is a key like any other.
+  const out: Record<string, unknown> = Object.create(null);
   for (const [k, v] of Object.entries(value as Record<string, unknown>).slice(0, 30)) {
     if (k.length > 80) continue;
     if (typeof v === 'string') out[k] = v.slice(0, 200);
@@ -97,7 +98,7 @@ function selectionFrom(raw: unknown, html: string, latestDraft: boolean): ChatSe
 
 function filtersFrom(value: unknown): Record<string, string | string[]> | undefined {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
-  const out: Record<string, string | string[]> = {};
+  const out: Record<string, string | string[]> = Object.create(null);
   for (const [k, v] of Object.entries(value as Record<string, unknown>).slice(0, 30)) {
     if (k.length > 80) continue;
     if (typeof v === 'string') out[k] = v.slice(0, 200);
@@ -145,8 +146,28 @@ export function chatRoutes(app: ApiApp, services: McpServices, options: ChatApiO
           published: versions[0]?.published_version ?? null,
         };
         if (typeof r['tab'] === 'string' && (d.doc.tabs ?? []).some((t) => t.id === r['tab'])) context.tab = r['tab'] as string;
-        const filters = filtersFrom(r['filters']);
-        if (filters) context.filters = filters;
+        // Only the page's own filters. Values come from the address, which anyone can write: date filters keep
+        // presets and dates the server checks; the free text chosen in list filters goes as data.
+        const raw = filtersFrom(r['filters']) ?? {};
+        const filters: Record<string, string> = {};
+        const choices: Record<string, string[]> = {};
+        for (const f of d.doc.filters ?? []) {
+          const value = Object.hasOwn(raw, f.name) ? raw[f.name] : undefined;
+          if (f.type === 'list') {
+            const values = Array.isArray(value) ? value : typeof value === 'string' && value ? [value] : [];
+            if (values.length) choices[f.name] = values;
+            continue;
+          }
+          const preset = Array.isArray(value) ? value[0] : value;
+          if (typeof preset === 'string' && (DATE_PRESETS as readonly string[]).includes(preset)) filters[f.name] = preset;
+          for (const end of ['from', 'to']) {
+            const key = `${f.name}.${end}`;
+            const date = Object.hasOwn(raw, key) ? raw[key] : undefined;
+            if (typeof date === 'string' && isIsoDate(date)) filters[key] = date;
+          }
+        }
+        if (Object.keys(filters).length) context.filters = filters;
+        if (Object.keys(choices).length) context.choices = choices;
         const latestDraft = d.version.kind === 'draft' || d.version.number === versions[0]?.draft_version;
         const selection = selectionFrom(r['selection'], d.doc.html, latestDraft);
         if (selection) context.selection = selection;
@@ -407,7 +428,7 @@ export function chatRoutes(app: ApiApp, services: McpServices, options: ChatApiO
       const resolved = await resolveContext(ctx.who, b['context']);
       const message = [contextMessage(resolved), ...(wizard ? wizardLines(wizard) : [])].join('\n');
       context = message !== conv.last_context ? message : undefined;
-      selection = resolved.selection ? selectionData(resolved.selection) : undefined;
+      selection = resolved.selection || resolved.choices ? selectionData(resolved.selection, resolved.choices) : undefined;
       if (Array.isArray(b['files']) && b['files'].length) {
         const known = await conversations.files(conv.id);
         const ids = [...new Set(b['files'].filter((x): x is string => typeof x === 'string'))];

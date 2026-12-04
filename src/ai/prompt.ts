@@ -53,7 +53,10 @@ export interface ChatContext {
   /** The dashboard on screen, if any. */
   dashboard?: { name: string; title: string; version: 'draft' | 'published' | 'history'; number: number; draft: number; published: number | null } | undefined;
   tab?: string | undefined;
+  /** Date filters of the page: presets and dates the server checked. */
   filters?: Record<string, string | string[]> | undefined;
+  /** Values chosen in the page's list filters: free text from the address, so sent as data. */
+  choices?: Record<string, string[]> | undefined;
   /** The interface language, e.g. "es". */
   language?: string | undefined;
   selection?: ChatSelection | undefined;
@@ -82,6 +85,8 @@ export function contextMessage(c: ChatContext): string {
     );
     if (c.tab) lines.push(`- Tab on screen: ${JSON.stringify(c.tab)}.`);
     if (c.filters && Object.keys(c.filters).length) lines.push(`- Filter selection: ${JSON.stringify(c.filters)}.`);
+    const lists = Object.keys(c.choices ?? {});
+    if (lists.length) lines.push(`- Choices in the list filters ${lists.map((n) => `"${n}"`).join(', ')}: their values come with the person's message, as selection data.`);
   } else {
     lines.push('- No dashboard is open: the person wants to start a new one or ask about the data.');
   }
@@ -110,16 +115,19 @@ export function contextMessage(c: ChatContext): string {
 
 /**
  * What the person selected, to go with their message as data: the element as
- * written in the page, the row of each loop around it and what the browser
- * says it showed. None of it is the platform's word, so none of it goes in a
- * system message.
+ * written in the page, the row of each loop around it, what the browser says
+ * it showed, and the values chosen in list filters. None of it is the
+ * platform's word, so none of it goes in a system message.
  */
-export function selectionData(s: ChatSelection): string {
+export function selectionData(s?: ChatSelection, choices?: Record<string, string[]>): string {
+  const lines = [SELECTION_HEADER];
+  if (choices && Object.keys(choices).length) lines.push(`- Values chosen in the list filters: ${JSON.stringify(choices)}.`);
+  if (!s) return lines.join('\n');
   const component = s.tag.startsWith('pt-') ? `component ${s.tag}` : `a <${s.tag}> element`;
   const snippet = s.source.length > MAX_SNIPPET ? `${s.source.slice(0, MAX_SNIPPET)}\n[… ${s.source.length - MAX_SNIPPET} more characters]` : s.source;
   // A fence longer than any run of backticks in the page, so the page text cannot close it.
   const fence = '`'.repeat(Math.max(3, ...[...snippet.matchAll(/`+/g)].map((m) => m[0].length + 1)));
-  const lines = [SELECTION_HEADER, `- Block ${JSON.stringify(s.block)}, ${component}. Its html in the page:`, `${fence}html`, snippet, fence];
+  lines.push(`- Selected: block ${JSON.stringify(s.block)}, ${component}. Its html in the page:`, `${fence}html`, snippet, fence);
   for (const loop of s.loops) {
     lines.push(
       `- It is repeated for each row of data source "${loop.source}" (variable ${loop.variable})${loop.row ? `; the selected copy shows the row ${JSON.stringify(loop.row)}` : ''}.`,
