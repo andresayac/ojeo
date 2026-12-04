@@ -599,8 +599,12 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
     setEditStatus({ kind: 'saving', text: t('edit.saving') });
     try {
       const saved = await run(base);
-      record(base, saved.version);
-      setEditStatus({ kind: 'saved', text: t('edit.saved', { n: saved.version }) });
+      if (saved.version === base) {
+        setEditStatus({ kind: 'saved', text: t('edit.unchanged') });
+      } else {
+        record(base, saved.version);
+        setEditStatus({ kind: 'saved', text: t('edit.saved', { n: saved.version }) });
+      }
     } catch (err) {
       setEditStatus({ kind: 'error', text: err instanceof Error ? err.message : t('app.error') });
     } finally {

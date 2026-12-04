@@ -455,6 +455,8 @@ export const en = {
   'nav.menu': 'Menu',
   'nav.menuClose': 'Close',
 
+  'edit.unchanged': 'Nothing changed',
+
   'time.justNow': 'just now',
   'time.minutes': '{n} min ago',
   'time.hours': '{n} h ago',

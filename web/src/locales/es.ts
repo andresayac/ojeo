@@ -457,6 +457,8 @@ export const es: Record<MessageKey, string> = {
   'nav.menu': 'Menú',
   'nav.menuClose': 'Cerrar',
 
+  'edit.unchanged': 'Sin cambios',
+
   'time.justNow': 'ahora mismo',
   'time.minutes': 'hace {n} min',
   'time.hours': 'hace {n} h',

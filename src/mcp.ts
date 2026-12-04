@@ -75,7 +75,8 @@ export function buildMcpServer(services: McpServices, who: Principal, options: {
   const server = new McpServer(SERVER_INFO, { instructions: INSTRUCTIONS });
   const read = { readOnlyHint: true, openWorldHint: false } as const;
   const write = { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false } as const;
-  const link = (name: string, version: 'draft' | 'published') => `${services.publicUrl}/d/${name}${version === 'draft' ? '?version=draft' : ''}`;
+  const link = (name: string, version: 'draft' | 'published' | number) =>
+    `${services.publicUrl}/d/${name}${version === 'published' ? '' : `?version=${version}`}`;
 
   server.registerTool(
     'get_workspace',
@@ -226,15 +227,31 @@ Give every output column a plain name with AS: dashboards refer to columns by na
     'get_dashboard',
     {
       title: 'Get a dashboard',
-      description: 'A dashboard document (draft or published) with its blocks, so you can change it.',
-      inputSchema: z.object({ name: dashboardName, version: z.enum(['draft', 'published']).optional() }),
+      description:
+        'A dashboard document (draft or published) with its blocks, so you can change it. Editors can also read an earlier version by its number (see list_dashboard_versions).',
+      inputSchema: z.object({
+        name: dashboardName,
+        version: z.union([z.enum(['draft', 'published']), z.int().min(1)]).optional(),
+      }),
       annotations: read,
     },
     (args) =>
       guard(async () => {
         const d = await boards.get(args.name, args.version);
-        return { ...d, url: link(d.name, d.version.kind === 'published' ? 'published' : 'draft') };
+        return { ...d, url: link(d.name, d.version.kind === 'history' ? d.version.number : d.version.kind) };
       }),
+  );
+
+  server.registerTool(
+    'list_dashboard_versions',
+    {
+      title: 'List the versions of a dashboard',
+      description:
+        'The saved versions of a dashboard you can edit, newest first: who saved each, how (web, ai = the assistant in the app, mcp), when, and which blocks it added, changed or removed. Read one with get_dashboard and its number.',
+      inputSchema: z.object({ name: dashboardName, limit: z.int().min(1).max(200).optional() }),
+      annotations: read,
+    },
+    (args) => guard(() => boards.history(args.name, args.limit)),
   );
 
   server.registerTool(

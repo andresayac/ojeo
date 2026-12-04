@@ -432,13 +432,13 @@ export async function runTurn(deps: TurnDeps, input: TurnInput, emit: (e: ChatEv
 
   /** A dashboard draft was saved: remember it for undo and tell the web app what changed. */
   async function noteChange(resultText: string) {
-    let saved: { name?: unknown; version?: unknown };
+    let saved: { name?: unknown; version?: unknown; status?: unknown };
     try {
       saved = JSON.parse(resultText) as typeof saved;
     } catch {
       return;
     }
-    if (typeof saved.name !== 'string' || typeof saved.version !== 'number') return;
+    if (typeof saved.name !== 'string' || typeof saved.version !== 'number' || saved.status === 'unchanged') return;
     try {
       const after = await boards.version(saved.name, saved.version);
       const from = saved.version - 1;

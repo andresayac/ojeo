@@ -6,6 +6,17 @@ import { DATE_PRESETS, DATE_RANGE_FIELDS, isIsoDate, resolveDateRange, todayIn, 
 import { Workspace, type Services } from '../workspace.js';
 import { applyTouchEdit, type TouchEdit } from './touch.js';
 import { diffDashboards } from './diff.js';
+
+/** Two JSON values are the same, whatever the order of their keys (the database may reorder them). */
+function sameJson(a: unknown, b: unknown): boolean {
+  const canon = (v: unknown): unknown =>
+    Array.isArray(v)
+      ? v.map(canon)
+      : v && typeof v === 'object'
+        ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, canon((v as Record<string, unknown>)[k])]))
+        : v;
+  return JSON.stringify(canon(a)) === JSON.stringify(canon(b));
+}
 import {
   PARAM_FILTER_REF,
   sourcesForTab,
@@ -250,6 +261,24 @@ export class Dashboards {
       throw new UserError(`The name "${input.name}" is already used in this team by a dashboard you cannot edit. Choose another name.`, 'forbidden');
     }
     if (existing && input.baseVersion !== undefined) this.#checkBase(existing.slug, existing.draft_version, input.baseVersion);
+    if (existing) {
+      // The same page as the latest draft: no new version, so the history only lists real changes.
+      const latest = await this.#s.db.query<{ doc: DashboardDoc }>('SELECT doc FROM dashboard_versions WHERE dashboard_id = $1 AND version = $2', [
+        existing.id,
+        existing.draft_version,
+      ]);
+      if (latest[0] && sameJson(latest[0].doc, doc)) {
+        if (areaId !== undefined) await this.#s.db.query('UPDATE dashboards SET area_id = $2, updated_at = now() WHERE id = $1', [existing.id, areaId]);
+        return {
+          name: input.name,
+          status: 'unchanged' as const,
+          version: existing.draft_version,
+          message: 'The draft already looks like this: nothing was saved.',
+          blocks: result.blocks,
+          warnings: result.warnings,
+        };
+      }
+    }
     const saved = await this.#s.db.transaction(async (tx) => {
       if (!existing) {
         const id = randomUUID();

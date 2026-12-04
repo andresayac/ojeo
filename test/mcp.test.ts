@@ -70,7 +70,7 @@ describe('authentication', () => {
     expect(tools.map((t) => t.name).sort()).toEqual(
       [
         'describe_table', 'edit_dashboard_block', 'get_dashboard', 'get_dashboard_guide', 'get_workspace', 'list_components',
-        'list_dashboards', 'list_datasets', 'list_tables', 'replace_in_dashboard', 'run_dataset', 'run_query', 'save_dashboard', 'save_dataset', 'validate_dashboard',
+        'list_dashboard_versions', 'list_dashboards', 'list_datasets', 'list_tables', 'replace_in_dashboard', 'run_dataset', 'run_query', 'save_dashboard', 'save_dataset', 'validate_dashboard',
       ].sort(),
     );
     expect(tools.some((t) => t.name.includes('publish'))).toBe(false);
@@ -277,6 +277,31 @@ describe('dashboards', () => {
     expect(removed.isError).toBe(false);
     doc = (await call(client, 'get_dashboard', { name: 'sales', version: 'draft' })).data.doc;
     expect(Object.keys(doc.data)).toEqual(['sales']);
+  });
+
+  it('does not save a new version when nothing changed', async () => {
+    const client = await connect(world.tokens.anaSpain);
+    const read = (await call(client, 'get_dashboard', { name: 'sales', version: 'draft' })).data;
+    const same = await call(client, 'save_dashboard', { name: 'sales', doc: read.doc, base_version: read.version.number });
+    expect(same.data).toMatchObject({ status: 'unchanged', version: read.version.number });
+    const noop = await call(client, 'replace_in_dashboard', { name: 'sales', block: 'Summary', old_html: '<h2 class="title">', new_html: '<h2 class="title">' });
+    expect(noop.data).toMatchObject({ status: 'unchanged', version: read.version.number });
+    expect((await call(client, 'get_dashboard', { name: 'sales', version: 'draft' })).data.version.number).toBe(read.version.number);
+  });
+
+  it('lists the versions and reads an earlier one, for editors', async () => {
+    const client = await connect(world.tokens.anaSpain);
+    const history = await call(client, 'list_dashboard_versions', { name: 'sales', limit: 3 });
+    expect(history.isError).toBe(false);
+    expect(history.data.versions).toHaveLength(3);
+    expect(history.data.versions[0].number).toBe(history.data.draft);
+    expect(history.data.versions[0]).toHaveProperty('changes.changed');
+    const first = await call(client, 'get_dashboard', { name: 'sales', version: 1 });
+    expect(first.data.version).toMatchObject({ kind: 'history', number: 1 });
+    expect(first.data.doc.html).toBe(sampleDashboard().html);
+    expect(first.data.url).toBe('http://127.0.0.1:4000/d/sales?version=1');
+    const beyond = await call(client, 'get_dashboard', { name: 'sales', version: history.data.draft + 1 });
+    expect(beyond.isError).toBe(true);
   });
 
   it('keeps private drafts away from other people and teams', async () => {
