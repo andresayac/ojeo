@@ -50,8 +50,8 @@ export interface DashboardSummary {
 }
 
 export type DashboardFilter =
-  | { name: string; type: 'date_range'; label?: string; default?: string }
-  | { name: string; type: 'list'; label?: string; options: { data: string; column: string; count?: string } };
+  | { name: string; type: 'date_range'; label?: string; default?: string; tabs?: string[] }
+  | { name: string; type: 'list'; label?: string; tabs?: string[]; options: { data: string; column: string; count?: string } };
 
 export type FilterValues = Record<string, string | string[]>;
 
@@ -61,13 +61,28 @@ export interface Dashboard extends DashboardSummary {
   version: { kind: 'draft' | 'published'; number: number; author: string | null; saved_at: string };
   can_publish_team: boolean;
   can_publish_private: boolean;
-  doc: { title: string; description?: string; filters?: DashboardFilter[]; html: string };
+  doc: {
+    title: string;
+    description?: string;
+    filters?: DashboardFilter[];
+    tabs?: { id: string; label: string }[];
+    data?: Record<string, { dataset: string; label?: string }>;
+    drill?: Record<string, { dataset: string; label?: string; inputs: string[] }>;
+    html: string;
+  };
   frame_plugins: string[];
   locale: string;
 }
 
+export interface DrillRows {
+  label: string;
+  columns: { name: string; type: string; title: string }[];
+  rows: unknown[][];
+  truncated: boolean;
+}
+
 export interface DashboardData {
-  filters: Record<string, { from: string; to: string; preset: string } | string[]>;
+  filters: Record<string, { from: string; to: string; preset: string; previous_from: string; previous_to: string } | string[]>;
   data: Record<string, SourceData>;
   loaded_at: string;
 }
@@ -212,6 +227,8 @@ export const api = {
     request<Dashboard>('GET', `/api/dashboards/${encodeURIComponent(name)}${version ? `?version=${version}` : ''}`),
   data: (name: string, params: URLSearchParams) =>
     request<DashboardData>('GET', `/api/dashboards/${encodeURIComponent(name)}/data?${params.toString()}`),
+  drill: (name: string, drill: string, params: URLSearchParams) =>
+    request<DrillRows>('GET', `/api/dashboards/${encodeURIComponent(name)}/drill/${encodeURIComponent(drill)}?${params.toString()}`),
   publish: (name: string, visibility: 'private' | 'team') =>
     request<{ ok: true }>('POST', `/api/dashboards/${encodeURIComponent(name)}/publish`, { visibility }),
   tokens: () =>

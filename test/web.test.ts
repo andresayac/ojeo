@@ -109,7 +109,13 @@ describe('dashboards in the web app', () => {
     world.calls.length = 0;
     const res = await ana.req('GET', '/api/dashboards/sales/data?version=draft&period=custom&period.from=2026-11-01&period.to=2026-11-15');
     expect(res.status).toBe(200);
-    expect(res.json.filters.period).toEqual({ preset: 'custom', from: '2026-11-01', to: '2026-11-15' });
+    expect(res.json.filters.period).toEqual({
+      preset: 'custom',
+      from: '2026-11-01',
+      to: '2026-11-15',
+      previous_from: '2026-10-11',
+      previous_to: '2026-10-25',
+    });
     expect(res.json.data.sales.columns.map((c: { name: string }) => c.name)).toEqual(['campaign', 'sales']);
     expect(world.calls[0]).toMatchObject({ password: 'secret-spain', options: { params: { from: '2026-11-01' }, maxRows: 5000 } });
   });

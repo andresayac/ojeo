@@ -1,7 +1,9 @@
 /**
  * Runs inside the sandboxed dashboard frame (opaque origin, no network).
- * The parent page sends {type:'render', html, data, filters, theme, locale};
+ * The parent page sends {type:'render', html, data, filters, theme, locale, tab};
  * this script turns the template into DOM and asks plugin components to draw.
+ * The frame can only ask the parent for two things: open a detail list
+ * ({type:'drill'}) and download a data source ({type:'download'}).
  */
 import '@fontsource-variable/inter';
 import '@fontsource/space-grotesk/500.css';
@@ -22,7 +24,7 @@ import {
 
 type Column = { name: string; type: string };
 type SourcePayload = { columns: Column[]; rows: unknown[][]; truncated: boolean } | { error: string };
-type DateRange = { from: string; to: string; preset: string };
+type DateRange = { from: string; to: string; preset: string; previous_from: string; previous_to: string };
 
 interface RenderMessage {
   type: 'render';
@@ -31,6 +33,8 @@ interface RenderMessage {
   filters: Record<string, DateRange>;
   theme: 'light' | 'dark';
   locale: string;
+  /** Active tab, when the page has tabs: only its blocks are drawn. */
+  tab?: string;
 }
 
 export interface Table {
@@ -66,6 +70,12 @@ export interface ComponentContext {
   libs: { echarts?: unknown };
   onResize(callback: () => void): void;
   showError(message: string): void;
+  /** Opens a detail list declared in the page's "drill", with values for its inputs. */
+  drill(name: string, inputs?: Record<string, unknown>, title?: string): void;
+  /** Asks the platform to download a data source of the page as CSV. */
+  download(source: string): void;
+  /** Interface text in the page's language. Plugins pass a fallback for keys the platform does not know. */
+  t(key: string, vars?: Record<string, string | number>, fallback?: string): string;
 }
 
 export interface ComponentImpl {
@@ -90,7 +100,96 @@ const ALLOWED_TAGS = new Set([
   'table', 'thead', 'tbody', 'tfoot', 'tr', 'th', 'td', 'caption', 'figure', 'figcaption', 'blockquote', 'code',
   'header', 'footer', 'article', 'details', 'summary', 'sup', 'sub', 'mark',
 ]);
-const TEMPLATE_ATTRS = new Set(['data-each', 'data-if', 'data-when', 'data-when-style', 'data-block', 'data-width']);
+const TEMPLATE_ATTRS = new Set(['data-each', 'data-if', 'data-when', 'data-when-style', 'data-block', 'data-width', 'data-tab']);
+
+/** Text of the components' own controls, by language. */
+const MESSAGES: Record<string, Record<string, string>> = {
+  en: {
+    'data.empty': 'No data for this selection.',
+    'data.truncated': 'Showing the first {n} rows; the data source returned more.',
+    'table.search': 'Search',
+    'table.searchLabel': 'Search the table',
+    'table.noMatch': 'No rows match the search.',
+    'table.showAll': 'Show all {n} rows',
+    'table.download': 'Download CSV',
+    'tree.expandAll': 'Expand all',
+    'tree.collapseAll': 'Collapse all',
+    'tree.expand': 'Expand {label}',
+    'tree.collapse': 'Collapse {label}',
+    'tree.level': 'Level',
+    'tree.value': 'Value',
+    'tree.pctTotal': '% of total',
+    'tree.pctParent': '% of parent',
+    'chart.unavailable': 'Charts are not available in this frame.',
+    'chart.other': 'Other',
+    'kpi.previous': 'vs previous period',
+    'drill.hint': 'Show the rows behind this figure',
+    'component.missing': 'The component <{tag}> is not available.',
+    'component.failed': 'This component failed to draw: {message}',
+  },
+  es: {
+    'data.empty': 'No hay datos para esta selección.',
+    'data.truncated': 'Se muestran las primeras {n} filas; hay más.',
+    'table.search': 'Buscar',
+    'table.searchLabel': 'Buscar en la tabla',
+    'table.noMatch': 'Ninguna fila coincide con la búsqueda.',
+    'table.showAll': 'Ver las {n} filas',
+    'table.download': 'Descargar CSV',
+    'tree.expandAll': 'Desplegar todo',
+    'tree.collapseAll': 'Plegar todo',
+    'tree.expand': 'Desplegar {label}',
+    'tree.collapse': 'Plegar {label}',
+    'tree.level': 'Nivel',
+    'tree.value': 'Valor',
+    'tree.pctTotal': '% del total',
+    'tree.pctParent': '% del nivel',
+    'chart.unavailable': 'Los gráficos no están disponibles en este marco.',
+    'chart.other': 'Otros',
+    'kpi.previous': 'frente al periodo anterior',
+    'drill.hint': 'Ver las filas que hay detrás de esta cifra',
+    'component.missing': 'El componente <{tag}> no está disponible.',
+    'component.failed': 'Este componente no se pudo dibujar: {message}',
+  },
+};
+
+function translate(key: string, vars: Record<string, string | number> = {}, fallback?: string): string {
+  const lang = locale.split('-')[0] ?? 'en';
+  const text = MESSAGES[lang]?.[key] ?? MESSAGES['en']![key] ?? fallback ?? key;
+  return text.replace(/\{(\w+)\}/g, (_m, name: string) => String(vars[name] ?? `{${name}}`));
+}
+
+function toParent(message: Record<string, unknown>) {
+  window.parent.postMessage(message, '*');
+}
+
+/** Values for a detail list's inputs: plain text, never formatted. */
+function drillInputs(values: Record<string, unknown>): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(values)) if (v !== null && v !== undefined) out[k] = String(v);
+  return out;
+}
+
+function openDrill(name: string, inputs: Record<string, unknown> = {}, title?: string) {
+  toParent({ type: 'drill', name, inputs: drillInputs(inputs), ...(title ? { title } : {}) });
+}
+
+/** Makes an element open a detail list on click or with the keyboard. */
+function makeDrillable(el: HTMLElement, open: () => void) {
+  el.classList.add('pt-drill');
+  el.tabIndex = 0;
+  el.setAttribute('role', 'button');
+  if (!el.title) el.title = translate('drill.hint');
+  el.addEventListener('click', (e) => {
+    e.stopPropagation();
+    open();
+  });
+  el.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      open();
+    }
+  });
+}
 
 const registry = new Map<string, ComponentImpl>();
 window.platform = {
@@ -123,14 +222,17 @@ function lookup(path: string[], scope: Scope, agg?: string): unknown {
   return table.rows[0]?.[column];
 }
 
-/** Replaces bindings with formatted values. Raw mode keeps plain values (for styles). */
-function fill(text: string, scope: Scope, raw = false): string {
+/**
+ * Replaces bindings with formatted values. "style" keeps plain numbers (null
+ * becomes 0); "value" keeps plain values (null becomes empty), for inputs.
+ */
+function fill(text: string, scope: Scope, mode: 'text' | 'style' | 'value' = 'text'): string {
   BINDING.lastIndex = 0;
   return text.replace(BINDING, (_all, expr: string, pipes: string) => {
     const b = parseBinding(expr, pipes);
     if (typeof b === 'string') return '';
     const value = lookup(b.path, scope, b.aggregate);
-    if (raw && !b.format) return value === null || value === undefined ? '0' : String(value);
+    if (mode !== 'text' && !b.format) return value === null || value === undefined ? (mode === 'style' ? '0' : '') : String(value);
     return formatValue(value, b.format, locale);
   });
 }
@@ -166,15 +268,26 @@ function renderElement(src: Element, scope: Scope): Node[] {
   if (!isComponent && !ALLOWED_TAGS.has(tag)) return [];
   const el = document.createElement(tag);
   let style = '';
+  const drill: { name?: string; title?: string; inputs: Record<string, string> } = { inputs: {} };
   for (const attr of Array.from(src.attributes)) {
     const name = attr.name.toLowerCase();
     if (TEMPLATE_ATTRS.has(name) || name.startsWith('on')) continue;
-    if (name === 'style') style = fill(attr.value, scope, true);
+    if (!isComponent && name.startsWith('data-drill')) {
+      if (name === 'data-drill') drill.name = attr.value;
+      else if (name === 'data-drill-title') drill.title = fill(attr.value, scope);
+      else drill.inputs[name.slice('data-drill-'.length)] = fill(attr.value, scope, 'value');
+      continue;
+    }
+    if (name === 'style') style = fill(attr.value, scope, 'style');
     else el.setAttribute(name, fill(attr.value, scope));
+  }
+  if (drill.name) {
+    const { name: drillName, title, inputs } = drill;
+    makeDrillable(el, () => openDrill(drillName, inputs, title));
   }
   const when = src.getAttribute('data-when');
   if (when !== null && test(when, scope)) {
-    const extra = fill(src.getAttribute('data-when-style') ?? '', scope, true);
+    const extra = fill(src.getAttribute('data-when-style') ?? '', scope, 'style');
     style = style ? `${style.replace(/;\s*$/, '')}; ${extra}` : extra;
   }
   if (style) el.setAttribute('style', style);
@@ -221,7 +334,7 @@ function drawComponent(el: HTMLElement, theme: Theme) {
   const tag = el.tagName.toLowerCase();
   const impl = registry.get(tag);
   if (!impl) {
-    errorBox(el, `The component <${tag}> is not available.`);
+    errorBox(el, translate('component.missing', { tag }));
     return;
   }
   const dataName = (attribute = 'data') => el.getAttribute(attribute) ?? undefined;
@@ -262,6 +375,9 @@ function drawComponent(el: HTMLElement, theme: Theme) {
       cleanups.push(() => ro.disconnect());
     },
     showError: (message) => errorBox(el, message),
+    drill: (name, inputs, title) => openDrill(name, inputs, title),
+    download: (source) => toParent({ type: 'download', source }),
+    t: translate,
   };
   const source = ctx.data();
   if (source?.error) {
@@ -272,7 +388,7 @@ function drawComponent(el: HTMLElement, theme: Theme) {
     const cleanup = impl.render(ctx);
     if (typeof cleanup === 'function') cleanups.push(cleanup);
   } catch (err) {
-    errorBox(el, `This component failed to draw: ${err instanceof Error ? err.message : String(err)}`);
+    errorBox(el, translate('component.failed', { message: err instanceof Error ? err.message : String(err) }));
   }
 }
 
@@ -307,6 +423,7 @@ function render(msg: RenderMessage) {
   for (const node of Array.from(template.children)) {
     const block = node.getAttribute('data-block');
     if (node.tagName.toLowerCase() !== 'section' || block === null) continue;
+    if (msg.tab && node.getAttribute('data-tab') !== msg.tab) continue;
     const width = node.getAttribute('data-width');
     for (const rendered of renderElement(node, new Map())) {
       const el = rendered as HTMLElement;
@@ -327,7 +444,7 @@ function reportHeight() {
   const height = Math.ceil(document.documentElement.scrollHeight);
   if (height !== lastHeight) {
     lastHeight = height;
-    window.parent.postMessage({ type: 'height', height }, '*');
+    toParent({ type: 'height', height });
   }
 }
 

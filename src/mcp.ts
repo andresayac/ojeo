@@ -52,7 +52,9 @@ const dashboardDoc = z
     title: z.string(),
     description: z.string().optional(),
     filters: z.array(z.record(z.string(), z.unknown())).optional(),
+    tabs: z.array(z.record(z.string(), z.unknown())).optional(),
     data: z.record(z.string(), z.record(z.string(), z.unknown())).optional(),
+    drill: z.record(z.string(), z.record(z.string(), z.unknown())).optional(),
     html: z.string(),
   })
   .describe('The dashboard document. Its format is in get_dashboard_guide.');

@@ -1,6 +1,6 @@
 {
   "name": "core",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "title": "Core components",
   "description": "Key figures, bar and line charts, tables and hierarchical breakdowns. Built in and available to every team.",
   "entry": "index.js",
@@ -58,6 +58,38 @@
           ],
           "default": "neutral",
           "description": "Color of the number when it states a status."
+        },
+        "compare": {
+          "type": "column",
+          "of": "data",
+          "description": "Column with the value of the previous period. Shows the change as ▲/▼ with a percentage."
+        },
+        "compare-value": {
+          "type": "column",
+          "of": "data",
+          "description": "Column compared with compare, when it is not the shown value (e.g. show conversions, compare cost per conversion)."
+        },
+        "compare-format": {
+          "type": "format",
+          "description": "Format of the previous value in the tooltip, when compare-value is set."
+        },
+        "better": {
+          "type": "enum",
+          "values": [
+            "up",
+            "down",
+            "none"
+          ],
+          "default": "none",
+          "description": "Which direction is good, to color the change: up (sales), down (cost per lead) or none (spend). Changes under 5 % stay grey."
+        },
+        "drill": {
+          "type": "drill",
+          "description": "Detail list (declared in \"drill\") that opens when someone clicks the figure."
+        },
+        "drill-set": {
+          "type": "string",
+          "description": "Inputs of the detail list as input:value pairs, e.g. \"figure:contacted\"."
         }
       },
       "example": "<pt-kpi label=\"Sales\" data=\"totals\" value=\"sales\" format=\"num\" note=\"Confirmed orders\"></pt-kpi>"
@@ -186,6 +218,10 @@
           "max": 800,
           "default": 280,
           "description": "Height in pixels."
+        },
+        "choices": {
+          "type": "string",
+          "description": "A switch between measures: column:Label:format items, e.g. \"spend:Spend:eur, clicks:Clicks:int\". The first column in y is selected at first."
         }
       },
       "example": "<pt-line-chart data=\"daily\" x=\"day\" y=\"leads\" series=\"campaign\" format=\"num\" title=\"Leads per day\"></pt-line-chart>"
@@ -247,6 +283,41 @@
           "type": "condition",
           "of": "data",
           "description": "Rows that match get a warning background, e.g. leads == 0."
+        },
+        "compare": {
+          "type": "string",
+          "description": "Changes against the previous period under some cells: column:previous_column:better pairs, e.g. \"spend:spend_prev:none, cpc:cpc_prev:down\". better is up, down or none."
+        },
+        "download": {
+          "type": "boolean",
+          "default": false,
+          "description": "Show a button to download the table's data source as CSV."
+        },
+        "drill": {
+          "type": "drill",
+          "description": "Detail list (declared in \"drill\") that opens when someone clicks the figure."
+        },
+        "drill-cells": {
+          "type": "string",
+          "description": "Columns whose figures open the detail list, with the value each sends: column:value pairs, e.g. \"leads:all, contacted:contacted\". Zero and empty cells stay plain."
+        },
+        "drill-param": {
+          "type": "string",
+          "description": "Input of the detail list that receives the value from drill-cells. Default: figure."
+        },
+        "drill-row": {
+          "type": "string",
+          "description": "Inputs taken from the clicked row: input:column pairs, or a column name when both are the same, e.g. \"campaign_ref, brand\"."
+        },
+        "where": {
+          "type": "condition",
+          "of": "data",
+          "description": "Only rows that match are shown, e.g. is_total == 0."
+        },
+        "total-row": {
+          "type": "condition",
+          "of": "data",
+          "description": "Rows that match are totals: shown at the bottom in bold, never sorted or searched, e.g. is_total == 1."
         }
       },
       "example": "<pt-table data=\"by_campaign\" columns=\"brand,source,campaign,leads,sales,rate\" headers=\"Brand,Source,Campaign,Leads,Sales,Conversion\" formats=\"leads:num,sales:num,rate:pct\" details=\"campaign:campaign_id\" chips=\"source\" highlight=\"leads == 0\" search=\"true\"></pt-table>"
@@ -294,6 +365,10 @@
         "title": {
           "type": "string",
           "description": "Title."
+        },
+        "drill": {
+          "type": "drill",
+          "description": "Detail list that opens when someone clicks a count. It receives one input per level, named like the level columns, down to the clicked node."
         }
       },
       "example": "<pt-tree data=\"levels\" levels=\"stage,status,branch,detail\" value=\"leads\" root=\"All leads\" headers=\"Level,Leads,% of all,% of level\"></pt-tree>"

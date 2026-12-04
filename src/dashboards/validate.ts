@@ -6,6 +6,7 @@ import { GENERIC_COMPONENT_ATTRIBUTES, type ComponentSpec } from '../plugins.js'
 import {
   BINDING,
   DATE_PRESETS,
+  DATE_RANGE_FIELDS,
   EACH,
   FORMATS,
   IDENT,
@@ -28,11 +29,13 @@ export const DashboardDocSchema = z.object({
           type: z.literal('date_range'),
           label: z.string().max(60).optional(),
           default: z.enum(DATE_PRESETS).optional(),
+          tabs: z.array(z.string()).optional().describe('Tabs that show this filter. Default: all.'),
         }),
         z.object({
           name: z.string(),
           type: z.literal('list'),
           label: z.string().max(60).optional(),
+          tabs: z.array(z.string()).optional().describe('Tabs that show this filter. Default: all.'),
           options: z.object({
             data: z.string().describe('Data source whose rows are the choices.'),
             column: z.string().describe('Column with the value of each choice.'),
@@ -43,15 +46,34 @@ export const DashboardDocSchema = z.object({
     )
     .max(10)
     .optional(),
+  tabs: z
+    .array(z.object({ id: z.string(), label: z.string().trim().min(1).max(40) }))
+    .max(8)
+    .optional()
+    .describe('Tabs of the page. Each block says its tab with data-tab; only the active tab is drawn and loaded.'),
   data: z
     .record(
       z.string(),
       z.object({
         dataset: z.string(),
+        label: z.string().max(80).optional().describe('Name people see when downloading this data.'),
         params: z.record(z.string(), ParamValue).optional(),
       }),
     )
     .optional(),
+  drill: z
+    .record(
+      z.string(),
+      z.object({
+        dataset: z.string(),
+        label: z.string().max(80).optional(),
+        params: z.record(z.string(), ParamValue).optional(),
+        inputs: z.array(z.string()).max(12).describe('Dataset parameters that a click on the page fills in.'),
+        headers: z.record(z.string(), z.string().max(60)).optional().describe('Column titles people see, by column name.'),
+      }),
+    )
+    .optional()
+    .describe('Detail lists that open when someone clicks a figure.'),
   html: z.string().max(200_000),
 });
 export type DashboardDoc = z.infer<typeof DashboardDocSchema>;
@@ -88,8 +110,9 @@ const NOT_YET: Record<string, string> = {
   style: 'Use the style attribute and the theme classes; <style> elements are not allowed.',
 };
 const TEMPLATE_ATTRIBUTES = new Set(['data-each', 'data-if', 'data-when', 'data-when-style']);
-const FILTER_FIELDS = new Set(['from', 'to', 'preset']);
-const PARAM_FILTER_REF = /^\{\{\s*filters\.([A-Za-z_]\w*)(?:\.(from|to))?\s*\}\}$/;
+const FILTER_FIELDS = new Set<string>([...DATE_RANGE_FIELDS, 'preset']);
+/** A dataset parameter bound to a filter: {{filters.NAME}} or {{filters.NAME.from|to|previous_from|previous_to}}. */
+export const PARAM_FILTER_REF = /^\{\{\s*filters\.([A-Za-z_]\w*)(?:\.(from|to|previous_from|previous_to))?\s*\}\}$/;
 const CLASS_VALUE = /^[A-Za-z0-9_\- ]{0,200}$/;
 const MAX_ERRORS = 40;
 
@@ -104,6 +127,9 @@ class Checker {
   readonly blocks: string[] = [];
   readonly sources = new Map<string, string[]>();
   readonly filters = new Map<string, 'date_range' | 'list'>();
+  /** drill name -> the inputs a click may set */
+  readonly drills = new Map<string, string[]>();
+  readonly tabs = new Set<string>();
 
   constructor(readonly ctx: ValidationContext) {}
 
@@ -122,7 +148,7 @@ class Checker {
       } else if (this.filters.get(filter) === 'list') {
         this.error(where, `"filters.${filter}" is a list filter: its selection feeds dataset parameters and cannot be shown with a binding.`);
       } else if (!field || !FILTER_FIELDS.has(field) || rest.length !== 2) {
-        this.error(where, `Use filters.${filter}.from, filters.${filter}.to or filters.${filter}.preset.`);
+        this.error(where, `Use filters.${filter}.from, .to, .previous_from, .previous_to or .preset.`);
       }
       if (opts.aggregate) this.error(where, 'Aggregates apply to data sources, not to filters.');
       return;
@@ -183,6 +209,10 @@ class Checker {
       this.error(where, `Event handlers such as ${name} are not allowed.`);
       return scope;
     }
+    if (name.startsWith('data-drill') && !isComponent) {
+      this.checkDrillAttribute(name, value, el, scope, where);
+      return scope;
+    }
     switch (name) {
       case 'class':
         if (!CLASS_VALUE.test(value)) this.error(where, 'Class names may only use letters, digits, hyphens and underscores.');
@@ -240,9 +270,69 @@ class Checker {
     }
     const allowed = isComponent
       ? [...GENERIC_COMPONENT_ATTRIBUTES]
-      : ['class', 'style', 'title', ...TEMPLATE_ATTRIBUTES, ...(el.name === 'td' || el.name === 'th' ? ['colspan', 'rowspan'] : []), ...(el.name === 'details' ? ['open'] : [])];
+      : [
+          'class',
+          'style',
+          'title',
+          ...TEMPLATE_ATTRIBUTES,
+          'data-drill',
+          'data-drill-title',
+          'data-drill-<input>',
+          ...(el.name === 'td' || el.name === 'th' ? ['colspan', 'rowspan'] : []),
+          ...(el.name === 'details' ? ['open'] : []),
+        ];
     this.error(where, `The attribute "${name}" is not allowed on <${el.name}>. Allowed: ${allowed.join(', ')}.`);
     return scope;
+  }
+
+  /** data-drill="NAME" makes an element open a detail list; data-drill-INPUT="{{r.column}}" fills its inputs. */
+  checkDrillAttribute(name: string, value: string, el: Element, scope: Scope, where: string) {
+    const drill = el.attribs['data-drill'];
+    if (name === 'data-drill') {
+      if (!this.drills.has(value)) {
+        this.error(where, `data-drill="${value}" is not a declared detail list. Declared in "drill": ${[...this.drills.keys()].join(', ') || 'none'}.`);
+      }
+      return;
+    }
+    if (drill === undefined) {
+      this.error(where, `${name} needs data-drill on the same element.`);
+      return;
+    }
+    if (value.length > 300) this.error(where, `${name} is too long.`);
+    this.checkText(value, scope, where);
+    if (name === 'data-drill-title') return;
+    const input = name.slice('data-drill-'.length);
+    const inputs = this.drills.get(drill);
+    if (inputs && !inputs.includes(input)) {
+      this.error(where, `"${input}" is not an input of detail list "${drill}". Its inputs: ${inputs.join(', ') || 'none'}.`);
+    }
+  }
+
+  /** Dataset parameters given as values or bound to filters. */
+  checkParams(where: string, dataset: string, ds: DatasetInfo, params: Record<string, unknown>) {
+    for (const [param, value] of Object.entries(params)) {
+      const def = ds.parameters.find((p) => p.name === param);
+      if (!def) {
+        this.error(where, `Dataset "${dataset}" has no parameter "${param}". Parameters: ${ds.parameters.map((p) => p.name).join(', ') || 'none'}.`);
+        continue;
+      }
+      if (typeof value === 'string' && value.includes('{{')) {
+        const m = PARAM_FILTER_REF.exec(value);
+        const kind = m ? this.filters.get(m[1]!) : undefined;
+        if (!m) this.error(where, `Parameter "${param}": bind a date range as "{{filters.NAME.from}}" / "{{filters.NAME.to}}" (or .previous_from / .previous_to) and a list filter as "{{filters.NAME}}".`);
+        else if (!kind) this.error(where, `Parameter "${param}" uses filter "${m[1]}", which is not declared in "filters".`);
+        else if (kind === 'date_range' && !m[2]) this.error(where, `Parameter "${param}": "${m[1]}" is a date range; use {{filters.${m[1]}.from}} or {{filters.${m[1]}.to}}.`);
+        else if (kind === 'date_range' && def.type !== 'date' && def.type !== 'datetime') this.error(where, `Parameter "${param}" is ${def.type}; a date range filter can only feed date parameters.`);
+        else if (kind === 'list' && m[2]) this.error(where, `Parameter "${param}": "${m[1]}" is a list filter; bind it as {{filters.${m[1]}}}.`);
+        else if (kind === 'list' && def.type !== 'string[]') this.error(where, `Parameter "${param}" is ${def.type}; a list filter feeds string[] parameters (Array(String) in the SQL).`);
+        continue;
+      }
+      try {
+        coerceValue(def, value);
+      } catch (err) {
+        this.error(where, err instanceof Error ? err.message : String(err));
+      }
+    }
   }
 
   checkComponent(el: Element, spec: ComponentSpec, scope: Scope, where: string) {
@@ -290,6 +380,11 @@ class Checker {
         case 'data':
           if (!this.sources.has(value)) {
             this.error(where, `${label}: "${value}" is not a declared data source. Declared: ${[...this.sources.keys()].join(', ') || 'none'}.`);
+          }
+          break;
+        case 'drill':
+          if (!this.drills.has(value)) {
+            this.error(where, `${label}: "${value}" is not a declared detail list. Declared in "drill": ${[...this.drills.keys()].join(', ') || 'none'}.`);
           }
           break;
         case 'condition': {
@@ -386,10 +481,19 @@ export function validateDashboard(input: unknown, ctx: ValidationContext): Valid
   const doc = shape.data;
   const c = new Checker(ctx);
 
+  for (const tab of doc.tabs ?? []) {
+    if (!IDENT.test(tab.id)) c.error('tabs', `"${tab.id}" is not a valid tab id (letters, digits, underscore).`);
+    else if (c.tabs.has(tab.id)) c.error('tabs', `Tab "${tab.id}" is declared twice.`);
+    else c.tabs.add(tab.id);
+  }
+
   for (const f of doc.filters ?? []) {
     if (!IDENT.test(f.name)) c.error('filters', `"${f.name}" is not a valid filter name (letters, digits, underscore).`);
     else if (c.filters.has(f.name)) c.error('filters', `Filter "${f.name}" is declared twice.`);
     else c.filters.set(f.name, f.type);
+    for (const tab of f.tabs ?? []) {
+      if (!c.tabs.has(tab)) c.error(`filters.${f.name}`, `tabs: "${tab}" is not a declared tab. Tabs: ${[...c.tabs].join(', ') || 'none (declare them in "tabs")'}.`);
+    }
   }
 
   for (const [name, entry] of Object.entries(doc.data ?? {})) {
@@ -404,29 +508,34 @@ export function validateDashboard(input: unknown, ctx: ValidationContext): Valid
       continue;
     }
     c.sources.set(name, ds.columns.map((col) => col.name));
-    for (const [param, value] of Object.entries(entry.params ?? {})) {
-      const def = ds.parameters.find((p) => p.name === param);
-      if (!def) {
-        c.error(where, `Dataset "${entry.dataset}" has no parameter "${param}". Parameters: ${ds.parameters.map((p) => p.name).join(', ') || 'none'}.`);
-        continue;
-      }
-      if (typeof value === 'string' && value.includes('{{')) {
-        const m = PARAM_FILTER_REF.exec(value);
-        const kind = m ? c.filters.get(m[1]!) : undefined;
-        if (!m) c.error(where, `Parameter "${param}": bind a date range as "{{filters.NAME.from}}" / "{{filters.NAME.to}}" and a list filter as "{{filters.NAME}}".`);
-        else if (!kind) c.error(where, `Parameter "${param}" uses filter "${m[1]}", which is not declared in "filters".`);
-        else if (kind === 'date_range' && !m[2]) c.error(where, `Parameter "${param}": "${m[1]}" is a date range; use {{filters.${m[1]}.from}} or {{filters.${m[1]}.to}}.`);
-        else if (kind === 'date_range' && def.type !== 'date' && def.type !== 'datetime') c.error(where, `Parameter "${param}" is ${def.type}; a date range filter can only feed date parameters.`);
-        else if (kind === 'list' && m[2]) c.error(where, `Parameter "${param}": "${m[1]}" is a list filter; bind it as {{filters.${m[1]}}}.`);
-        else if (kind === 'list' && def.type !== 'string[]') c.error(where, `Parameter "${param}" is ${def.type}; a list filter feeds string[] parameters (Array(String) in the SQL).`);
-        continue;
-      }
-      try {
-        coerceValue(def, value);
-      } catch (err) {
-        c.error(where, err instanceof Error ? err.message : String(err));
+    c.checkParams(where, entry.dataset, ds, entry.params ?? {});
+  }
+
+  for (const [name, entry] of Object.entries(doc.drill ?? {})) {
+    const where = `drill.${name}`;
+    if (!IDENT.test(name)) {
+      c.error(where, 'Detail list names use letters, digits and underscores.');
+      continue;
+    }
+    const ds = ctx.datasets.get(entry.dataset);
+    if (!ds) {
+      c.error(where, `Dataset "${entry.dataset}" does not exist in this team. Datasets: ${[...ctx.datasets.keys()].join(', ') || 'none'}.`);
+      continue;
+    }
+    c.checkParams(where, entry.dataset, ds, entry.params ?? {});
+    for (const column of Object.keys(entry.headers ?? {})) {
+      if (!ds.columns.some((col) => col.name === column)) {
+        c.error(where, `headers: "${column}" is not a column of dataset "${entry.dataset}". Columns: ${ds.columns.map((col) => col.name).join(', ')}.`);
       }
     }
+    for (const input of entry.inputs) {
+      const def = ds.parameters.find((p) => p.name === input);
+      if (!def) c.error(where, `inputs: dataset "${entry.dataset}" has no parameter "${input}". Parameters: ${ds.parameters.map((p) => p.name).join(', ')}.`);
+      else if (entry.params && input in entry.params) c.error(where, `"${input}" is both bound in params and listed in inputs; keep it in one place.`);
+      else if (def.type.endsWith('[]')) c.error(where, `inputs take one value each; "${input}" is ${def.type}.`);
+      else if (def.default === undefined) c.error(where, `Input "${input}" needs a default in the dataset (e.g. ''), so clicks that do not set it still work.`);
+    }
+    c.drills.set(name, entry.inputs);
   }
 
   for (const f of doc.filters ?? []) {
@@ -464,8 +573,13 @@ export function validateDashboard(input: unknown, ctx: ValidationContext): Valid
     if (node.attribs['data-each'] !== undefined) {
       c.error(`Block "${name}"`, 'A block cannot repeat; put data-each on an element inside it.');
     }
+    const tab = node.attribs['data-tab'];
+    if (c.tabs.size && tab === undefined) c.error(`Block "${name}"`, `The page has tabs: say this block's tab with data-tab (${[...c.tabs].join(', ')}).`);
+    else if (tab !== undefined && !c.tabs.has(tab)) {
+      c.error(`Block "${name}"`, c.tabs.size ? `data-tab="${tab}" is not a declared tab. Tabs: ${[...c.tabs].join(', ')}.` : 'data-tab needs tabs declared in "tabs".');
+    }
     for (const [attr, value] of Object.entries(node.attribs)) {
-      if (attr === 'data-block' || attr === 'data-width' || attr === 'data-each') continue;
+      if (attr === 'data-block' || attr === 'data-width' || attr === 'data-each' || attr === 'data-tab') continue;
       scope = c.checkGenericAttribute(attr, value, node, scope, `Block "${name}"`, false);
     }
     c.walk(node.children, scope, name);
@@ -474,6 +588,9 @@ export function validateDashboard(input: unknown, ctx: ValidationContext): Valid
 
   for (const [name] of c.sources) {
     if (!doc.html.includes(name)) c.warnings.push(`Data source "${name}" is declared but not used.`);
+  }
+  for (const tab of c.tabs) {
+    if (!blocksOfTab(doc.html, tab).length) c.warnings.push(`Tab "${tab}" has no blocks.`);
   }
 
   return { ok: c.errors.length === 0, errors: c.errors, warnings: c.warnings, blocks: c.blocks, doc };
@@ -489,4 +606,35 @@ export function splitBlocks(html: string): { name: string; start: number; end: n
     }
   }
   return out;
+}
+
+/** The source text of the blocks of one tab. */
+export function blocksOfTab(html: string, tab: string): string[] {
+  const dom = parseDocument(html, { withStartIndices: true, withEndIndices: true, lowerCaseTags: true, lowerCaseAttributeNames: true });
+  const out: string[] = [];
+  for (const node of dom.children) {
+    if (isTag(node) && node.attribs['data-tab'] === tab && node.startIndex !== null && node.endIndex !== null) {
+      out.push(html.slice(node.startIndex, node.endIndex + 1));
+    }
+  }
+  return out;
+}
+
+/**
+ * The data sources a tab needs: those its blocks mention and the choices of
+ * the filters it shows. Null when the page has no tabs (it needs them all).
+ */
+export function sourcesForTab(doc: DashboardDoc, tab: string | undefined): Set<string> | null {
+  if (!doc.tabs?.length) return null;
+  const active = doc.tabs.some((t) => t.id === tab) ? tab! : doc.tabs[0]!.id;
+  const text = blocksOfTab(doc.html, active).join('\n');
+  const used = new Set<string>();
+  for (const name of Object.keys(doc.data ?? {})) {
+    const mention = new RegExp(`\\{\\{\\s*${name}\\.|\\bin\\s+${name}\\b|=\\s*"${name}"|=\\s*'${name}'`);
+    if (mention.test(text)) used.add(name);
+  }
+  for (const f of doc.filters ?? []) {
+    if (f.type === 'list' && (!f.tabs || f.tabs.includes(active))) used.add(f.options.data);
+  }
+  return used;
 }

@@ -10,7 +10,7 @@ import { z } from 'zod';
  * very same contract, from the "core" plugin.
  */
 
-export const ATTRIBUTE_TYPES = ['string', 'number', 'boolean', 'enum', 'data', 'column', 'columns', 'format', 'condition'] as const;
+export const ATTRIBUTE_TYPES = ['string', 'number', 'boolean', 'enum', 'data', 'column', 'columns', 'format', 'condition', 'drill'] as const;
 
 const AttributeSpec = z
   .object({

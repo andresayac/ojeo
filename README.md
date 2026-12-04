@@ -27,6 +27,11 @@ Delivery 1 done: the three phases, administration, password recovery and the Doc
 - Conditions in component attributes (for example, highlight rows where `no_leads_with_spend == 1`).
 - New components: `pt-tree` (nested levels that expand and collapse, with % of total and % of parent), and in `pt-table` details under a cell, chips, row highlights and a dense layout for many columns.
 - Dashboard data is cached for 5 minutes per team, dataset version and parameters. **Refresh** skips the cache.
+- Tabs: a dashboard can have several tabs; only the active tab is drawn and only its data is loaded.
+- Detail lists: clicking a figure opens the rows behind it (up to 1,000, most recent first) in a dialog, with a CSV download. Pages declare them in `drill`; components and HTML elements open them.
+- CSV downloads of every data source with the current filters: semicolon and decimal comma where the locale uses them, so Excel opens them right.
+- Comparison with the previous period (same length, same starting weekday): `{{filters.period.previous_from}}` / `previous_to` for datasets, and ▲/▼ changes colored by whether higher is better in key figures and tables.
+- Components speak the dashboard's language (English and Spanish today) and offer a measure switch in line charts, totals rows and row filters in tables.
 
 **Administration**
 

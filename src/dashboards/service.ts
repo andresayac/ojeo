@@ -2,9 +2,20 @@ import { randomUUID } from 'node:crypto';
 import type { Principal } from '../auth.js';
 import { UserError } from '../errors.js';
 import type { PluginRegistry } from '../plugins.js';
-import { DATE_PRESETS, isIsoDate, resolveDateRange, todayIn, type DatePreset, type DateRange } from '../shared/template.js';
+import { DATE_PRESETS, DATE_RANGE_FIELDS, isIsoDate, resolveDateRange, todayIn, type DatePreset, type DateRange } from '../shared/template.js';
 import { Workspace, type Services } from '../workspace.js';
-import { splitBlocks, validateDashboard, type DashboardDoc, type ValidationContext, type ValidationResult } from './validate.js';
+import {
+  PARAM_FILTER_REF,
+  sourcesForTab,
+  splitBlocks,
+  validateDashboard,
+  type DashboardDoc,
+  type ValidationContext,
+  type ValidationResult,
+} from './validate.js';
+
+/** Rows a detail list shows at most (the most relevant first, as the dataset orders them). */
+export const DRILL_ROW_LIMIT = 1_000;
 
 /**
  * Dashboards of the active team: listing, drafts and versions, block edits,
@@ -331,24 +342,35 @@ export class Dashboards {
   }
 
   /** Runs every data source of a dashboard version with the viewer's permissions. */
-  async data(name: string, kind: VersionKind | undefined, values: FilterValues, signal?: AbortSignal, options: { fresh?: boolean } = {}) {
+  /** Dataset parameters with their filter bindings replaced by the current selection. */
+  #bind(params: Record<string, unknown> | undefined, filters: Record<string, DateRange | string[]>): Record<string, unknown> {
+    const out: Record<string, unknown> = {};
+    for (const [param, value] of Object.entries(params ?? {})) {
+      const m = typeof value === 'string' ? PARAM_FILTER_REF.exec(value) : null;
+      if (!m) {
+        out[param] = value;
+        continue;
+      }
+      const resolved = filters[m[1]!];
+      out[param] = Array.isArray(resolved) ? resolved : resolved?.[(m[2] ?? 'from') as (typeof DATE_RANGE_FIELDS)[number]];
+    }
+    return out;
+  }
+
+  async data(
+    name: string,
+    kind: VersionKind | undefined,
+    values: FilterValues,
+    signal?: AbortSignal,
+    options: { fresh?: boolean; tab?: string | undefined } = {},
+  ) {
     const dashboard = await this.get(name, kind);
     const filters = this.resolveFilters(dashboard.doc, values);
-    const entries = Object.entries(dashboard.doc.data ?? {});
+    // With tabs, only the data the active tab shows is loaded.
+    const needed = sourcesForTab(dashboard.doc, options.tab);
+    const entries = Object.entries(dashboard.doc.data ?? {}).filter(([source]) => !needed || needed.has(source));
     const results = await Promise.allSettled(
-      entries.map(([, entry]) => {
-        const params: Record<string, unknown> = {};
-        for (const [param, value] of Object.entries(entry.params ?? {})) {
-          const m = typeof value === 'string' ? /^\{\{\s*filters\.(\w+)(?:\.(from|to))?\s*\}\}$/.exec(value) : null;
-          if (!m) {
-            params[param] = value;
-            continue;
-          }
-          const resolved = filters[m[1]!];
-          params[param] = Array.isArray(resolved) ? resolved : resolved?.[(m[2] ?? 'from') as 'from' | 'to'];
-        }
-        return this.#ws.datasetRows(entry.dataset, params, signal, { fresh: Boolean(options.fresh) });
-      }),
+      entries.map(([, entry]) => this.#ws.datasetRows(entry.dataset, this.#bind(entry.params, filters), signal, { fresh: Boolean(options.fresh) })),
     );
     const data: Record<string, { columns: { name: string; type: string }[]; rows: unknown[][]; truncated: boolean } | { error: string }> = {};
     entries.forEach(([source], i) => {
@@ -368,5 +390,42 @@ export class Dashboards {
       data,
       loaded_at: new Date().toISOString(),
     };
+  }
+
+  /** The rows of one data source with the current filters, for downloads. */
+  async sourceRows(name: string, kind: VersionKind | undefined, values: FilterValues, source: string, signal?: AbortSignal) {
+    const dashboard = await this.get(name, kind);
+    const entry = dashboard.doc.data?.[source];
+    if (!entry) throw new UserError(`This dashboard has no data source "${source}".`, 'not_found');
+    const filters = this.resolveFilters(dashboard.doc, values);
+    const result = await this.#ws.datasetRows(entry.dataset, this.#bind(entry.params, filters), signal);
+    return { label: entry.label ?? source, ...result };
+  }
+
+  /**
+   * A detail list: the rows behind a figure. The page may only set the inputs
+   * the list declares; everything else comes from the filters.
+   */
+  async drill(
+    name: string,
+    kind: VersionKind | undefined,
+    values: FilterValues,
+    drillName: string,
+    inputs: Record<string, string>,
+    signal?: AbortSignal,
+    options: { limit?: number } = {},
+  ) {
+    const dashboard = await this.get(name, kind);
+    const entry = dashboard.doc.drill?.[drillName];
+    if (!entry) throw new UserError(`This dashboard has no detail list "${drillName}".`, 'not_found');
+    for (const key of Object.keys(inputs)) {
+      if (!entry.inputs.includes(key)) {
+        throw new UserError(`The detail list "${drillName}" cannot be filtered by "${key}". Its inputs: ${entry.inputs.join(', ') || 'none'}.`);
+      }
+    }
+    const filters = this.resolveFilters(dashboard.doc, values);
+    const params = { ...this.#bind(entry.params, filters), ...inputs };
+    const result = await this.#ws.datasetRows(entry.dataset, params, signal, { limit: options.limit ?? DRILL_ROW_LIMIT });
+    return { label: entry.label ?? drillName, headers: entry.headers ?? {}, ...result };
   }
 }

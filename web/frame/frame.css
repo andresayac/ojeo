@@ -162,3 +162,25 @@ details[open] > summary { margin-bottom: 8px; }
 .pt-cell-sub { display: block; color: var(--muted); font-size: 11px; }
 .pt-table tr.pt-highlight td { background: var(--warn-soft); }
 
+
+/* Figures that open a detail list */
+.pt-drill { cursor: pointer; text-decoration: underline dotted; text-decoration-color: color-mix(in srgb, currentColor 45%, transparent); text-underline-offset: 3px; border-radius: 3px; }
+.pt-drill:hover { color: var(--accent); text-decoration-color: currentColor; }
+.pt-drill:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* Change against the previous period */
+.pt-delta { font-size: 11px; font-weight: 600; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.pt-delta.good { color: var(--good); }
+.pt-delta.bad { color: var(--warn); }
+.pt-delta.flat { color: var(--muted); }
+.kpi-compare { color: var(--muted); font-size: 12px; }
+.kpi-compare .pt-delta { font-size: 12px; }
+
+/* Switch between measures, and text buttons */
+.pt-switch { display: inline-flex; gap: 2px; padding: 2px; margin-bottom: 8px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
+.pt-switch button { border: 0; background: transparent; color: var(--muted); font: inherit; font-size: 13px; font-weight: 500; padding: 4px 12px; border-radius: 8px; cursor: pointer; }
+.pt-switch button[aria-pressed='true'] { background: var(--ink); color: var(--bg); }
+.pt-switch button:focus-visible, .pt-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.pt-link { border: 0; background: transparent; padding: 0; font: inherit; font-size: 13px; color: var(--accent); cursor: pointer; }
+.pt-link:hover { text-decoration: underline; }
+.pt-table tfoot tr.pt-total td { font-weight: 600; border-top: 2px solid var(--line); border-bottom: 0; }

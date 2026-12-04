@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { api, type Dashboard, type DashboardData, type DashboardFilter, type FilterValues, type Me } from '../api';
+import { api, type Dashboard, type DashboardData, type DashboardFilter, type DrillRows, type FilterValues, type Me } from '../api';
 import { relativeTime, t, type MessageKey } from '../i18n';
 import { Link, navigate, useLocation } from '../router';
 
@@ -11,13 +11,35 @@ interface FramePayload {
   filters: DashboardData['filters'];
   theme: 'light' | 'dark';
   locale: string;
+  tab?: string;
+}
+
+/** What the page inside the frame may ask for. Everything else it sends is ignored. */
+export type FrameRequest =
+  | { type: 'drill'; name: string; inputs: Record<string, string>; title?: string }
+  | { type: 'download'; source: string };
+
+function frameRequest(msg: unknown): FrameRequest | null {
+  if (!msg || typeof msg !== 'object') return null;
+  const m = msg as Record<string, unknown>;
+  if (m['type'] === 'download' && typeof m['source'] === 'string') return { type: 'download', source: m['source'] };
+  if (m['type'] === 'drill' && typeof m['name'] === 'string') {
+    const inputs: Record<string, string> = {};
+    if (m['inputs'] && typeof m['inputs'] === 'object') {
+      for (const [k, v] of Object.entries(m['inputs'] as Record<string, unknown>)) if (typeof v === 'string') inputs[k] = v.slice(0, 500);
+    }
+    return { type: 'drill', name: m['name'], inputs, ...(typeof m['title'] === 'string' ? { title: m['title'].slice(0, 200) } : {}) };
+  }
+  return null;
 }
 
 /** The sandboxed frame the page is drawn in. It only receives the page and its data. */
-function DashboardFrame({ plugins, payload }: { plugins: string[]; payload: FramePayload | null }) {
+function DashboardFrame({ plugins, payload, onRequest }: { plugins: string[]; payload: FramePayload | null; onRequest: (r: FrameRequest) => void }) {
   const ref = useRef<HTMLIFrameElement>(null);
   const [ready, setReady] = useState(false);
   const [height, setHeight] = useState(360);
+  const handler = useRef(onRequest);
+  handler.current = onRequest;
 
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {
@@ -25,6 +47,8 @@ function DashboardFrame({ plugins, payload }: { plugins: string[]; payload: Fram
       const msg = event.data as { type?: string; height?: unknown } | null;
       if (msg?.type === 'ready') setReady(true);
       if (msg?.type === 'height' && typeof msg.height === 'number') setHeight(Math.min(Math.max(msg.height, 120), 30_000));
+      const request = frameRequest(msg);
+      if (request) handler.current(request);
     };
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
@@ -194,7 +218,7 @@ function DateRangeFilter(props: {
 function filterValuesFrom(query: URLSearchParams): FilterValues {
   const out: FilterValues = {};
   for (const [k, v] of query) {
-    if (k === 'version' || k === 'fresh') continue;
+    if (k === 'version' || k === 'fresh' || k === 'tab') continue;
     const prev = out[k];
     out[k] = prev === undefined ? v : [...many(prev), v];
   }
@@ -214,13 +238,18 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
   const [dash, setDash] = useState<Dashboard | null | 'missing'>(null);
   const [values, setValues] = useState<FilterValues>(() => filterValuesFrom(query));
   const fresh = useRef(false);
-  const [data, setData] = useState<DashboardData | null>(null);
+  const [data, setData] = useState<(DashboardData & { tab?: string | undefined }) | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [reload, setReload] = useState(0);
   const [publishing, setPublishing] = useState(false);
   const [visibility, setVisibility] = useState<'private' | 'team'>('team');
   const [notice, setNotice] = useState('');
+  const [tab, setTab] = useState(() => query.get('tab') ?? '');
+  const [drill, setDrill] = useState<Extract<FrameRequest, { type: 'drill' }> | null>(null);
+  const [downloads, setDownloads] = useState(false);
+  const tabs = dash && dash !== 'missing' ? (dash.doc.tabs ?? []) : [];
+  const activeTab = tabs.some((x) => x.id === tab) ? tab : tabs[0]?.id;
 
   useEffect(() => {
     let live = true;
@@ -245,6 +274,7 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
     const controller = new AbortController();
     const params = toParams(values);
     params.set('version', dash.version.kind);
+    if (activeTab) params.set('tab', activeTab);
     if (fresh.current) params.set('fresh', '1');
     fresh.current = false;
     setLoading(true);
@@ -252,22 +282,24 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
     api
       .data(name, params)
       .then((d) => {
-        if (!controller.signal.aborted) setData(d);
+        // The frame shows the tab its data belongs to, so switching never draws a tab without its data.
+        if (!controller.signal.aborted) setData({ ...d, tab: activeTab });
       })
       .catch((err: Error) => !controller.signal.aborted && setError(err.message))
       .finally(() => !controller.signal.aborted && setLoading(false));
     const url = toParams(values);
     if (version) url.set('version', version);
+    if (activeTab && activeTab !== tabs[0]?.id) url.set('tab', activeTab);
     const qs = url.toString();
     history.replaceState(null, '', `/d/${encodeURIComponent(name)}${qs ? `?${qs}` : ''}`);
     return () => controller.abort();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [dash, valuesKey, reload]);
+  }, [dash, valuesKey, reload, activeTab]);
 
   const payload = useMemo<FramePayload | null>(
     () =>
       dash && dash !== 'missing' && data
-        ? { html: dash.doc.html, data: data.data, filters: data.filters, theme, locale: dash.locale }
+        ? { html: dash.doc.html, data: data.data, filters: data.filters, theme, locale: dash.locale, ...(data.tab ? { tab: data.tab } : {}) }
         : null,
     [dash, data, theme],
   );
@@ -292,6 +324,30 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
     const qs = url.toString();
     navigate(`/d/${encodeURIComponent(name)}${qs ? `?${qs}` : ''}`);
   };
+
+  /** Query for data requests: the filters as people see them, and the version. */
+  const dataParams = () => {
+    const params = toParams(values);
+    params.set('version', dash.version.kind);
+    return params;
+  };
+
+  const download = (source: string) => {
+    if (!dash.doc.data?.[source]) return;
+    const a = document.createElement('a');
+    a.href = `/api/dashboards/${encodeURIComponent(name)}/csv/${encodeURIComponent(source)}?${dataParams().toString()}`;
+    a.download = '';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  };
+
+  const onFrameRequest = (r: FrameRequest) => {
+    if (r.type === 'download') download(r.source);
+    else if (dash.doc.drill?.[r.name]) setDrill(r);
+  };
+
+  const loadedSources = Object.keys(data?.data ?? {}).filter((s) => !('error' in (data?.data[s] ?? {})));
 
   const publish = async () => {
     await api.publish(name, visibility);
@@ -370,8 +426,18 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
         </p>
       )}
 
+      {tabs.length > 0 && (
+        <div className="seg dash-tabs" role="tablist" aria-label={t('dash.tabs')}>
+          {tabs.map((x) => (
+            <button key={x.id} type="button" role="tab" aria-selected={x.id === activeTab} onClick={() => setTab(x.id)}>
+              {x.label}
+            </button>
+          ))}
+        </div>
+      )}
+
       <div className="filter-bar">
-        {(dash.doc.filters ?? []).map((f) => {
+        {(dash.doc.filters ?? []).filter((f) => !f.tabs || !activeTab || f.tabs.includes(activeTab)).map((f) => {
           if (f.type === 'list') {
             return <ListFilter key={f.name} filter={f} values={values} data={data} locale={dash.locale} onChange={setValues} />;
           }
@@ -402,13 +468,151 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
           >
             {t('dash.refresh')}
           </button>
+          {loadedSources.length > 0 && (
+            <div className="popover-anchor">
+              <button type="button" className="btn btn-small" aria-expanded={downloads} onClick={() => setDownloads((v) => !v)}>
+                {t('dash.download')}
+              </button>
+              {downloads && (
+                <div className="popover" role="dialog" aria-label={t('dash.download.title')}>
+                  <strong>{t('dash.download.title')}</strong>
+                  <ul className="link-list">
+                    {loadedSources.map((s) => (
+                      <li key={s}>
+                        <button
+                          type="button"
+                          className="btn btn-small btn-ghost"
+                          onClick={() => {
+                            download(s);
+                            setDownloads(false);
+                          }}
+                        >
+                          {dash.doc.data?.[s]?.label ?? s}
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+            </div>
+          )}
         </div>
       </div>
 
       {error && <p className="form-error">{error}</p>}
       <div className={`frame-wrap${loading ? ' is-loading' : ''}`}>
-        <DashboardFrame key={dash.frame_plugins.join(',')} plugins={dash.frame_plugins} payload={payload} />
+        <DashboardFrame key={dash.frame_plugins.join(',')} plugins={dash.frame_plugins} payload={payload} onRequest={onFrameRequest} />
       </div>
+      {drill && (
+        <DrillPanel
+          dashboard={name}
+          request={drill}
+          label={dash.doc.drill?.[drill.name]?.label ?? drill.name}
+          params={dataParams()}
+          locale={dash.locale}
+          onClose={() => setDrill(null)}
+        />
+      )}
     </section>
+  );
+}
+
+/** The rows behind a figure, in a dialog over the page, with a CSV download. */
+function DrillPanel(props: {
+  dashboard: string;
+  request: Extract<FrameRequest, { type: 'drill' }>;
+  label: string;
+  params: URLSearchParams;
+  locale: string;
+  onClose: () => void;
+}) {
+  const { dashboard, request, onClose } = props;
+  const [rows, setRows] = useState<DrillRows | null>(null);
+  const [error, setError] = useState('');
+  const closeRef = useRef<HTMLButtonElement>(null);
+  const params = new URLSearchParams(props.params);
+  for (const [k, v] of Object.entries(request.inputs)) params.set(`in.${k}`, v);
+  const qs = params.toString();
+
+  useEffect(() => {
+    const controller = new AbortController();
+    setRows(null);
+    setError('');
+    api.drill(dashboard, request.name, new URLSearchParams(qs)).then(
+      (r) => !controller.signal.aborted && setRows(r),
+      (err: Error) => !controller.signal.aborted && setError(err.message),
+    );
+    return () => controller.abort();
+  }, [dashboard, request.name, qs]);
+
+  useEffect(() => {
+    const previous = document.activeElement as HTMLElement | null;
+    closeRef.current?.focus();
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('keydown', onKey);
+      previous?.focus?.();
+    };
+  }, [onClose]);
+
+  const number = new Intl.NumberFormat(props.locale, { maximumFractionDigits: 2 });
+  const cell = (v: unknown) => (v === null || v === undefined ? '' : typeof v === 'number' ? number.format(v) : String(v));
+  // Columns empty in every row (e.g. order fields in a list of leads) are left out.
+  const shown = rows ? rows.columns.map((_c, j) => j).filter((j) => rows.rows.some((r) => cell(r[j]) !== '')) : [];
+  const csv = `/api/dashboards/${encodeURIComponent(dashboard)}/drill/${encodeURIComponent(request.name)}/csv?${qs}`;
+
+  return (
+    <div className="modal-backdrop" onClick={(e) => e.target === e.currentTarget && onClose()}>
+      <div className="modal" role="dialog" aria-modal="true" aria-labelledby="drill-title">
+        <div className="modal-head">
+          <div className="stack-tight">
+            <h2 id="drill-title">{request.title || props.label}</h2>
+            <span className="muted small">
+              {request.title ? `${props.label} · ` : ''}
+              {rows
+                ? t(rows.truncated ? 'drill.truncated' : 'drill.rows', { n: new Intl.NumberFormat(props.locale).format(rows.rows.length) })
+                : t('app.loading')}
+            </span>
+          </div>
+          <div className="row">
+            {rows && rows.rows.length > 0 && (
+              <a className="btn btn-small" href={csv} download>
+                {t('drill.csv')}
+              </a>
+            )}
+            <button ref={closeRef} type="button" className="btn btn-small btn-ghost" onClick={onClose}>
+              {t('drill.close')}
+            </button>
+          </div>
+        </div>
+        {error && <p className="form-error">{error}</p>}
+        {rows && rows.rows.length === 0 && <p className="muted">{t('drill.empty')}</p>}
+        {rows && rows.rows.length > 0 && (
+          <div className="modal-body">
+            <table className="admin-table drill-table">
+              <thead>
+                <tr>
+                  {shown.map((j) => (
+                    <th key={rows.columns[j]!.name}>{rows.columns[j]!.title}</th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {rows.rows.map((r, i) => (
+                  <tr key={i}>
+                    {shown.map((j) => (
+                      <td key={j} className={typeof r[j] === 'number' ? 'num' : undefined}>
+                        {cell(r[j])}
+                      </td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+    </div>
   );
 }

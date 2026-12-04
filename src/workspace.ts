@@ -368,17 +368,23 @@ export class Workspace {
    * trimmed for size. Results are reused for a few minutes for the same team,
    * dataset version and parameters, unless `fresh` is asked for.
    */
-  async datasetRows(name: string, params: Record<string, unknown>, signal?: AbortSignal, options: { fresh?: boolean } = {}): Promise<QueryResult> {
+  async datasetRows(
+    name: string,
+    params: Record<string, unknown>,
+    signal?: AbortSignal,
+    options: { fresh?: boolean; limit?: number } = {},
+  ): Promise<QueryResult> {
+    const limit = Math.min(options.limit ?? RENDER_ROW_LIMIT, RENDER_ROW_LIMIT);
     const stamp = await this.#s.db.query<{ updated_at: Date | string }>('SELECT updated_at FROM datasets WHERE team_id = $1 AND name = $2', [
       this.who.teamId,
       name,
     ]);
-    const key = `${this.who.teamId}|${name}|${stamp[0] ? new Date(stamp[0].updated_at).toISOString() : ''}|${JSON.stringify(params)}`;
+    const key = `${this.who.teamId}|${name}|${stamp[0] ? new Date(stamp[0].updated_at).toISOString() : ''}|${limit}|${JSON.stringify(params)}`;
     if (!options.fresh) {
       const hit = renderCache.get(key);
       if (hit && hit.expires > Date.now()) return hit.result;
     }
-    const { result } = await this.#execDataset(name, params, (max) => Math.min(RENDER_ROW_LIMIT, max), 'dashboard', signal);
+    const { result } = await this.#execDataset(name, params, (max) => Math.min(limit, max), 'dashboard', signal);
     renderCache.set(key, { result, expires: Date.now() + RENDER_CACHE_MS });
     if (renderCache.size > RENDER_CACHE_SIZE) renderCache.delete(renderCache.keys().next().value!);
     return result;

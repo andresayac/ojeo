@@ -167,6 +167,21 @@ describe('dashboards', () => {
     expect((await call(client, 'list_dashboards')).data.dashboards).toEqual([]);
   });
 
+  it('keeps tabs and detail lists from the document', async () => {
+    const client = await connect(world.tokens.anaSpain);
+    const doc = sampleDashboard();
+    const withTabs = {
+      ...doc,
+      tabs: [{ id: 'main', label: 'Main' }],
+      drill: { orders: { dataset: 'sales_by_campaign', params: {}, inputs: ['from'] } },
+      html: doc.html.replace(/<section data-block="([^"]+)"/g, '<section data-block="$1" data-tab="main"').replace('<td>{{r.campaign}}</td>', '<td data-drill="orders">{{r.campaign}}</td>'),
+    };
+    const r = await call(client, 'validate_dashboard', { doc: withTabs });
+    expect(r.data.errors).toEqual([]);
+    const missing = await call(client, 'validate_dashboard', { doc: { ...withTabs, tabs: undefined } });
+    expect(missing.data.errors.join('\n')).toMatch(/data-tab needs tabs declared/);
+  });
+
   it('saves drafts, edits a block and never publishes', async () => {
     const client = await connect(world.tokens.anaSpain);
     const refused = await call(client, 'save_dashboard', { name: 'sales', doc: { ...sampleDashboard(), html: '<p>x</p>' } });

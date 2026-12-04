@@ -12,7 +12,7 @@
 export const WIDTHS = { full: 12, 'two-thirds': 8, half: 6, third: 4, quarter: 3 } as const;
 export type Width = keyof typeof WIDTHS;
 
-export const FORMATS = ['num', 'int', 'dec1', 'dec2', 'pct', 'ratio', 'eur', 'usd', 'compact', 'date', 'datetime', 'month', 'text'] as const;
+export const FORMATS = ['num', 'int', 'dec1', 'dec2', 'pct', 'ratio', 'eur', 'eur0', 'usd', 'compact', 'date', 'datetime', 'month', 'text'] as const;
 export type Format = (typeof FORMATS)[number];
 
 export const FORMAT_HELP: Record<Format, string> = {
@@ -22,7 +22,8 @@ export const FORMAT_HELP: Record<Format, string> = {
   dec2: 'two decimals',
   pct: 'value that already is a percentage (8.4 → 8.4 %)',
   ratio: 'fraction shown as a percentage (0.084 → 8.4 %)',
-  eur: 'euros',
+  eur: 'euros with cents',
+  eur0: 'whole euros, no cents',
   usd: 'US dollars',
   compact: 'short form (12.3K)',
   date: 'date from YYYY-MM-DD',
@@ -178,10 +179,32 @@ export interface DateRange {
   preset: DatePreset;
   from: string;
   to: string;
+  /** The period to compare with: same length, same starting weekday, whole weeks earlier. */
+  previous_from: string;
+  previous_to: string;
 }
 
-/** Inclusive date range for a preset. `custom` needs from and to. */
+/** Fields of a date range that pages and dataset parameters can use. */
+export const DATE_RANGE_FIELDS = ['from', 'to', 'previous_from', 'previous_to'] as const;
+
+/**
+ * The period before a range, for comparisons: as many days, starting on the
+ * same weekday, as many whole weeks back as needed (1-22 Nov -> 4-25 Oct), so
+ * weekends fall the same way in both.
+ */
+export function previousRange(from: string, to: string): { previous_from: string; previous_to: string } {
+  const days = Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000) + 1;
+  const back = Math.ceil(days / 7) * 7;
+  return { previous_from: shift(from, -back), previous_to: shift(to, -back) };
+}
+
+/** Inclusive date range for a preset, with its previous period. `custom` needs from and to. */
 export function resolveDateRange(preset: DatePreset, today: string, custom?: { from?: string; to?: string }): DateRange {
+  const base = baseRange(preset, today, custom);
+  return { ...base, ...previousRange(base.from, base.to) };
+}
+
+function baseRange(preset: DatePreset, today: string, custom?: { from?: string; to?: string }): Pick<DateRange, 'preset' | 'from' | 'to'> {
   const [y, m] = today.split('-');
   const firstOfMonth = `${y}-${m}-01`;
   switch (preset) {
@@ -300,6 +323,8 @@ export function formatValue(value: unknown, format: Format | undefined, locale: 
       return numberFormat(locale, 'pct', { style: 'percent', minimumFractionDigits: 1, maximumFractionDigits: 1 }).format(n);
     case 'eur':
       return numberFormat(locale, 'eur', { style: 'currency', currency: 'EUR', maximumFractionDigits: 2 }).format(n);
+    case 'eur0':
+      return numberFormat(locale, 'eur0', { style: 'currency', currency: 'EUR', minimumFractionDigits: 0, maximumFractionDigits: 0 }).format(n);
     case 'usd':
       return numberFormat(locale, 'usd', { style: 'currency', currency: 'USD', maximumFractionDigits: 2 }).format(n);
     case 'compact':

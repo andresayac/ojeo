@@ -56,7 +56,7 @@
   function empty(ctx, message) {
     var p = document.createElement('div');
     p.className = 'pt-empty';
-    p.textContent = message || 'No data for this selection.';
+    p.textContent = message || ctx.t('data.empty');
     ctx.el.appendChild(p);
   }
 
@@ -64,8 +64,53 @@
     if (!table.truncated) return;
     var p = document.createElement('div');
     p.className = 'pt-truncated';
-    p.textContent = 'Showing the first ' + table.rows.length + ' rows; the data source returned more.';
+    p.textContent = ctx.t('data.truncated', { n: table.rows.length });
     ctx.el.appendChild(p);
+  }
+
+  /** "a:b, c:d" -> [["a","b"],["c","d"]]; a lone "a" pairs with itself. */
+  function pairs(list) {
+    return list.map(function (item) {
+      var i = item.indexOf(':');
+      return i > 0 ? [item.slice(0, i).trim(), item.slice(i + 1).trim()] : [item.trim(), item.trim()];
+    });
+  }
+
+  /** Makes an element open a detail list on click or with the keyboard. */
+  function drillable(ctx, el, open) {
+    el.classList.add('pt-drill');
+    el.tabIndex = 0;
+    el.setAttribute('role', 'button');
+    el.title = ctx.t('drill.hint');
+    el.addEventListener('click', function (e) {
+      e.stopPropagation();
+      open();
+    });
+    el.addEventListener('keydown', function (e) {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        open();
+      }
+    });
+  }
+
+  /**
+   * Change against the previous period. The arrow follows the change; the
+   * colour says whether it is better (better="up" or "down"); changes under
+   * 5 %, or with better="none", stay grey.
+   */
+  function delta(ctx, current, previous, better, format) {
+    var cur = toNumber(current);
+    var prev = toNumber(previous);
+    if (cur === null || prev === null || prev === 0) return null;
+    var change = (cur - prev) / Math.abs(prev);
+    var tone = 'flat';
+    if ((better === 'up' || better === 'down') && Math.abs(change) >= 0.05) tone = (change > 0) === (better === 'up') ? 'good' : 'bad';
+    var span = document.createElement('span');
+    span.className = 'pt-delta ' + tone;
+    span.textContent = (change > 0 ? '▲ ' : change < 0 ? '▼ ' : '') + ctx.format(Math.abs(change), 'ratio');
+    span.title = ctx.t('kpi.previous') + ': ' + ctx.format(prev, format);
+    return span;
   }
 
   function shortDate(ctx) {
@@ -117,7 +162,7 @@
   function startChart(ctx) {
     var echarts = ctx.libs.echarts;
     if (!echarts) {
-      ctx.showError('Charts are not available in this frame.');
+      ctx.showError(ctx.t('chart.unavailable'));
       return null;
     }
     var host = document.createElement('div');
@@ -147,6 +192,29 @@
       number.textContent = ctx.format(value, ctx.attr('format'));
       card.appendChild(label);
       card.appendChild(number);
+      var drill = ctx.attr('drill');
+      if (drill) {
+        var set = {};
+        pairs(ctx.list('drill-set')).forEach(function (p) { set[p[0]] = p[1]; });
+        drillable(ctx, number, function () { ctx.drill(drill, set, ctx.attr('label') || ''); });
+      }
+      var compareCol = ctx.attr('compare');
+      if (compareCol && table) {
+        var agg = ctx.attr('aggregate') || 'first';
+        var previous = aggregate(table.rows.map(function (r) { return r[compareCol]; }), agg);
+        var cmpCol = ctx.attr('compare-value');
+        var current = cmpCol ? aggregate(table.rows.map(function (r) { return r[cmpCol]; }), agg) : value;
+        var d = delta(ctx, current, previous, ctx.attr('better') || 'none', ctx.attr('compare-format') || ctx.attr('format'));
+        if (d) {
+          var line = document.createElement('span');
+          line.className = 'kpi-compare';
+          line.appendChild(d);
+          var vs = document.createElement('span');
+          vs.textContent = ' ' + ctx.t('kpi.previous');
+          line.appendChild(vs);
+          card.appendChild(line);
+        }
+      }
       var noteText = ctx.attr('note');
       if (noteText) {
         var note = document.createElement('span');
@@ -256,10 +324,45 @@
       var split = ctx.attr('series');
       var labels = ctx.list('labels');
       var format = ctx.attr('format');
+      // choices="spend:Spend:eur, clicks:Clicks:int": a switch picks which column is drawn.
+      var choices = ctx.list('choices').map(function (item) {
+        var parts = item.split(':');
+        return { column: parts[0].trim(), label: (parts[1] || parts[0]).trim(), format: (parts[2] || '').trim() || format };
+      });
       addTitle(ctx);
       if (!table.rows.length) return empty(ctx);
+      var current = null;
+      if (choices.length) {
+        current = choices.filter(function (c) { return c.column === ys[0]; })[0] || choices[0];
+        var bar = document.createElement('div');
+        bar.className = 'pt-switch';
+        bar.setAttribute('role', 'group');
+        choices.forEach(function (choice) {
+          var b = document.createElement('button');
+          b.type = 'button';
+          b.textContent = choice.label;
+          b.setAttribute('aria-pressed', String(choice === current));
+          b.addEventListener('click', function () {
+            if (choice === current) return;
+            current = choice;
+            Array.prototype.forEach.call(bar.children, function (child) { child.setAttribute('aria-pressed', String(child === b)); });
+            draw();
+          });
+          bar.appendChild(b);
+        });
+        ctx.el.appendChild(bar);
+      }
       var chart = startChart(ctx);
       if (!chart) return;
+      function draw() {
+        if (current) {
+          ys = [current.column];
+          format = current.format;
+          labels = [current.label];
+        }
+        drawLines();
+      }
+      function drawLines() {
       var c = ctx.theme.color;
       var categories = [];
       var index = {};
@@ -294,7 +397,7 @@
           names.slice(keep.length).forEach(function (name) {
             values[name].forEach(function (v, i) { other[i] += v || 0; });
           });
-          lines.push({ name: 'Other', data: other });
+          lines.push({ name: ctx.t('chart.other'), data: other });
         }
       } else {
         ys.forEach(function (col, n) {
@@ -346,7 +449,9 @@
         option.grid.top = 36;
       }
       if (direct) option.grid.right = 96;
-      chart.setOption(option);
+      chart.setOption(option, true);
+      }
+      draw();
       truncatedNote(ctx, table);
       return function () { chart.dispose(); };
     },
@@ -380,31 +485,63 @@
       var chips = {};
       ctx.list('chips').forEach(function (col) { chips[col] = true; });
       var highlight = ctx.attr('highlight');
+      // Detail lists: drill-cells says which columns open it and with which value.
+      var drill = ctx.attr('drill');
+      var drillRow = pairs(ctx.list('drill-row'));
+      var drillCells = {};
+      pairs(ctx.list('drill-cells')).forEach(function (p) { drillCells[p[0]] = p[1]; });
+      var drillParam = ctx.attr('drill-param') || 'figure';
+      // where: rows to show; total-row: rows shown at the bottom as totals, never sorted or searched.
+      var where = ctx.attr('where');
+      var totalRow = ctx.attr('total-row');
+      var visible = where ? table.rows.filter(function (r) { return ctx.test(where, r); }) : table.rows;
+      var totals = totalRow ? visible.filter(function (r) { return ctx.test(totalRow, r); }) : [];
+      var bodyRows = totalRow ? visible.filter(function (r) { return !ctx.test(totalRow, r); }) : visible;
+      // compare="spend:spend_prev:none, cpc:cpc_prev:down": change against the previous period.
+      var compares = {};
+      ctx.list('compare').forEach(function (item) {
+        var parts = item.split(':');
+        if (parts.length >= 2) compares[parts[0].trim()] = { previous: parts[1].trim(), better: (parts[2] || 'none').trim() };
+      });
 
       addTitle(ctx);
       var wrap = document.createElement('div');
       wrap.className = ctx.bool('dense', false) ? 'pt-table pt-dense' : 'pt-table';
       ctx.el.appendChild(wrap);
 
-      if (ctx.bool('search', false)) {
+      var withSearch = ctx.bool('search', false);
+      var withDownload = ctx.bool('download', false);
+      if (withSearch || withDownload) {
         var tools = document.createElement('div');
         tools.className = 'pt-table-tools';
-        var input = document.createElement('input');
-        input.type = 'search';
-        input.placeholder = 'Search';
-        input.setAttribute('aria-label', 'Search the table');
-        input.addEventListener('input', function () {
-          state.query = input.value.trim().toLowerCase();
-          draw();
-        });
-        tools.appendChild(input);
+        if (withSearch) {
+          var input = document.createElement('input');
+          input.type = 'search';
+          input.placeholder = ctx.t('table.search');
+          input.setAttribute('aria-label', ctx.t('table.searchLabel'));
+          input.addEventListener('input', function () {
+            state.query = input.value.trim().toLowerCase();
+            draw();
+          });
+          tools.appendChild(input);
+        }
+        if (withDownload) {
+          var dl = document.createElement('button');
+          dl.type = 'button';
+          dl.className = 'pt-link';
+          dl.textContent = ctx.t('table.download');
+          dl.addEventListener('click', function () { ctx.download(ctx.attr('data')); });
+          tools.appendChild(dl);
+        }
         wrap.appendChild(tools);
       }
       var el = document.createElement('table');
       var thead = document.createElement('thead');
       var tbody = document.createElement('tbody');
+      var tfoot = document.createElement('tfoot');
       el.appendChild(thead);
       el.appendChild(tbody);
+      el.appendChild(tfoot);
       wrap.appendChild(el);
       var more = document.createElement('button');
       more.type = 'button';
@@ -444,7 +581,7 @@
 
       function draw() {
         header();
-        var rows = table.rows;
+        var rows = bodyRows;
         if (state.query) {
           rows = rows.filter(function (r) {
             return columns.concat(Object.keys(details).map(function (k) { return details[k]; })).some(function (col) {
@@ -463,10 +600,17 @@
         }
         var shown = state.all ? rows : rows.slice(0, maxRows);
         tbody.textContent = '';
-        shown.forEach(function (r) {
+        tfoot.textContent = '';
+        shown.forEach(function (r) { tbody.appendChild(rowOf(r)); });
+        totals.forEach(function (r) {
+          var tr = rowOf(r);
+          tr.classList.add('pt-total');
+          tfoot.appendChild(tr);
+        });
+        function rowOf(r) {
           var tr = document.createElement('tr');
           if (highlight && ctx.test(highlight, r)) tr.className = 'pt-highlight';
-          columns.forEach(function (col) {
+          columns.forEach(function (col, ci) {
             var td = document.createElement('td');
             if (numeric[col]) td.className = 'num';
             var text = ctx.format(r[col], formats[col]);
@@ -475,8 +619,25 @@
               chip.className = 'chip';
               chip.textContent = text;
               td.appendChild(chip);
+            } else if (drill && col in drillCells && toNumber(r[col])) {
+              var link = document.createElement('span');
+              link.textContent = text;
+              var inputs = {};
+              drillRow.forEach(function (p) { inputs[p[0]] = r[p[1]]; });
+              inputs[drillParam] = drillCells[col];
+              var rowLabel = columns.filter(function (c) { return !numeric[c]; }).map(function (c) { return r[c]; }).filter(Boolean).join(' · ');
+              drillable(ctx, link, function () { ctx.drill(drill, inputs, (headers[ci] || col) + (rowLabel ? ' · ' + rowLabel : '')); });
+              td.appendChild(link);
             } else {
               td.textContent = text;
+            }
+            var cmp = compares[col];
+            if (cmp) {
+              var d = delta(ctx, r[col], r[cmp.previous], cmp.better, formats[col]);
+              if (d) {
+                td.appendChild(document.createElement('br'));
+                td.appendChild(d);
+              }
             }
             var sub = details[col];
             if (sub && r[sub] !== null && r[sub] !== undefined && r[sub] !== '') {
@@ -487,19 +648,19 @@
             }
             tr.appendChild(td);
           });
-          tbody.appendChild(tr);
-        });
+          return tr;
+        }
         if (!shown.length) {
           var tr = document.createElement('tr');
           var td = document.createElement('td');
           td.colSpan = columns.length;
           td.className = 'pt-empty';
-          td.textContent = state.query ? 'No rows match the search.' : 'No data for this selection.';
+          td.textContent = state.query ? ctx.t('table.noMatch') : ctx.t('data.empty');
           tr.appendChild(td);
           tbody.appendChild(tr);
         }
         if (rows.length > shown.length) {
-          more.textContent = 'Show all ' + rows.length + ' rows';
+          more.textContent = ctx.t('table.showAll', { n: rows.length });
           if (!more.isConnected) wrap.appendChild(more);
         } else if (more.isConnected) {
           more.remove();
@@ -522,6 +683,15 @@
       var rootLabel = ctx.attr('root');
       var headers = ctx.list('headers');
       var openLevels = ctx.number('open-levels', 99);
+      var drill = ctx.attr('drill');
+      /** The values of each level from the top down to a node: the inputs of its detail list. */
+      function pathOf(node) {
+        var inputs = {};
+        var chain = [];
+        for (var n = node; n && n.depth > 0; n = n.parent) chain.unshift(n);
+        chain.forEach(function (n, i) { inputs[levels[i]] = n.label; });
+        return inputs;
+      }
 
       // Build the tree in the order rows arrive.
       var root = { label: rootLabel || '', value: 0, children: [], index: {}, depth: 0, key: 'root' };
@@ -574,7 +744,7 @@
       if (!table.rows.length) {
         var e = document.createElement('div');
         e.className = 'pt-empty';
-        e.textContent = 'No data for this selection.';
+        e.textContent = ctx.t('data.empty');
         ctx.el.appendChild(e);
         return;
       }
@@ -585,17 +755,17 @@
       tools.className = 'pt-tree-tools';
       var openAll = document.createElement('button');
       openAll.type = 'button';
-      openAll.textContent = 'Expand all';
+      openAll.textContent = ctx.t('tree.expandAll');
       var closeAll = document.createElement('button');
       closeAll.type = 'button';
-      closeAll.textContent = 'Collapse all';
+      closeAll.textContent = ctx.t('tree.collapseAll');
       tools.appendChild(openAll);
       tools.appendChild(closeAll);
       wrap.appendChild(tools);
       var el = document.createElement('table');
       var thead = document.createElement('thead');
       var hr = document.createElement('tr');
-      [headers[0] || 'Level', headers[1] || 'Value', headers[2] || '% of total', headers[3] || '% of parent', ''].forEach(function (text, i) {
+      [headers[0] || ctx.t('tree.level'), headers[1] || ctx.t('tree.value'), headers[2] || ctx.t('tree.pctTotal'), headers[3] || ctx.t('tree.pctParent'), ''].forEach(function (text, i) {
         var th = document.createElement('th');
         th.textContent = text;
         if (i > 0 && i < 4) th.className = 'num';
@@ -625,7 +795,7 @@
             var isOpen = !collapsed[node.key];
             b.textContent = isOpen ? '▾' : '▸';
             b.setAttribute('aria-expanded', String(isOpen));
-            b.setAttribute('aria-label', (isOpen ? 'Collapse ' : 'Expand ') + node.label);
+            b.setAttribute('aria-label', ctx.t(isOpen ? 'tree.collapse' : 'tree.expand', { label: node.label }));
             b.addEventListener('click', function () {
               collapsed[node.key] = !collapsed[node.key];
               draw();
@@ -645,10 +815,17 @@
           [ctx.format(node.value, format),
            total ? ctx.format(node.value / total, 'ratio') : '–',
            node.parent && node.parent !== root || (node.parent === root && rootLabel) ? (parentValue ? ctx.format(node.value / parentValue, 'ratio') : '–') : ''
-          ].forEach(function (value) {
+          ].forEach(function (value, i) {
             var c = document.createElement('td');
             c.className = 'num';
-            c.textContent = value;
+            if (i === 0 && drill && node.value) {
+              var link = document.createElement('span');
+              link.textContent = value;
+              drillable(ctx, link, function () { ctx.drill(drill, pathOf(node), node.label); });
+              c.appendChild(link);
+            } else {
+              c.textContent = value;
+            }
             tr.appendChild(c);
           });
           var barCell = document.createElement('td');

@@ -15,6 +15,7 @@ import { resetMail, trySend, type Mailer } from '../mail.js';
 import { openSession, readSession, SESSION_COOKIE, signIn, signOut, switchTeam, type Session } from '../sessions.js';
 import { adminRoutes } from './admin-api.js';
 import { body, fail, setSessionCookie, str, type ApiApp, type Ctx } from './common.js';
+import { csvFileName, toCsv } from './csv.js';
 
 /** JSON API used by the web app. Every call is scoped to the session's active team. */
 
@@ -200,17 +201,85 @@ export function apiRoutes(root: Hono, services: PlatformServices, options: ApiOp
     }
   });
 
+  /** Splits a data request's query: filter values, detail-list inputs (in.NAME) and options. */
+  const dataQuery = (c: Ctx) => {
+    const { version, fresh, tab, ...rest } = c.req.queries();
+    const values: Record<string, string[]> = {};
+    const inputs: Record<string, string> = {};
+    for (const [key, list] of Object.entries(rest)) {
+      if (key.startsWith('in.')) inputs[key.slice(3)] = list[0] ?? '';
+      else values[key] = list;
+    }
+    const v = version?.[0];
+    return {
+      kind: (v === 'draft' || v === 'published' ? v : undefined) as VersionKind | undefined,
+      fresh: fresh?.[0] === '1',
+      tab: tab?.[0],
+      values,
+      inputs,
+    };
+  };
+
+  const csvResponse = (c: Ctx, file: string, columns: { name: string }[], rows: unknown[][], truncated: boolean) =>
+    c.body(toCsv(columns, rows, options.locale), 200, {
+      'content-type': 'text/csv; charset=utf-8',
+      'content-disposition': `attachment; filename="${file}"`,
+      'cache-control': 'no-store',
+      ...(truncated ? { 'x-truncated': '1' } : {}),
+    });
+
   app.get('/api/dashboards/:name/data', async (c) => {
     const ctx = withTeam(c);
     if (ctx.error) return ctx.error;
-    const v = c.req.query('version') as VersionKind | undefined;
-    const { version: _version, fresh, ...values } = c.req.queries();
+    const q = dataQuery(c);
     try {
-      return c.json(
-        await ctx.dashboards.data(c.req.param('name'), v === 'draft' || v === 'published' ? v : undefined, values, c.req.raw.signal, {
-          fresh: fresh?.[0] === '1',
-        }),
-      );
+      return c.json(await ctx.dashboards.data(c.req.param('name'), q.kind, q.values, c.req.raw.signal, { fresh: q.fresh, tab: q.tab }));
+    } catch (err) {
+      return fail(c, err);
+    }
+  });
+
+  /** One data source as CSV, with the current filters. */
+  app.get('/api/dashboards/:name/csv/:source', async (c) => {
+    const ctx = withTeam(c);
+    if (ctx.error) return ctx.error;
+    const q = dataQuery(c);
+    try {
+      const name = c.req.param('name');
+      const r = await ctx.dashboards.sourceRows(name, q.kind, q.values, c.req.param('source'), c.req.raw.signal);
+      return csvResponse(c, csvFileName(name, r.label, new Date().toISOString().slice(0, 10)), r.columns, r.rows, r.truncated);
+    } catch (err) {
+      return fail(c, err);
+    }
+  });
+
+  /** The rows behind a figure (a detail list), as JSON or CSV. */
+  app.get('/api/dashboards/:name/drill/:drill', async (c) => {
+    const ctx = withTeam(c);
+    if (ctx.error) return ctx.error;
+    const q = dataQuery(c);
+    try {
+      const r = await ctx.dashboards.drill(c.req.param('name'), q.kind, q.values, c.req.param('drill'), q.inputs, c.req.raw.signal);
+      return c.json({
+        label: r.label,
+        columns: r.columns.map(({ name, type }) => ({ name, type, title: r.headers[name] ?? name })),
+        rows: r.rows,
+        truncated: r.truncated,
+      });
+    } catch (err) {
+      return fail(c, err);
+    }
+  });
+
+  app.get('/api/dashboards/:name/drill/:drill/csv', async (c) => {
+    const ctx = withTeam(c);
+    if (ctx.error) return ctx.error;
+    const q = dataQuery(c);
+    try {
+      const name = c.req.param('name');
+      const r = await ctx.dashboards.drill(name, q.kind, q.values, c.req.param('drill'), q.inputs, c.req.raw.signal, { limit: 5_000 });
+      const columns = r.columns.map((col) => ({ name: r.headers[col.name] ?? col.name }));
+      return csvResponse(c, csvFileName(name, r.label, new Date().toISOString().slice(0, 10)), columns, r.rows, r.truncated);
     } catch (err) {
       return fail(c, err);
     }

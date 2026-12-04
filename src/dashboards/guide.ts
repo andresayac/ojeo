@@ -23,10 +23,16 @@ A dashboard is a JSON document:
 
 - filters: controls the viewer changes above the page.
   date_range: { "name": "period", "type": "date_range", "label": "Period", "default": "last_30_days" }; bind with "{{filters.period.from}}" / "{{filters.period.to}}".
+  To compare with the previous period, also bind "{{filters.period.previous_from}}" / "{{filters.period.previous_to}}": as many days, starting on the same weekday, whole weeks earlier (1-22 Nov compares with 4-25 Oct). Return both periods from one dataset (spend, spend_prev) and show the change with compare/better (see list_components).
   list: { "name": "brand", "type": "list", "label": "Brand", "options": { "data": "brands", "column": "brand", "count": "leads" } }; the choices are the rows of a data source; bind the selection to a string[] parameter (Array(String) in the SQL) as "{{filters.brand}}". An empty selection means all: write (empty({brands:Array(String)}) OR brand IN {brands:Array(String)}).
   Date range presets: ${DATE_PRESETS.filter((p) => p !== 'custom').join(', ')}. The viewer can also pick a custom range.
-- data: named data sources. Each one runs a saved dataset (save_dataset) with parameter values: literals or filter bindings. Data reaches the page only through these sources, run with the permissions of whoever opens the dashboard. Up to 5,000 rows per source: aggregate in the dataset SQL.
+- data: named data sources. Each one runs a saved dataset (save_dataset) with parameter values: literals or filter bindings. Data reaches the page only through these sources, run with the permissions of whoever opens the dashboard. Up to 5,000 rows per source: aggregate in the dataset SQL. An optional "label" names the source when people download it as CSV (every source can be downloaded).
 - html: the page, as a list of blocks.
+- tabs (optional): [{ "id": "funnel", "label": "Lead funnel" }, { "id": "google", "label": "Google campaigns" }]. Every block then says its tab with data-tab="funnel". Only the active tab is drawn, and only the data sources its blocks and filters use are loaded. A filter shows on every tab unless it lists its own: "tabs": ["google"].
+- drill (optional): detail lists that open when someone clicks a figure, with the rows behind it:
+  "drill": { "leads": { "dataset": "lead_list", "label": "Leads", "params": { "from": "{{filters.period.from}}", "to": "{{filters.period.to}}" }, "inputs": ["campaign_ref", "figure"] } }
+  params work like a data source's; inputs are the dataset parameters a click fills in (each needs a default in the dataset, e.g. '' meaning all). Optional "headers" gives column titles in the page's language: { "lead_id": "Lead" }. The list shows up to 1,000 rows (order them in the SQL, most recent first) and can be downloaded as CSV. Never put personal data (names, phones, emails) in a detail list: ids, dates, campaigns and statuses are enough to find a case.
+  Open it from HTML: <td data-drill="leads" data-drill-figure="contacted" data-drill-campaign_ref="{{r.campaign_ref}}" data-drill-title="Contacted · {{r.campaign}}">{{r.contacted|num}}</td>, or from components with their drill attributes.
 
 ## Blocks
 
@@ -37,7 +43,7 @@ Blocks flow left to right on a 12-column grid (full=12, two-thirds=8, half=6, th
 ## HTML inside blocks
 
 Allowed tags: ${ALLOWED_TAG_LIST.join(', ')}.
-Attributes: class, style, title, colspan/rowspan on table cells, and the template attributes below. No scripts, links, images, inline SVG, <style> or event handlers.
+Attributes: class, style, title, colspan/rowspan on table cells, data-drill attributes (above), and the template attributes below. No scripts, links, images, inline SVG, <style> or event handlers.
 style accepts layout, spacing, color and typography properties (no positioning, no url()).
 
 ## Bindings
@@ -45,7 +51,7 @@ style accepts layout, spacing, color and typography properties (no positioning, 
 {{source.column}}             value of the first row
 {{source.column|sum|num}}     aggregate over all rows (${AGGREGATES.join(', ')}), then a format
 {{r.column|pct}}              inside a loop
-{{filters.period.from|date}}  filter values: from, to, preset
+{{filters.period.from|date}}  filter values: from, to, previous_from, previous_to, preset
 Formats: ${formats}.
 Bindings work in text, in title and style attributes (style="width: {{r.share}}%") and in text attributes of components.
 Columns must have plain names (letters, digits, underscore): alias them in the dataset SQL.

@@ -12,6 +12,7 @@ import {
   formatValue,
   parseBinding,
   parseCondition,
+  previousRange,
   resolveDateRange,
   todayIn,
 } from '../src/shared/template.js';
@@ -165,14 +166,30 @@ describe('template language', () => {
 
   it('resolves date presets', () => {
     const today = '2026-12-03';
-    expect(resolveDateRange('last_7_days', today)).toEqual({ preset: 'last_7_days', from: '2026-11-27', to: '2026-12-03' });
-    expect(resolveDateRange('last_month', today)).toEqual({ preset: 'last_month', from: '2026-11-01', to: '2026-11-30' });
+    expect(resolveDateRange('last_7_days', today)).toEqual({
+      preset: 'last_7_days',
+      from: '2026-11-27',
+      to: '2026-12-03',
+      previous_from: '2026-11-20',
+      previous_to: '2026-11-26',
+    });
+    // 30 days: five whole weeks back, so it starts on the same weekday.
+    expect(resolveDateRange('last_month', today)).toEqual({
+      preset: 'last_month',
+      from: '2026-11-01',
+      to: '2026-11-30',
+      previous_from: '2026-09-27',
+      previous_to: '2026-10-26',
+    });
     expect(resolveDateRange('this_year', today).from).toBe('2026-01-01');
-    expect(resolveDateRange('custom', today, { from: '2026-12-01', to: '2026-11-01' })).toEqual({
+    expect(resolveDateRange('custom', today, { from: '2026-12-01', to: '2026-11-01' })).toMatchObject({
       preset: 'custom',
       from: '2026-11-01',
       to: '2026-12-01',
     });
+    // The original report's example: 1-22 Nov compares with the 22 days that start 4 weeks earlier.
+    expect(previousRange('2026-11-01', '2026-11-22')).toEqual({ previous_from: '2026-10-04', previous_to: '2026-10-25' });
+    expect(new Date('2026-10-04T00:00:00Z').getUTCDay()).toBe(new Date('2026-11-01T00:00:00Z').getUTCDay());
     expect(() => resolveDateRange('custom', today, { from: 'yesterday' })).toThrow();
     expect(todayIn('Europe/Madrid', new Date('2026-12-03T23:30:00Z'))).toBe('2026-12-04');
   });
