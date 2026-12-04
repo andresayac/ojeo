@@ -75,7 +75,7 @@ h4 { font-size: 13px; font-weight: 600; color: var(--muted); }
 ul, ol { margin: 0; padding-left: 20px; }
 
 /* Layout helpers */
-.card { background: var(--surface); border: 1px solid var(--line); border-radius: 14px; padding: 16px; min-width: 0; overflow-x: auto; }
+.card { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 16px; min-width: 0; overflow-x: auto; }
 .stack { display: flex; flex-direction: column; gap: 10px; }
 .row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
 .grid-2, .grid-3, .grid-4 { display: grid; gap: 12px; }
@@ -96,14 +96,14 @@ ul, ol { margin: 0; padding-left: 20px; }
 .good { color: var(--good); }
 .bad { color: var(--bad); }
 .warn { color: var(--warn); }
-.chip { display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 999px; font-size: 12px; font-weight: 600; background: var(--accent-soft); color: var(--accent); }
+.chip { display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 4px; font-size: 12px; font-weight: 600; background: var(--accent-soft); color: var(--accent); }
 .chip.good { background: var(--good-soft); color: var(--good); }
 .chip.bad { background: var(--bad-soft); color: var(--bad); }
 .chip.warn { background: var(--warn-soft); color: var(--warn); }
 
 /* Figures */
 .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(170px, 100%), 1fr)); gap: 12px; }
-.kpi { background: var(--surface); border: 1px solid var(--line); border-radius: 14px; padding: 14px 16px; display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.kpi { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 14px 16px; display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .kpi-label { color: var(--muted); font-size: 13px; }
 .kpi-value { font-family: var(--display); font-size: 28px; line-height: 1.15; font-weight: 600; font-variant-numeric: tabular-nums; }
 .kpi-note { color: var(--muted); font-size: 12px; }
@@ -127,10 +127,10 @@ pt-kpi > .kpi { height: 100%; }
 .pt-table.pt-dense th, .pt-table.pt-dense td { padding: 6px 7px; }
 .pt-table.pt-dense th { font-size: 12px; }
 .pt-table-tools { display: flex; gap: 8px; align-items: center; justify-content: space-between; margin-bottom: 8px; flex-wrap: wrap; }
-.pt-table input[type='search'] { font: inherit; padding: 6px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--surface); color: var(--ink); min-width: 200px; }
-.pt-table-more { margin-top: 8px; font: inherit; font-size: 13px; padding: 6px 12px; border-radius: 8px; border: 1px solid var(--line); background: var(--surface); color: var(--ink); cursor: pointer; }
+.pt-table input[type='search'] { font: inherit; padding: 6px 10px; border-radius: 6px; border: 1px solid var(--line); background: var(--surface); color: var(--ink); min-width: 200px; }
+.pt-table-more { margin-top: 8px; font: inherit; font-size: 13px; padding: 6px 12px; border-radius: 6px; border: 1px solid var(--line); background: var(--surface); color: var(--ink); cursor: pointer; }
 .pt-empty { color: var(--muted); font-size: 13px; padding: 12px 0; }
-.pt-error { border: 1px solid var(--bad); background: var(--bad-soft); color: var(--bad); border-radius: 10px; padding: 10px 12px; font-size: 13px; }
+.pt-error { border: 1px solid var(--bad); background: var(--bad-soft); color: var(--bad); border-radius: 6px; padding: 10px 12px; font-size: 13px; }
 .pt-truncated { color: var(--warn); font-size: 12px; margin-top: 6px; }
 
 /* Proportional bar made of segments: <div class="split"><span style="width: {{r.share}}%; background: var(--s1)"></span>…</div> */
@@ -179,8 +179,8 @@ details[open] > summary { margin-bottom: 8px; }
 .kpi-compare .pt-delta { font-size: 12px; }
 
 /* Switch between measures, and text buttons */
-.pt-switch { display: inline-flex; gap: 2px; padding: 2px; margin-bottom: 8px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
-.pt-switch button { border: 0; background: transparent; color: var(--muted); font: inherit; font-size: 13px; font-weight: 500; padding: 4px 12px; border-radius: 8px; cursor: pointer; }
+.pt-switch { display: inline-flex; gap: 2px; padding: 2px; margin-bottom: 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); }
+.pt-switch button { border: 0; background: transparent; color: var(--muted); font: inherit; font-size: 13px; font-weight: 500; padding: 4px 12px; border-radius: 4px; cursor: pointer; }
 .pt-switch button[aria-pressed='true'] { background: var(--ink); color: var(--bg); }
 .pt-switch button:focus-visible, .pt-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .pt-link { border: 0; background: transparent; padding: 0; font: inherit; font-size: 13px; color: var(--accent); cursor: pointer; }
@@ -188,11 +188,11 @@ details[open] > summary { margin-bottom: 8px; }
 .pt-table tfoot tr.pt-total td { font-weight: 600; border-top: 2px solid var(--line); border-bottom: 0; }
 
 /* Blocks the assistant just changed */
-.pt-block.pt-changed { position: relative; border-radius: 10px; box-shadow: 0 0 0 2px var(--accent), 0 0 0 6px var(--accent-soft); }
+.pt-block.pt-changed { position: relative; border-radius: 8px; box-shadow: 0 0 0 2px var(--accent), 0 0 0 6px var(--accent-soft); }
 .pt-block.pt-changed::after {
   content: attr(data-changed-label);
   position: absolute; top: 0; right: 16px;
-  padding: 1px 9px 2px; border-radius: 0 0 8px 8px;
+  padding: 1px 9px 2px; border-radius: 0 0 6px 6px;
   background: var(--accent); color: var(--surface);
   font: 600 11px/1.5 var(--font);
 }
@@ -210,7 +210,7 @@ details[open] > summary { margin-bottom: 8px; }
 .pt-select-select { border: 2px solid var(--accent); background: color-mix(in srgb, var(--accent) 10%, transparent); }
 
 /* Edit mode: typing over texts and arranging blocks */
-.pt-editing .pt-block { outline: 1px dashed transparent; outline-offset: 4px; border-radius: 10px; }
+.pt-editing .pt-block { outline: 1px dashed transparent; outline-offset: 4px; border-radius: 8px; }
 .pt-editing .pt-block:hover { outline-color: var(--line); }
 .pt-editing .pt-block.pt-picked { outline: 2px solid var(--accent); outline-offset: 4px; }
 .pt-edit-text { cursor: text; border-radius: 4px; }
@@ -218,11 +218,11 @@ details[open] > summary { margin-bottom: 8px; }
 .pt-edit-text[contenteditable='plaintext-only'], .pt-edit-text[contenteditable='true'] { outline: 2px solid var(--accent); outline-offset: 2px; background: var(--surface); }
 .pt-edit-bar {
   position: absolute; z-index: 40; display: flex; align-items: center; gap: 2px; padding: 3px;
-  background: var(--surface); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 4px 14px rgba(0, 0, 0, 0.12);
+  background: var(--surface); border: 1px solid var(--line); border-radius: 6px; box-shadow: 0 4px 14px rgba(0, 0, 0, 0.12);
   font: 500 12px/1 var(--font); color: var(--ink);
 }
 .pt-edit-bar button, .pt-edit-bar select {
-  min-width: 26px; height: 26px; padding: 0 6px; border: 0; border-radius: 6px; background: transparent; color: inherit; font: inherit; cursor: pointer;
+  min-width: 26px; height: 26px; padding: 0 6px; border: 0; border-radius: 4px; background: transparent; color: inherit; font: inherit; cursor: pointer;
 }
 .pt-edit-bar button:hover, .pt-edit-bar select:hover { background: var(--sunken); }
 .pt-edit-bar button:focus-visible, .pt-edit-bar select:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
@@ -244,8 +244,8 @@ details[open] > summary { margin-bottom: 8px; }
 :root[data-density='compact'] body { font-size: 13px; }
 :root[data-density='compact'] .pt-page { gap: 10px; }
 :root[data-density='compact'][data-format='report'] .pt-page { gap: 18px; }
-:root[data-density='compact'] .card { padding: 11px 12px; border-radius: 10px; }
-:root[data-density='compact'] .kpi { padding: 9px 12px; border-radius: 10px; }
+:root[data-density='compact'] .card { padding: 11px 12px; border-radius: 6px; }
+:root[data-density='compact'] .kpi { padding: 9px 12px; border-radius: 6px; }
 :root[data-density='compact'] .kpi-value, :root[data-density='compact'] .big { font-size: 23px; }
 :root[data-density='compact'] .kpis, :root[data-density='compact'] .grid-2, :root[data-density='compact'] .grid-3, :root[data-density='compact'] .grid-4 { gap: 8px; }
 :root[data-density='compact'] .stack, :root[data-density='compact'] .row { gap: 6px; }

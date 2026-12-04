@@ -160,7 +160,7 @@
         borderWidth: 1,
         padding: [8, 10],
         textStyle: { color: c.ink, fontFamily: ctx.theme.font, fontSize: 12 },
-        extraCssText: 'border-radius:8px;box-shadow:0 6px 20px rgba(0,0,0,.14);',
+        extraCssText: 'border-radius:6px;box-shadow:0 6px 20px rgba(0,0,0,.14);',
       },
     };
   }
@@ -294,7 +294,7 @@
         return dateLabel ? dateLabel(v) : String(v);
       });
       var showLabels = horizontal && ys.length === 1 && categories.length <= 15;
-      var radius = horizontal ? [0, 4, 4, 0] : [4, 4, 0, 0];
+      var radius = horizontal ? [0, 2, 2, 0] : [2, 2, 0, 0];
       var series = ys.map(function (col, i) {
         var last = i === ys.length - 1;
         return {

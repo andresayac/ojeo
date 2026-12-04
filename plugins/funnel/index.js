@@ -14,7 +14,7 @@
     '.pt-funnel-row { display: grid; grid-template-columns: minmax(90px, 160px) minmax(0, 1fr) auto; gap: 12px; align-items: center; }',
     '.pt-funnel-stage { font-size: 13px; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }',
     '.pt-funnel-track { position: relative; height: 26px; display: flex; justify-content: center; }',
-    '.pt-funnel-bar { height: 100%; border-radius: 4px; min-width: 2px; }',
+    '.pt-funnel-bar { height: 100%; border-radius: 2px; min-width: 2px; }',
     '.pt-funnel-value { font-variant-numeric: tabular-nums; font-weight: 600; text-align: right; min-width: 64px; }',
     '.pt-funnel-rate { grid-column: 2 / 4; font-size: 12px; color: var(--muted); text-align: center; margin: -2px 0 2px; }',
     '@media (max-width: 520px) { .pt-funnel-row { grid-template-columns: minmax(0, 1fr) auto; } .pt-funnel-track { grid-column: 1 / 3; order: 3; } .pt-funnel-rate { grid-column: 1 / 3; } }',
