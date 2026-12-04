@@ -39,6 +39,7 @@ services:
       SECRET_KEY: ${SECRET_KEY:?Set SECRET_KEY in deploy/.env}
       PUBLIC_URL: ${PUBLIC_URL:-http://localhost:4000}
       ALLOWED_HOSTS: ${ALLOWED_HOSTS:-}
+      TRUST_PROXY: ${TRUST_PROXY:-0}
       ADMIN_EMAIL: ${ADMIN_EMAIL:-}
       ADMIN_NAME: ${ADMIN_NAME:-}
       TIMEZONE: ${TIMEZONE:-UTC}
