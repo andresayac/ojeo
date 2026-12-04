@@ -398,9 +398,32 @@ const LOCAL_EDITS = new Set(['edit_dashboard_block', 'replace_in_dashboard']);
  */
 const CACHE = { type: 'ephemeral', ttl: '1h' } as const;
 
+/**
+ * Whether this process asks the API to clear old tool results and summarize
+ * long conversations. These are beta options: if the API ever refuses them,
+ * the call is made again without them and the process stops sending them,
+ * so the assistant keeps working (long conversations then grow as before).
+ */
+let contextManagementOn = true;
+
+/** True when an API error is a refusal of the context-management options themselves. */
+export function refusesContextManagement(err: unknown): boolean {
+  return (
+    err instanceof Anthropic.BadRequestError &&
+    /context[_-]management|compact|clear_tool_uses|edits|anthropic-beta/i.test(err.message)
+  );
+}
+
 /** The request for one model call. Everything before `messages` is the same on every call. */
-export function buildRequest(model: AiModel, tools: BetaTool[], messages: BetaMessageParam[], system = CHAT_SYSTEM_PROMPT): BetaMessageStreamParams {
+export function buildRequest(
+  model: AiModel,
+  tools: BetaTool[],
+  messages: BetaMessageParam[],
+  system = CHAT_SYSTEM_PROMPT,
+  options: { contextManagement?: boolean } = {},
+): BetaMessageStreamParams {
   const fallbacks = AI_MODELS[model].fallbacks;
+  const managed = options.contextManagement ?? true;
   const names = new Set(tools.map((t) => t.name));
   return {
     model,
@@ -413,7 +436,7 @@ export function buildRequest(model: AiModel, tools: BetaTool[], messages: BetaMe
     // The growing conversation is cached too, so each step only pays for what is new.
     cache_control: CACHE,
     // The same settings on every request, so they never change what is cached.
-    context_management: {
+    ...(managed ? { context_management: {
       edits: [
         {
           type: 'clear_tool_uses_20250919',
@@ -424,8 +447,8 @@ export function buildRequest(model: AiModel, tools: BetaTool[], messages: BetaMe
         },
         { type: 'compact_20260112', trigger: { type: 'input_tokens', value: COMPACT_AT } },
       ],
-    },
-    betas: [BETAS.updates, BETAS.binding, BETAS.contextEditing, BETAS.compaction, ...(fallbacks ? [BETAS.fallback] : [])],
+    } } : {}),
+    betas: [BETAS.updates, BETAS.binding, ...(managed ? [BETAS.contextEditing, BETAS.compaction] : []), ...(fallbacks ? [BETAS.fallback] : [])],
     ...(fallbacks ? { fallbacks: 'default' as const } : {}),
   };
 }
@@ -687,7 +710,7 @@ export async function runTurn(deps: TurnDeps, input: TurnInput, emit: (e: ChatEv
       let partial: BetaUsage | null = null;
       try {
         message = await deps.model(
-          buildRequest(model, tools, messages, systemPrompt),
+          buildRequest(model, tools, messages, systemPrompt, { contextManagement: contextManagementOn }),
           {
             onBlock: (kind, block) => {
               if (kind === 'tool') emit({ type: 'tool', id: block.id ?? '', name: block.name ?? '' });
@@ -720,6 +743,12 @@ export async function runTurn(deps: TurnDeps, input: TurnInput, emit: (e: ChatEv
         if (signal.aborted) {
           emit({ type: 'notice', code: 'stopped', message: 'Stopped.' });
           break;
+        }
+        // The API refused the context-management options: the same call again without them, from now on.
+        if (contextManagementOn && refusesContextManagement(err)) {
+          contextManagementOn = false;
+          console.warn('[ai] the API refused the context-management options; long conversations are no longer trimmed by it.', err instanceof Error ? err.message : err);
+          continue;
         }
         // A broken-off stream, an unreadable tool input or an API overloaded mid-answer: ask again, a few times, after a pause.
         if (worthRetrying(err) && retries < RETRIES) {
