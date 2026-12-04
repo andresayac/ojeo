@@ -460,6 +460,50 @@ export async function deleteConnection(db: Db, input: { team: string; name: stri
 
 // ------------------------------------------------------------ admin views
 
+/**
+ * How a connection has been doing, from the queries the platform ran on it:
+ * the last one that worked, the last error, and the last day's count and
+ * typical time. Failed queries include wrong SQL, so the error text says which.
+ */
+export async function connectionHealth(db: Db, connectionId: string) {
+  const [s] = await db.query<{
+    last_ok_at: Date | string | null;
+    last_error_at: Date | string | null;
+    queries: number;
+    errors: number;
+    median_ms: number | null;
+  }>(
+    `SELECT max(created_at) FILTER (WHERE error IS NULL) AS last_ok_at,
+            max(created_at) FILTER (WHERE error IS NOT NULL) AS last_error_at,
+            count(*) FILTER (WHERE created_at > now() - interval '24 hours')::int AS queries,
+            count(*) FILTER (WHERE created_at > now() - interval '24 hours' AND error IS NOT NULL)::int AS errors,
+            percentile_cont(0.5) WITHIN GROUP (ORDER BY duration_ms)
+              FILTER (WHERE created_at > now() - interval '24 hours' AND error IS NULL) AS median_ms
+       FROM query_log WHERE connection_id = $1`,
+    [connectionId],
+  );
+  const iso = (v: Date | string | null | undefined) => (v ? new Date(v).toISOString() : null);
+  const lastOk = iso(s?.last_ok_at);
+  const lastError = iso(s?.last_error_at);
+  const error = lastError
+    ? ((
+        await db.query<{ error: string }>('SELECT error FROM query_log WHERE connection_id = $1 AND error IS NOT NULL ORDER BY created_at DESC LIMIT 1', [
+          connectionId,
+        ])
+      )[0]?.error ?? null)
+    : null;
+  const status: 'unused' | 'ok' | 'failing' = !lastOk && !lastError ? 'unused' : lastError && (!lastOk || lastError > lastOk) ? 'failing' : 'ok';
+  return {
+    status,
+    last_ok_at: lastOk,
+    last_error_at: lastError,
+    last_error: error ? error.slice(0, 400) : null,
+    queries_24h: Number(s?.queries ?? 0),
+    errors_24h: Number(s?.errors ?? 0),
+    median_ms_24h: s?.median_ms === null || s?.median_ms === undefined ? null : Math.round(Number(s.median_ms)),
+  };
+}
+
 export async function teamAdminView(db: Db, plugins: PluginRegistry, teamId: string) {
   const members = await db.query<{ email: string; name: string; role: Role; has_password: boolean }>(
     `SELECT u.email, u.name, m.role, u.password_hash IS NOT NULL AS has_password
@@ -494,16 +538,19 @@ export async function teamAdminView(db: Db, plugins: PluginRegistry, teamId: str
       areas: areas.filter((a) => a.emails?.includes(m.email)).map((a) => a.slug),
     })),
     areas: areas.map((a) => ({ id: a.slug, name: a.name, members: a.emails ?? [], dashboards: a.dashboards })),
-    connections: connections.map((c) => ({
-      name: c.name,
-      kind: c.kind,
-      url: c.settings.url,
-      username: c.settings.username,
-      databases: c.databases,
-      timeout_s: Math.round(c.settings.timeoutMs / 1000),
-      max_rows: c.settings.maxRows,
-      datasets: c.datasets,
-    })),
+    connections: await Promise.all(
+      connections.map(async (c) => ({
+        name: c.name,
+        kind: c.kind,
+        url: c.settings.url,
+        username: c.settings.username,
+        databases: c.databases,
+        timeout_s: Math.round(c.settings.timeoutMs / 1000),
+        max_rows: c.settings.maxRows,
+        datasets: c.datasets,
+        health: await connectionHealth(db, c.id),
+      })),
+    ),
     plugins: plugins.list().map((p) => ({
       name: p.name,
       title: p.title,

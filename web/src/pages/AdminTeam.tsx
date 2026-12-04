@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from 'react';
 import { admin, type Delivery, type Invitation, type Me, type Role, type TeamAdmin } from '../api';
-import { currentLanguage, t, type MessageKey } from '../i18n';
+import { currentLanguage, relativeTime, t, type MessageKey } from '../i18n';
 import { Link, navigate, useLocation } from '../router';
 import { DeliveryNote, ErrorText, formatDate, useAction, useLoad } from '../ui';
 import { AssistantUsage } from './AdminAssistant';
@@ -435,6 +435,31 @@ function Connections({ team, data, reload }: { team: string; data: TeamAdmin; re
   );
 }
 
+/** The connection's recent queries: whether they work, how long they take, the last error. */
+function Health({ health: h }: { health: TeamAdmin['connections'][number]['health'] }) {
+  if (h.status === 'unused') return <span className="muted small">{t('team.conn.health.unused')}</span>;
+  const lang = currentLanguage();
+  return (
+    <div className="conn-health small">
+      <span className="row">
+        <span className={`tag ${h.status === 'ok' ? 'good' : 'warn'}`}>{t(h.status === 'ok' ? 'team.conn.health.ok' : 'team.conn.health.failing')}</span>
+        <span className="muted">
+          {h.last_ok_at ? t('team.conn.health.lastOk', { when: relativeTime(h.last_ok_at) }) : t('team.conn.health.neverOk')}
+          {' · '}
+          {t('team.conn.health.day', { n: h.queries_24h.toLocaleString(lang), errors: h.errors_24h.toLocaleString(lang) })}
+          {h.median_ms_24h !== null ? ` · ${t('team.conn.health.median', { ms: h.median_ms_24h.toLocaleString(lang) })}` : ''}
+        </span>
+      </span>
+      {h.last_error && h.last_error_at && (
+        <details className={h.status === 'failing' ? 'conn-error open' : 'conn-error'} open={h.status === 'failing'}>
+          <summary>{t('team.conn.health.lastError', { when: relativeTime(h.last_error_at) })}</summary>
+          <pre>{h.last_error}</pre>
+        </details>
+      )}
+    </div>
+  );
+}
+
 function ConnectionCard({
   team,
   conn,
@@ -475,6 +500,7 @@ function ConnectionCard({
             {conn.name} <span className="tag">{conn.kind}</span>
           </h2>
           <span className="muted small">{t('team.conn.meta', { user: conn.username, url: conn.url })}</span>
+          <Health health={conn.health} />
         </div>
         <div className="row">
           <button

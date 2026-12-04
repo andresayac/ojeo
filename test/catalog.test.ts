@@ -102,6 +102,22 @@ describe('certified datasets', () => {
     expect(team.json.datasets.every((d: { certified: boolean }) => !d.certified)).toBe(true);
   });
 
+  it("shows how each connection has been doing, from the platform's queries", async () => {
+    const before = await req('GET', '/api/admin/teams/demo/spain', undefined, ana);
+    expect(before.json.connections[0].health).toMatchObject({ status: 'ok', errors_24h: 0 });
+    expect(before.json.connections[0].health.queries_24h).toBeGreaterThan(0);
+    expect(before.json.connections[0].health.median_ms_24h).toEqual(expect.any(Number));
+    const conn = (await world.db.query<{ id: string; team_id: string }>("SELECT c.id, c.team_id FROM connections c JOIN teams t ON t.id = c.team_id WHERE t.slug = 'spain'"))[0]!;
+    await world.db.query(
+      "INSERT INTO query_log (team_id, connection_id, source, sql, duration_ms, error, created_at) VALUES ($1, $2, 'run_query', 'SELECT 1', 30000, 'Timeout: the database did not answer', now() + interval '1 second')",
+      [conn.team_id, conn.id],
+    );
+    const after = await req('GET', '/api/admin/teams/demo/spain', undefined, ana);
+    expect(after.json.connections[0].health).toMatchObject({ status: 'failing', errors_24h: 1, last_error: 'Timeout: the database did not answer' });
+    const colombia = (await world.db.query<{ n: number }>("SELECT count(*)::int AS n FROM query_log q JOIN teams t ON t.id = q.team_id WHERE t.slug = 'colombia'"))[0]!;
+    expect(colombia.n).toBe(0);
+  });
+
   it('only lets the team leads certify', async () => {
     const luis = await signIn('luis@demo.com');
     expect((await req('PUT', '/api/admin/teams/demo/spain/datasets/all_orders/certified', undefined, luis)).status).toBe(404);

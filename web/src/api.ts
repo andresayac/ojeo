@@ -209,11 +209,23 @@ export interface TeamAdmin {
     timeout_s: number;
     max_rows: number;
     datasets: number;
+    health: ConnectionHealth;
   }[];
   plugins: { name: string; title: string; description: string; version: string; builtin: boolean; enabled: boolean; components: string[] }[];
   ai: AiUsage;
   guides: { name: string; description: string; size: number; updated_at: string; updated_by: string | null }[];
   datasets: TeamDataset[];
+}
+
+/** How a connection has been doing, from the queries the platform ran on it. */
+export interface ConnectionHealth {
+  status: 'unused' | 'ok' | 'failing';
+  last_ok_at: string | null;
+  last_error_at: string | null;
+  last_error: string | null;
+  queries_24h: number;
+  errors_24h: number;
+  median_ms_24h: number | null;
 }
 
 /** A dataset as the team's leads review it. */
