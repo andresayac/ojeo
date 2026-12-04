@@ -201,6 +201,16 @@ const MESSAGES: Record<string, Record<string, string>> = {
     'chart.unavailable': 'Charts are not available in this frame.',
     'chart.other': 'Other',
     'chart.limited': 'Showing the first {n} of {total} categories.',
+    'chart.line': 'Line chart',
+    'chart.bar': 'Bar chart',
+    'chart.points': '{n} points, from {from} to {to}',
+    'chart.categories': '{n} categories, from {from} to {to}',
+    'chart.series': '{name}: first {first}, last {last}, lowest {min} ({minAt}), highest {max} ({maxAt})',
+    'delta.up': 'Up {value}',
+    'delta.down': 'Down {value}',
+    'delta.same': 'No change',
+    'delta.better': 'better',
+    'delta.worse': 'worse',
     'kpi.previous': 'vs previous period',
     'drill.hint': 'Show the rows behind this figure',
     'component.missing': 'The component <{tag}> is not available.',
@@ -246,6 +256,16 @@ const MESSAGES: Record<string, Record<string, string>> = {
     'chart.unavailable': 'Los gráficos no están disponibles en este marco.',
     'chart.other': 'Otros',
     'chart.limited': 'Se muestran las primeras {n} de {total} categorías.',
+    'chart.line': 'Gráfico de líneas',
+    'chart.bar': 'Gráfico de barras',
+    'chart.points': '{n} puntos, de {from} a {to}',
+    'chart.categories': '{n} categorías, de {from} a {to}',
+    'chart.series': '{name}: primero {first}, último {last}, mínimo {min} ({minAt}), máximo {max} ({maxAt})',
+    'delta.up': 'Sube {value}',
+    'delta.down': 'Baja {value}',
+    'delta.same': 'Sin cambio',
+    'delta.better': 'mejor',
+    'delta.worse': 'peor',
     'kpi.previous': 'frente al periodo anterior',
     'drill.hint': 'Ver las filas que hay detrás de esta cifra',
     'component.missing': 'El componente <{tag}> no está disponible.',
@@ -1333,6 +1353,8 @@ function render(msg: RenderMessage) {
   drawn = [];
   printing = false;
   locale = msg.locale || 'en-US';
+  // Screen readers read the page in its language.
+  document.documentElement.lang = locale;
   currency = isCurrency(msg.currency) ? msg.currency : DEFAULT_CURRENCY;
   filters = msg.filters ?? {};
   tables = new Map(Object.entries(msg.data ?? {}).map(([k, v]) => [k, toTable(v)]));

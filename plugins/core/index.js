@@ -9,13 +9,22 @@
   var platform = window.platform;
   if (!platform) return;
 
+  var lastId = 0;
+
+  /** The component's title, with an id a table can be labelled by. */
   function addTitle(ctx) {
     var text = ctx.attr('title');
-    if (!text) return;
+    if (!text) return null;
     var h = document.createElement('div');
     h.className = 'pt-component-title';
+    h.id = 'pt-title-' + ++lastId;
     h.textContent = text;
     ctx.el.appendChild(h);
+    return h;
+  }
+
+  function reducedMotion() {
+    return Boolean(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
   }
 
   /** A money format may read each row's currency; older frames only know plain formats. */
@@ -85,8 +94,10 @@
 
   /**
    * Change against the previous period. The arrow follows the change; the
-   * colour says whether it is better (better="up" or "down"); changes under
-   * 5 %, or with better="none", stay grey.
+   * colour says whether it is better (better="up" or "down"), and so does a
+   * sign after it (✓ better, ⚠ worse), for whoever cannot tell the colours
+   * apart; changes under 5 %, or with better="none", stay grey. Screen readers
+   * hear it in words: "Up 12.0 % vs previous period, worse".
    */
   function delta(ctx, current, previous, better, format, rows) {
     var cur = ctx.toNumber(current);
@@ -95,9 +106,15 @@
     var change = (cur - prev) / Math.abs(prev);
     var tone = 'flat';
     if ((better === 'up' || better === 'down') && Math.abs(change) >= 0.05) tone = (change > 0) === (better === 'up') ? 'good' : 'bad';
+    var pct = ctx.format(Math.abs(change), 'ratio');
     var span = document.createElement('span');
     span.className = 'pt-delta ' + tone;
-    span.textContent = (change > 0 ? '▲ ' : change < 0 ? '▼ ' : '') + ctx.format(Math.abs(change), 'ratio');
+    span.textContent = (change > 0 ? '▲ ' : change < 0 ? '▼ ' : '') + pct + (tone === 'good' ? ' ✓' : tone === 'bad' ? ' ⚠︎' : '');
+    var said = change > 0 ? ctx.t('delta.up', { value: pct }) : change < 0 ? ctx.t('delta.down', { value: pct }) : ctx.t('delta.same');
+    said += ' ' + ctx.t('kpi.previous');
+    if (tone !== 'flat') said += ', ' + ctx.t(tone === 'good' ? 'delta.better' : 'delta.worse');
+    span.setAttribute('role', 'img');
+    span.setAttribute('aria-label', said);
     span.title = ctx.t('kpi.previous') + ': ' + ctx.format(prev, format, rows);
     return span;
   }
@@ -164,6 +181,7 @@
   function baseOption(ctx) {
     var c = ctx.theme.color;
     return {
+      animation: !reducedMotion(),
       animationDuration: 300,
       color: ctx.theme.series,
       textStyle: { fontFamily: ctx.theme.font, color: c.muted, fontSize: 12 },
@@ -213,10 +231,45 @@
     var host = document.createElement('div');
     host.className = 'pt-chart';
     host.style.height = ctx.number('height', 280) + 'px';
+    // A drawing says nothing to a screen reader: the chart is one image with a description (see describe).
+    host.setAttribute('role', 'img');
     ctx.el.appendChild(host);
     var chart = echarts.init(host, null, { renderer: 'svg' });
     ctx.onResize(function () { chart.resize(); });
     return chart;
+  }
+
+  /**
+   * The chart in words, for screen readers: what it is, its title, its extent and,
+   * for each series (up to 8), its first, last, lowest and highest values.
+   */
+  function describe(ctx, chart, kind, labels, lines, format) {
+    var title = ctx.attr('title');
+    var parts = [ctx.t(kind) + (title ? ': ' + title : '')];
+    if (labels.length) {
+      parts.push(ctx.t(kind === 'chart.line' ? 'chart.points' : 'chart.categories', {
+        n: ctx.format(labels.length, 'int'),
+        from: labels[0],
+        to: labels[labels.length - 1],
+      }));
+    }
+    lines.slice(0, MAX_LINES).forEach(function (line) {
+      var first = -1;
+      var last = -1;
+      var min = -1;
+      var max = -1;
+      line.data.forEach(function (v, i) {
+        if (v === null || v === undefined) return;
+        if (first < 0) first = i;
+        last = i;
+        if (min < 0 || v < line.data[min]) min = i;
+        if (max < 0 || v > line.data[max]) max = i;
+      });
+      if (first < 0) return;
+      var at = function (i) { return ctx.format(line.data[i], format); };
+      parts.push(ctx.t('chart.series', { name: line.name, first: at(first), last: at(last), min: at(min), minAt: labels[min], max: at(max), maxAt: labels[max] }));
+    });
+    chart.getDom().setAttribute('aria-label', parts.join('. ') + '.');
   }
 
   // ---- pt-kpi -------------------------------------------------------------
@@ -261,6 +314,8 @@
           line.appendChild(d);
           var vs = document.createElement('span');
           vs.textContent = ' ' + ctx.t('kpi.previous');
+          // The change already says it in words.
+          vs.setAttribute('aria-hidden', 'true');
           line.appendChild(vs);
           card.appendChild(line);
         }
@@ -372,6 +427,7 @@
       }
       if (showLabels) option.grid.right = 56;
       chart.setOption(option);
+      describe(ctx, chart, 'chart.bar', categories, series, format);
       pointsOnHover(ctx, chart, horizontal ? 'y' : 'x', function (i) {
         return rows[i] ? { label: categories[i], column: ys.join(','), row: rows[i] } : null;
       });
@@ -453,6 +509,7 @@
         mixedNote.className = 'pt-error';
         mixedNote.textContent = ctx.t('money.mixedChart');
         ctx.el.appendChild(mixedNote);
+        describe(ctx, chart, 'chart.line', [], [], format);
         return;
       }
       format = fixed;
@@ -548,6 +605,7 @@
       }
       if (direct) option.grid.right = 96;
       chart.setOption(option, true);
+      describe(ctx, chart, 'chart.line', dateLabel ? categories.map(dateLabel) : categories, lines, format);
       var byCategory = new Map();
       if (!split) table.rows.forEach(function (r) { if (!byCategory.has(String(r[x]))) byCategory.set(String(r[x]), r); });
       pointsOnHover(ctx, chart, 'x', function (i) {
@@ -649,7 +707,7 @@
         if (parts.length >= 2) compares[parts[0].trim()] = { previous: parts[1].trim(), better: (parts[2] || 'none').trim() };
       });
 
-      addTitle(ctx);
+      var titleEl = addTitle(ctx);
       var wrap = document.createElement('div');
       wrap.className = ctx.bool('dense', false) ? 'pt-table pt-dense' : 'pt-table';
       ctx.el.appendChild(wrap);
@@ -689,6 +747,7 @@
         wrap.appendChild(tools);
       }
       var el = document.createElement('table');
+      if (titleEl) el.setAttribute('aria-labelledby', titleEl.id);
       var thead = document.createElement('thead');
       var tbody = document.createElement('tbody');
       var tfoot = document.createElement('tfoot');
@@ -731,36 +790,44 @@
         if (!paging.isConnected) wrap.appendChild(paging);
       }
 
-      function header() {
-        thead.textContent = '';
-        var tr = document.createElement('tr');
-        columns.forEach(function (col, i) {
-          var th = document.createElement('th');
-          if (numeric[col]) th.className = 'num';
-          th.setAttribute('aria-sort', state.sort === col ? (state.dir > 0 ? 'ascending' : 'descending') : 'none');
-          var b = document.createElement('button');
-          b.type = 'button';
-          b.textContent = headers[i] || col;
-          var mark = document.createElement('span');
-          mark.className = 'pt-sort';
-          mark.textContent = state.sort === col ? (state.dir > 0 ? '▲' : '▼') : '';
-          b.appendChild(mark);
-          b.addEventListener('click', function () {
-            if (state.sort === col) state.dir = -state.dir;
-            else {
-              state.sort = col;
-              state.dir = numeric[col] ? -1 : 1;
-            }
-            draw();
-          });
-          th.appendChild(b);
-          tr.appendChild(th);
+      // The header is built once: sorting updates it in place, so the button
+      // the person pressed keeps the keyboard focus.
+      var headerCells = [];
+      var headerRow = document.createElement('tr');
+      columns.forEach(function (col, i) {
+        var th = document.createElement('th');
+        if (numeric[col]) th.className = 'num';
+        var b = document.createElement('button');
+        b.type = 'button';
+        b.textContent = headers[i] || col;
+        var mark = document.createElement('span');
+        mark.className = 'pt-sort';
+        mark.setAttribute('aria-hidden', 'true');
+        b.appendChild(mark);
+        b.addEventListener('click', function () {
+          if (state.sort === col) state.dir = -state.dir;
+          else {
+            state.sort = col;
+            state.dir = numeric[col] ? -1 : 1;
+          }
+          header();
+          draw();
         });
-        thead.appendChild(tr);
+        th.appendChild(b);
+        headerRow.appendChild(th);
+        headerCells.push({ th: th, mark: mark, col: col });
+      });
+      thead.appendChild(headerRow);
+
+      function header() {
+        headerCells.forEach(function (cell) {
+          var on = state.sort === cell.col;
+          cell.th.setAttribute('aria-sort', on ? (state.dir > 0 ? 'ascending' : 'descending') : 'none');
+          cell.mark.textContent = on ? (state.dir > 0 ? '▲' : '▼') : '';
+        });
       }
 
       function draw() {
-        header();
         var rows = bodyRows;
         if (state.query) {
           rows = rows.filter(function (r) {
@@ -852,6 +919,7 @@
         showPaging(rows.length, shown.length);
       }
 
+      header();
       draw();
       truncatedNote(ctx, table);
       return function () { clearTimeout(searchTimer); };
@@ -924,20 +992,8 @@
       }
       setDefault(root);
 
-      var title = ctx.attr('title');
-      if (title) {
-        var h = document.createElement('div');
-        h.className = 'pt-component-title';
-        h.textContent = title;
-        ctx.el.appendChild(h);
-      }
-      if (!table.rows.length) {
-        var e = document.createElement('div');
-        e.className = 'pt-empty';
-        e.textContent = ctx.t('data.empty');
-        ctx.el.appendChild(e);
-        return;
-      }
+      var titleEl = addTitle(ctx);
+      if (!table.rows.length) return empty(ctx);
 
       var wrap = document.createElement('div');
       wrap.className = 'pt-tree';
@@ -953,6 +1009,7 @@
       tools.appendChild(closeAll);
       wrap.appendChild(tools);
       var el = document.createElement('table');
+      if (titleEl) el.setAttribute('aria-labelledby', titleEl.id);
       var thead = document.createElement('thead');
       var hr = document.createElement('tr');
       [headers[0] || ctx.t('tree.level'), headers[1] || ctx.t('tree.value'), headers[2] || ctx.t('tree.pctTotal'), headers[3] || ctx.t('tree.pctParent'), ''].forEach(function (text, i) {
@@ -975,11 +1032,23 @@
         if (!mixedCache.has(node.key)) mixedCache.set(node.key, currenciesOf(ctx, format, node.rows).length > 1);
         return mixedCache.get(node.key);
       }
+      // The rows are drawn again on every fold: the branch's button is found again
+      // by its node, so the keyboard focus stays where the person left it.
+      var toggles = new Map();
+      function toggle(key) {
+        if (collapsed.has(key)) collapsed.delete(key);
+        else collapsed.add(key);
+        draw();
+        var again = toggles.get(key);
+        if (again) again.focus();
+      }
       function draw() {
         tbody.textContent = '';
+        toggles.clear();
         function addRow(node, depth) {
           var tr = document.createElement('tr');
           tr.className = 'pt-depth-' + depth + (node.children.length ? ' pt-parent' : '');
+          tr.setAttribute('aria-level', String(depth + 1));
           var td = document.createElement('td');
           var label = document.createElement('div');
           label.className = 'pt-tree-label';
@@ -991,11 +1060,8 @@
             b.textContent = isOpen ? '▾' : '▸';
             b.setAttribute('aria-expanded', String(isOpen));
             b.setAttribute('aria-label', ctx.t(isOpen ? 'tree.collapse' : 'tree.expand', { label: node.label }));
-            b.addEventListener('click', function () {
-              if (collapsed.has(node.key)) collapsed.delete(node.key);
-              else collapsed.add(node.key);
-              draw();
-            });
+            b.addEventListener('click', function () { toggle(node.key); });
+            toggles.set(node.key, b);
             label.appendChild(b);
           } else {
             var sp = document.createElement('span');

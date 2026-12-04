@@ -200,7 +200,8 @@ details[open] > summary { margin-bottom: 8px; }
 .pt-tree .pt-tree-track { height: 10px; background: var(--sunken); border-radius: 3px; overflow: hidden; }
 .pt-tree .pt-tree-fill { height: 100%; border-radius: 3px; }
 .pt-tree-tools { display: flex; gap: 12px; justify-content: flex-end; margin-bottom: 6px; }
-.pt-tree-tools button { all: unset; cursor: pointer; color: var(--accent); font-size: 13px; }
+.pt-tree-tools button { all: unset; cursor: pointer; color: var(--accent); font-size: 13px; border-radius: 4px; }
+.pt-tree-tools button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .pt-cell-sub { display: block; color: var(--muted); font-size: 11px; }
 .pt-table tr.pt-highlight td { background: var(--warn-soft); }
 
