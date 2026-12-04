@@ -415,6 +415,8 @@ export async function runTurn(deps: TurnDeps, input: TurnInput, emit: (e: ChatEv
    * that may only deliver its answer, instead of ending with nothing.
    */
   let lastCall = false;
+  /** The last call came back (with or without the answer). */
+  let lastAnswered = false;
   /** Which limit ran out, told to the person when no answer came of the last call. */
   let overrun: 'max_steps' | 'budget' = 'max_steps';
   const deliverTool = analysis ? SUBMIT_ANALYSIS : submitTool;
@@ -441,7 +443,8 @@ export async function runTurn(deps: TurnDeps, input: TurnInput, emit: (e: ChatEv
       }
       const elapsed = (Date.now() - started) / 1000;
       const over = step >= budget.steps ? 'max_steps' : spent >= budget.usd || elapsed >= budget.seconds ? 'budget' : null;
-      if (over) {
+      // The last call, asked again after it broke off, still goes.
+      if (over && !(lastCall && !lastAnswered)) {
         if (!(analysis || planning) || lastCall || answered) {
           stopNotice(lastCall ? overrun : over);
           break;
@@ -498,6 +501,7 @@ export async function runTurn(deps: TurnDeps, input: TurnInput, emit: (e: ChatEv
           signal,
         );
         retries = 0;
+        if (lastCall) lastAnswered = true;
       } catch (err) {
         // A call that was stopped or broke off is still billed for what it used.
         if (partial) {

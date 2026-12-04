@@ -465,6 +465,16 @@ describe('when an analysis runs out of budget', () => {
     expect(stored[0]!.content).toContain('only submit_analysis can run now');
   });
 
+  it('asks the last call again when it breaks off', async () => {
+    const { ANALYSIS_BUDGET } = await import('../src/ai/analysis.js');
+    const conv = await newConversation('analysis');
+    const overloaded = new Anthropic.APIError(undefined, { type: 'error', error: { type: 'overloaded_error', message: 'Overloaded' } }, undefined, new Headers(), 'overloaded_error');
+    replies.push(...busy(ANALYSIS_BUDGET.steps), { throws: overloaded }, { content: [{ type: 'tool_use', id: 'toolu_answer2', name: 'submit_analysis', input: answer }] });
+    const events = await turn(conv, 'Investigate everything');
+    expect(events.find((e) => e.type === 'analysis')).toBeTruthy();
+    expect(events.filter((e) => e.type === 'notice' || e.type === 'error')).toEqual([]);
+  });
+
   it('then stops, saying so, if no answer comes', async () => {
     const { ANALYSIS_BUDGET } = await import('../src/ai/analysis.js');
     const conv = await newConversation('analysis');
