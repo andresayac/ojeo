@@ -4,7 +4,7 @@ import { hashToken } from './crypto.js';
 import { UserError } from './errors.js';
 import { checkPassword, createUser, isEmail, keepOneLead, ROLES, storePasswordHash, type Role } from './admin.js';
 import { hashPassword } from './sessions.js';
-import { Limiter, MAX_EMAIL_LENGTH } from './limiter.js';
+import { addressKey, Limiter, MAX_EMAIL_LENGTH } from './limiter.js';
 
 /**
  * Who administers what, invitations and password recovery.
@@ -396,13 +396,24 @@ export async function createPasswordReset(
   return { token, email: user.email, expiresAt };
 }
 
-/** Brake on recovery emails: three per address and hour, in a bounded map. */
-const resetRequests = new Limiter(3, 3_600_000);
+/**
+ * Brakes on recovery emails, per hour: three per email, so a mailbox is not
+ * flooded, and twenty per visitor's address, so one visitor cannot flood
+ * many. Without an address (the command line, tests) only the first applies.
+ */
+const RESET_WINDOW_MS = 3_600_000;
+export const RESET_BRAKES = {
+  email: new Limiter('reset-email', 3, RESET_WINDOW_MS),
+  address: new Limiter('reset-address', 20, RESET_WINDOW_MS),
+} as const;
 
-export function allowResetRequest(email: string): boolean {
+export async function allowResetRequest(db: Db, email: string, address?: string): Promise<boolean> {
   const key = email.trim().toLowerCase();
   if (!key || key.length > MAX_EMAIL_LENGTH) return false;
-  return resetRequests.take(key);
+  const from = address ? addressKey(address) : undefined;
+  // The address first: requests it refuses do not use up the emails they name.
+  if (from && !(await RESET_BRAKES.address.take(db, from))) return false;
+  return RESET_BRAKES.email.take(db, key);
 }
 
 export async function readPasswordReset(db: Db, token: string): Promise<{ email: string } | null> {

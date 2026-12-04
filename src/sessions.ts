@@ -4,7 +4,7 @@ import { hashToken } from './crypto.js';
 import type { Principal } from './auth.js';
 import type { Role } from './admin.js';
 import { UserError } from './errors.js';
-import { Limiter, MAX_EMAIL_LENGTH, MAX_PASSWORD_LENGTH } from './limiter.js';
+import { addressKey, clearSubject, Limiter, MAX_EMAIL_LENGTH, MAX_PASSWORD_LENGTH } from './limiter.js';
 
 /** Web sign-in: password hashes, session cookies and the active team. */
 
@@ -78,20 +78,29 @@ function outdated(stored: string): boolean {
 }
 
 /**
- * Brake on password guessing, per email: 8 attempts in 15 minutes. Each
- * attempt is counted before the password is checked, so requests sent all at
- * once get no more tries than requests sent one by one. A new password
- * (`setPassword`) lifts the brake.
+ * Brakes on password guessing, in 15-minute windows. Each attempt is counted
+ * before the password is checked, so requests sent all at once get no more
+ * tries than requests sent one by one. The tight brake is per email and
+ * visitor's address, so someone who only knows an email cannot lock its owner
+ * out from elsewhere; wider backstops hold per email from every address
+ * together (guesses spread over many addresses) and per address across every
+ * email (one visitor trying many accounts). A right password gives its attempt
+ * back to the backstops, and a new password (`setPassword`) lifts the brakes
+ * of its email. Without an address (the command line, tests) every attempt
+ * counts as coming from one same place.
  */
-const signInAttempts = new Limiter(8, 15 * 60_000);
+const SIGN_IN_WINDOW_MS = 15 * 60_000;
+export const SIGN_IN_BRAKES = {
+  visitor: new Limiter('signin', 8, SIGN_IN_WINDOW_MS),
+  email: new Limiter('signin-email', 50, SIGN_IN_WINDOW_MS),
+  address: new Limiter('signin-address', 100, SIGN_IN_WINDOW_MS),
+} as const;
 
-export function isLocked(email: string): boolean {
-  return signInAttempts.blocked(email.trim().toLowerCase());
-}
+const signInSubject = (email: string) => `signin\n${email}`;
 
-/** Lifts the sign-in brake of an email, when its password changes. */
-export function clearSignInBrake(email: string): void {
-  signInAttempts.clear(email.trim().toLowerCase());
+/** Lifts the sign-in brakes of an email, when its password changes. Inside a transaction, pass it. */
+export async function clearSignInBrake(db: Db, email: string): Promise<void> {
+  await clearSubject(db, signInSubject(email.trim().toLowerCase()));
 }
 
 export interface TeamMembership {
@@ -113,11 +122,21 @@ export async function teamsOf(db: Db, userId: string): Promise<TeamMembership[]>
   return rows.map((r) => ({ id: r.id, ref: `${r.org_slug}/${r.slug}`, name: r.name, organization: r.org_name, organizationId: r.org_id, role: r.role }));
 }
 
-/** Checks the password and opens a session in the person's first team. */
-export async function signIn(db: Db, emailInput: string, password: string): Promise<{ token: string; expires: Date } | null> {
+/**
+ * Checks the password and opens a session in the person's first team.
+ * `address` is the visitor's (see `clientAddress`), for the brakes.
+ */
+export async function signIn(db: Db, emailInput: string, password: string, address?: string): Promise<{ token: string; expires: Date } | null> {
   const email = emailInput.trim().toLowerCase();
   if (!email || email.length > MAX_EMAIL_LENGTH || !password || password.length > MAX_PASSWORD_LENGTH) return null;
-  if (!signInAttempts.take(email)) return null;
+  const from = address ? addressKey(address) : undefined;
+  const visitor = `${email}\n${from ?? ''}`;
+  const subject = signInSubject(email);
+  // The tight brake first: attempts it refuses never reach the backstops, so one
+  // address alone cannot use up the email's backstop for everyone else.
+  if (!(await SIGN_IN_BRAKES.visitor.take(db, visitor, subject))) return null;
+  if (from && !(await SIGN_IN_BRAKES.address.take(db, from))) return null;
+  if (!(await SIGN_IN_BRAKES.email.take(db, email, subject))) return null;
   const rows = await db.query<{ id: string; password_hash: string | null }>(
     'SELECT id, password_hash FROM users WHERE email = $1',
     [email],
@@ -126,7 +145,9 @@ export async function signIn(db: Db, emailInput: string, password: string): Prom
   // Hash anyway when the person does not exist, so timing does not reveal it.
   const ok = user?.password_hash ? await verifyPassword(password, user.password_hash) : (await hashPassword(password), false);
   if (!user || !ok) return null;
-  signInAttempts.clear(email);
+  await SIGN_IN_BRAKES.visitor.clear(db, visitor);
+  if (from) await SIGN_IN_BRAKES.address.giveBack(db, from);
+  await SIGN_IN_BRAKES.email.giveBack(db, email);
   if (user.password_hash && outdated(user.password_hash)) {
     await db.query('UPDATE users SET password_hash = $2 WHERE id = $1', [user.id, await hashPassword(password)]);
   }

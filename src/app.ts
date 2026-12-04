@@ -24,6 +24,8 @@ export interface AppOptions {
   mailer?: Mailer | undefined;
   /** Replaces the assistant's model client (tests). */
   ai?: ApiOptions['ai'];
+  /** Reverse proxies in front of the platform (TRUST_PROXY). */
+  trustProxy?: number | undefined;
 }
 
 function bearer(header: string | undefined): string | undefined {
@@ -108,7 +110,7 @@ export function createApp(input: McpServices, options: AppOptions) {
     return mcp.fetch(c.req.raw, { authInfo });
   });
 
-  apiRoutes(app, services, { publicUrl: services.publicUrl, locale: options.locale, mailer: options.mailer, ai: options.ai });
+  apiRoutes(app, services, { publicUrl: services.publicUrl, locale: options.locale, mailer: options.mailer, ai: options.ai, trustProxy: options.trustProxy });
   staticRoutes(app, services.plugins);
 
   return { app, close: () => mcp.close() };

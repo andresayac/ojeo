@@ -176,14 +176,20 @@ describe('brakes on guessing', () => {
   it('refuses overlong emails and passwords before any work', async () => {
     expect(await signIn(world.db, `${'a'.repeat(300)}@demo.com`, PASSWORD)).toBeNull();
     expect(await signIn(world.db, 'ana@demo.com', 'x'.repeat(2_000))).toBeNull();
-    expect(allowResetRequest(`${'a'.repeat(300)}@demo.com`)).toBe(false);
-    expect([1, 2, 3, 4].map(() => allowResetRequest('forgetful-twice@demo.com'))).toEqual([true, true, true, false]);
+    expect(await allowResetRequest(world.db, `${'a'.repeat(300)}@demo.com`)).toBe(false);
+    const answers: boolean[] = [];
+    for (let i = 0; i < 4; i++) answers.push(await allowResetRequest(world.db, 'forgetful-twice@demo.com'));
+    expect(answers).toEqual([true, true, true, false]);
   });
 
-  it('keeps its memory bounded', () => {
-    const limiter = new Limiter(3, 60_000, 100);
-    for (let i = 0; i < 1_000; i++) limiter.take(`key-${i}`);
-    expect(limiter.size).toBeLessThanOrEqual(100);
+  it('keeps nothing in memory, and the platform deletes windows that ended', async () => {
+    const limiter = new Limiter('test-bounded', 3, 60_000);
+    for (let i = 0; i < 50; i++) await limiter.take(world.db, `key-${i}`);
+    const keys = Array.from({ length: 50 }, (_, i) => limiter.keyHash(`key-${i}`));
+    expect((await world.db.query('SELECT 1 FROM rate_limits WHERE key_hash = ANY($1)', [keys])).length).toBe(50);
+    await world.db.query(`UPDATE rate_limits SET window_end = now() - interval '1 second' WHERE key_hash = ANY($1)`, [keys]);
+    expect((await sweep(world.db)).rate_limits).toBeGreaterThanOrEqual(50);
+    expect((await world.db.query('SELECT 1 FROM rate_limits WHERE key_hash = ANY($1)', [keys])).length).toBe(0);
   });
 
   it('counts share-link guesses sent all at once', async () => {
@@ -195,9 +201,9 @@ describe('brakes on guessing', () => {
     const d = await boards.forSharing('guarded');
     const link = await createShareLink(world.db, who, d.id, { expiresDays: 7, password: 'a long password' });
     const opened = await openShareLink(world.db, link.token);
-    const guesses = await Promise.allSettled(Array.from({ length: 20 }, (_, i) => unlockShareLink(opened.link, `guess ${i}`)));
+    const guesses = await Promise.allSettled(Array.from({ length: 20 }, (_, i) => unlockShareLink(world.db, opened.link, `guess ${i}`)));
     expect(guesses.every((g) => g.status === 'rejected')).toBe(true);
-    await expect(unlockShareLink(opened.link, 'a long password')).rejects.toMatchObject({ code: 'share.locked' });
+    await expect(unlockShareLink(world.db, opened.link, 'a long password')).rejects.toMatchObject({ code: 'share.locked' });
   });
 });
 
