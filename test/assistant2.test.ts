@@ -350,7 +350,7 @@ describe('a model the platform no longer offers', () => {
     await world.db.query('UPDATE organization_ai SET model = $2 WHERE organization_id = $1', [orgId(), RETIRED]);
     const conv = await newConversation(RETIRED);
     const events = await turn(conv, 'Hello', scripted);
-    expect(events.find((e) => e.type === 'error')).toMatchObject({ code: 'ai.model_retired' });
+    expect(events.find((e) => e.type === 'error')).toMatchObject({ code: 'ai.model_retired', params: { p1: RETIRED } });
     expect(seen).toEqual([]);
     await world.db.query('UPDATE organization_ai SET model = $2 WHERE organization_id = $1', [orgId(), 'claude-opus-5-5']);
   });

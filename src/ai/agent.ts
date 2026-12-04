@@ -146,7 +146,8 @@ export type ChatEvent =
   | { type: 'change'; dashboard: string; title: string; from: number; to: number; blocks: BlockChanges }
   | { type: 'usage'; used_usd: number; limit_usd: number }
   | { type: 'notice'; code: NoticeCode; message: string }
-  | { type: 'error'; code: string; message: string }
+  /** params: the values in the message, for the web app's translation (as in the API's errors). */
+  | { type: 'error'; code: string; message: string; params?: Record<string, string | number> }
   | { type: 'done'; turn: number };
 
 export type NoticeCode =
@@ -536,7 +537,7 @@ export async function runTurn(deps: TurnDeps, input: TurnInput, emit: (e: ChatEv
     const current = await organizationModel(services.db, who.organizationId);
     if (!current?.model) {
       const err = retiredModelError(current?.chosen ?? conv.model);
-      emit({ type: 'error', code: err.code!, message: err.message });
+      emit({ type: 'error', code: err.code!, message: err.message, ...(err.params ? { params: err.params } : {}) });
       emit({ type: 'done', turn });
       return;
     }
