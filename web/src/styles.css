@@ -311,3 +311,22 @@ input[type='date'] { padding: 0 8px; }
 .edit-status.saved { color: var(--good); }
 .edit-status.saving { color: var(--muted); }
 .edit-status.error { color: var(--bad); white-space: normal; }
+
+/* The analysis assistant's answers */
+.chat-modes { align-self: flex-start; }
+.ana-answer { display: flex; flex-direction: column; gap: 10px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
+.ana-conclusion { margin: 0; font-size: 15px; font-weight: 600; line-height: 1.5; }
+.ana-head { margin: 4px 0 4px; font-size: 13px; color: var(--muted); font-weight: 600; }
+.ana-list { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 6px; font-size: 14px; line-height: 1.5; }
+.ana-confidence { display: inline-block; font-size: 11px; font-weight: 700; padding: 1px 7px; border-radius: 999px; vertical-align: 1px; }
+.ana-confidence.confirmed { background: var(--good-soft); color: var(--good); }
+.ana-confidence.likely { background: var(--warn-soft); color: var(--warn); }
+.ana-confidence.inconclusive { background: var(--sunken); color: var(--muted); }
+.ana-chips { display: inline-flex; gap: 4px; vertical-align: 1px; }
+.ana-chip { border: 1px solid color-mix(in srgb, var(--accent) 40%, var(--line)); background: var(--accent-soft); color: var(--accent); font: 600 11px/1 var(--font); padding: 3px 6px; border-radius: 6px; cursor: pointer; }
+.ana-chip:hover { border-color: var(--accent); }
+.ana-visual { margin: 0; display: flex; flex-direction: column; gap: 4px; }
+.ana-visual figcaption { font-size: 13px; font-weight: 600; }
+.ana-frame { display: block; width: 100%; border: 0; background: transparent; }
+.chat-page .chat { max-width: 900px; }
+.ana-visual figcaption { display: flex; align-items: center; justify-content: space-between; gap: 8px; }

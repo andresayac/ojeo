@@ -4,6 +4,7 @@ import type { Principal } from '../auth.js';
 import type { Db } from '../db.js';
 import { UserError } from '../errors.js';
 import { diffDashboards, type BlockChanges } from '../dashboards/diff.js';
+import { SUBMIT_ANALYSIS, type AnalysisAnswer, type EvidenceData } from './analysis.js';
 import type { DashboardDoc } from '../dashboards/validate.js';
 
 /**
@@ -23,18 +24,27 @@ export interface ConversationRow {
   last_context: string | null;
   /** A note for the assistant, sent with the person's next message. */
   pending_note: string | null;
+  mode: ConversationMode;
   created_at: string | Date;
   updated_at: string | Date;
 }
 
 export type StoredRole = 'user' | 'assistant' | 'system';
+export type ConversationMode = 'build' | 'analysis';
+
+export interface Evidence extends EvidenceData {
+  id: string;
+  tool: string;
+  input: Record<string, unknown>;
+}
 
 /** One entry of the transcript the web app shows. */
 export type ChatItem =
   | { kind: 'user'; turn: number; text: string }
   | { kind: 'text'; turn: number; text: string }
   | { kind: 'progress'; turn: number; text: string }
-  | { kind: 'tool'; turn: number; id: string; name: string; ok: boolean | null }
+  | { kind: 'tool'; turn: number; id: string; name: string; ok: boolean | null; evidence?: string }
+  | { kind: 'analysis'; turn: number; answer: AnalysisAnswer }
   | ({ kind: 'change'; turn: number } & TurnChange);
 
 export interface TurnChange {
@@ -64,14 +74,15 @@ export class Conversations {
     this.#who = who;
   }
 
-  async create(input: { model: string; dashboardId: string | null }): Promise<ConversationRow> {
+  async create(input: { model: string; dashboardId: string | null; mode?: ConversationMode }): Promise<ConversationRow> {
     const id = randomUUID();
-    await this.#db.query('INSERT INTO conversations (id, team_id, user_id, dashboard_id, model) VALUES ($1, $2, $3, $4, $5)', [
+    await this.#db.query('INSERT INTO conversations (id, team_id, user_id, dashboard_id, model, mode) VALUES ($1, $2, $3, $4, $5, $6)', [
       id,
       this.#who.teamId,
       this.#who.userId,
       input.dashboardId,
       input.model,
+      input.mode ?? 'build',
     ]);
     return this.get(id);
   }
@@ -93,12 +104,12 @@ export class Conversations {
       params.push(input.dashboardId);
       where += ' AND c.dashboard_id = $3';
     }
-    const rows = await this.#db.query<{ id: string; title: string; slug: string | null; updated_at: string | Date }>(
-      `SELECT c.id, c.title, d.slug, c.updated_at FROM conversations c LEFT JOIN dashboards d ON d.id = c.dashboard_id
+    const rows = await this.#db.query<{ id: string; title: string; slug: string | null; mode: ConversationMode; updated_at: string | Date }>(
+      `SELECT c.id, c.title, d.slug, c.mode, c.updated_at FROM conversations c LEFT JOIN dashboards d ON d.id = c.dashboard_id
         WHERE ${where} AND c.title <> '' ORDER BY c.updated_at DESC LIMIT 50`,
       params,
     );
-    return rows.map((r) => ({ id: r.id, title: r.title, dashboard: r.slug, updated_at: new Date(r.updated_at).toISOString() }));
+    return rows.map((r) => ({ id: r.id, title: r.title, dashboard: r.slug, mode: r.mode, updated_at: new Date(r.updated_at).toISOString() }));
   }
 
   async remove(id: string): Promise<void> {
@@ -146,6 +157,35 @@ export class Conversations {
     if (fields.dashboardId !== undefined) {
       await this.#db.query('UPDATE conversations SET dashboard_id = $2 WHERE id = $1 AND dashboard_id IS NULL', [id, fields.dashboardId]);
     }
+  }
+
+  /** Stores a query result an analysis can cite, and returns its id (E1, E2…). */
+  async addEvidence(id: string, turn: number, tool: string, input: unknown, data: EvidenceData): Promise<string> {
+    return this.#db.transaction(async (tx) => {
+      const rows = await tx.query<{ n: number }>('SELECT count(*)::int AS n FROM conversation_evidence WHERE conversation_id = $1', [id]);
+      const eid = `E${(rows[0]?.n ?? 0) + 1}`;
+      await tx.query(
+        'INSERT INTO conversation_evidence (conversation_id, id, turn, tool, input, columns, rows, truncated) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)',
+        [id, eid, turn, tool, JSON.stringify(input ?? {}), JSON.stringify(data.columns), JSON.stringify(data.rows), data.truncated],
+      );
+      return eid;
+    });
+  }
+
+  /** The column names of each piece of evidence, to check an answer's citations. */
+  async evidenceColumns(id: string): Promise<Map<string, string[]>> {
+    const rows = await this.#db.query<{ id: string; columns: string }>('SELECT id, columns FROM conversation_evidence WHERE conversation_id = $1', [id]);
+    return new Map(rows.map((r) => [r.id, (JSON.parse(r.columns) as { name: string }[]).map((c) => c.name)]));
+  }
+
+  async evidence(id: string, eid: string): Promise<Evidence> {
+    const rows = await this.#db.query<{ id: string; tool: string; input: string; columns: string; rows: string; truncated: boolean }>(
+      'SELECT id, tool, input, columns, rows, truncated FROM conversation_evidence WHERE conversation_id = $1 AND id = $2',
+      [id, eid],
+    );
+    const r = rows[0];
+    if (!r) throw new UserError('This evidence does not exist.', 'not_found', 'chat.no_evidence');
+    return { id: r.id, tool: r.tool, input: JSON.parse(r.input), columns: JSON.parse(r.columns), rows: JSON.parse(r.rows), truncated: r.truncated };
   }
 
   /** Keeps a note for the assistant until the person's next message. */
@@ -264,14 +304,20 @@ export class Conversations {
           if (b.type === 'text' && b.text.trim()) items.push({ kind: 'user', turn: r.turn, text: b.text });
           if (b.type === 'tool_result') {
             const tool = tools.get(b.tool_use_id);
-            if (tool) tool.ok = !b.is_error;
+            if (tool) {
+              tool.ok = !b.is_error;
+              const text = typeof b.content === 'string' ? b.content : '';
+              const evidence = /^Evidence (E\d+)/.exec(text)?.[1];
+              if (evidence) tool.evidence = evidence;
+            }
           }
           continue;
         }
         if (b.type === 'text' && b.text.trim()) items.push({ kind: 'text', turn: r.turn, text: b.text });
         else if (b.type === 'thinking' && b.thinking.trim()) items.push({ kind: 'progress', turn: r.turn, text: b.thinking });
+        else if (b.type === 'tool_use' && b.name === SUBMIT_ANALYSIS) items.push({ kind: 'analysis', turn: r.turn, answer: b.input as AnalysisAnswer });
         else if (b.type === 'tool_use') {
-          const tool = { kind: 'tool' as const, turn: r.turn, id: b.id, name: b.name, ok: null };
+          const tool: Extract<ChatItem, { kind: 'tool' }> = { kind: 'tool', turn: r.turn, id: b.id, name: b.name, ok: null };
           tools.set(b.id, tool);
           items.push(tool);
         }

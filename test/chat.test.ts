@@ -10,6 +10,7 @@ import { Workspace } from '../src/workspace.js';
 import type { ModelCall } from '../src/ai/agent.js';
 import { costOf } from '../src/ai/settings.js';
 import { CHAT_SYSTEM_PROMPT } from '../src/ai/prompt.js';
+import { ANALYSIS_BUDGET, ANALYSIS_SYSTEM_PROMPT, BUDGET_NOTE } from '../src/ai/analysis.js';
 import { buildWorld, DATASET, PASSWORD, sampleDashboard, type World } from './helpers.js';
 
 /** The assistant next to the dashboard, with a scripted model instead of the API. */
@@ -398,6 +399,105 @@ describe('a selection in the dashboard', () => {
     replies.push({ content: [{ type: 'text', text: 'Vale.' }], stop_reason: 'end_turn' });
     await ana.say(c, 'Hola', { dashboard: 'sales', version: 'draft', selection: { node: 9999, text: 'x' } });
     expect(String(seen.at(-1)!.messages.at(-1)!.content)).not.toContain('selected');
+  });
+});
+
+describe('the analysis assistant', () => {
+  const answer = (evidence: string) => ({
+    conclusion: 'campaign_6 sells the most.',
+    findings: [{ text: 'campaign_6 has 60 sales, the most of all.', confidence: 'confirmed', evidence: [evidence] }],
+    ruled_out: [{ explanation: 'A data gap', why: 'Every campaign has rows.', evidence: [evidence] }],
+    unverified: ['Revenue is not in this table.'],
+    next_step: 'Compare with last month.',
+    visuals: [{ evidence, kind: 'bar', title: 'Sales by campaign', x: 'campaign', y: ['sales'], columns: [], where: ['sales > 0'], sort_by: 'sales', order: 'desc', limit: 10 }],
+  });
+  const QUERY = 'SELECT campaign, count() AS sales FROM orders GROUP BY campaign';
+
+  it('only reads, numbers each query result as evidence and ends with a checked answer', async () => {
+    const c = (await ana.req('POST', '/api/chat', { mode: 'analysis' })).json.id as string;
+    const calls = seen.length;
+    replies.push(
+      { content: [{ type: 'tool_use', id: 'toolu_q1', name: 'run_query', input: { sql: QUERY } }], stop_reason: 'tool_use' },
+      { content: [{ type: 'tool_use', id: 'toolu_a1', name: 'submit_analysis', input: answer('E1') }], stop_reason: 'tool_use' },
+    );
+    const r = await ana.say(c, 'Which campaign sells the most?', { language: 'es' });
+    expect(r.events.filter((e) => e.type === 'error')).toEqual([]);
+    // The answer ends the turn: two calls, no third.
+    expect(seen.length - calls).toBe(2);
+    const first = seen[calls]!;
+    expect(first.system).toEqual([{ type: 'text', text: ANALYSIS_SYSTEM_PROMPT, cache_control: { type: 'ephemeral', ttl: '1h' } }]);
+    const names = first.tools!.map((t) => ('name' in t ? t.name : ''));
+    expect(names).toContain('run_query');
+    expect(names).toContain('submit_analysis');
+    for (const write of ['save_dataset', 'save_dashboard', 'edit_dashboard_block', 'replace_in_dashboard']) expect(names).not.toContain(write);
+    expect(JSON.stringify(seen[calls + 1]!.messages.at(-1))).toContain('Evidence E1: cite it as E1.');
+    expect(r.events.find((e) => e.type === 'tool_done')?.evidence).toBe('E1');
+    expect(r.events.find((e) => e.type === 'analysis')?.answer.conclusion).toBe('campaign_6 sells the most.');
+
+    const t = await ana.req('GET', `/api/chat/${c}`);
+    expect(t.json.mode).toBe('analysis');
+    expect(t.json.items.map((i: { kind: string }) => i.kind)).toEqual(['user', 'tool', 'analysis']);
+    expect(t.json.items[1]).toMatchObject({ name: 'run_query', ok: true, evidence: 'E1' });
+    const e1 = await ana.req('GET', `/api/chat/${c}/evidence/E1`);
+    expect(e1.json).toMatchObject({ id: 'E1', tool: 'run_query', input: { sql: QUERY } });
+    expect(e1.json.columns.map((col: { name: string }) => col.name)).toEqual(['campaign', 'sales']);
+    expect(e1.json.rows.length).toBeGreaterThan(0);
+    expect((await ana.req('GET', `/api/chat/${c}/evidence/E9`)).status).toBe(404);
+    const luis = await signIn('luis@demo.com');
+    expect((await luis.req('GET', `/api/chat/${c}/evidence/E1`)).status).toBe(404);
+    expect((await ana.req('GET', '/api/chat')).json.conversations.find((x: { id: string }) => x.id === c)?.mode).toBe('analysis');
+  });
+
+  it('sends back an answer that cites evidence that does not exist, or columns it does not have', async () => {
+    const c = (await ana.req('POST', '/api/chat', { mode: 'analysis' })).json.id as string;
+    const wrong = {
+      ...answer('E1'),
+      findings: answer('E5').findings,
+      visuals: [{ evidence: 'E1', kind: 'line', title: 'x', x: 'day', y: ['sales'], columns: [], where: ['revenue > 0', 'nonsense'], sort_by: '', order: 'desc', limit: 0 }],
+    };
+    replies.push(
+      { content: [{ type: 'tool_use', id: 'toolu_q2', name: 'run_query', input: { sql: QUERY } }], stop_reason: 'tool_use' },
+      { content: [{ type: 'tool_use', id: 'toolu_a2', name: 'submit_analysis', input: wrong }], stop_reason: 'tool_use' },
+      { content: [{ type: 'tool_use', id: 'toolu_a3', name: 'submit_analysis', input: answer('E1') }], stop_reason: 'tool_use' },
+    );
+    const r = await ana.say(c, 'Which campaign sells the most?');
+    const refused = JSON.stringify(seen.at(-1)!.messages.at(-1));
+    expect(refused).toContain('cites E5, which does not exist');
+    expect(refused).toContain('which E1 does not have');
+    expect(refused).toContain('uses column \\"revenue\\"');
+    expect(refused).toContain('is not a condition');
+    expect(r.events.filter((e) => e.type === 'analysis')).toHaveLength(1);
+  });
+
+  it('refuses to write, even when asked', async () => {
+    const c = (await ana.req('POST', '/api/chat', { mode: 'analysis' })).json.id as string;
+    replies.push(
+      { content: [{ type: 'tool_use', id: 'toolu_w', name: 'save_dataset', input: { name: 'sneaky', sql: 'SELECT 1 AS x' } }], stop_reason: 'tool_use' },
+      { content: [{ type: 'text', text: 'I cannot save anything here.' }], stop_reason: 'end_turn' },
+    );
+    const r = await ana.say(c, 'Save a dataset');
+    expect(r.events.find((e) => e.type === 'tool_done')?.ok).toBe(false);
+    expect(JSON.stringify(seen.at(-1)!.messages.at(-1))).toContain('only reads');
+    expect(await world.db.query("SELECT 1 FROM datasets WHERE name = 'sneaky'")).toEqual([]);
+  });
+
+  it('asks for the answer when the budget is almost spent, in a place the API accepts', async () => {
+    const c = (await ana.req('POST', '/api/chat', { mode: 'analysis' })).json.id as string;
+    const steps = ANALYSIS_BUDGET.steps - 3;
+    for (let i = 0; i < steps; i++) {
+      replies.push({ content: [{ type: 'tool_use', id: `toolu_s${i}`, name: 'list_tables', input: {} }], stop_reason: 'tool_use' });
+    }
+    replies.push({
+      content: [{ type: 'tool_use', id: 'toolu_last', name: 'submit_analysis', input: { ...answer('E1'), findings: [], ruled_out: [], visuals: [] } }],
+      stop_reason: 'tool_use',
+    });
+    const r = await ana.say(c, 'Investigate everything');
+    expect(r.events.filter((e) => e.type === 'error')).toEqual([]);
+    expect(seen.at(-1)!.messages.at(-1)).toEqual({ role: 'system', content: BUDGET_NOTE });
+    expect(r.events.find((e) => e.type === 'analysis')).toBeTruthy();
+    // Stored right before the answer to it.
+    const stored = await world.db.query<{ role: string }>('SELECT role FROM conversation_messages WHERE conversation_id = $1 ORDER BY seq DESC LIMIT 3', [c]);
+    expect(stored.map((m) => m.role)).toEqual(['user', 'assistant', 'system']);
   });
 });
 

@@ -1,5 +1,6 @@
 import { Fragment, useCallback, useEffect, useRef, useState, type KeyboardEvent } from 'react';
-import { ApiError, chat, type AiUsage, type ChatChange, type ChatContext, type ChatEvent, type ChatItem } from '../api';
+import { ApiError, chat, type AiUsage, type ChatChange, type ChatContext, type ChatEvent, type ChatItem, type ConversationMode } from '../api';
+import { AnalysisAnswer, EvidenceChip, EvidenceDialog } from './AnalysisAnswer';
 import { currentLanguage, relativeTime, t, translateError, type MessageKey } from '../i18n';
 import { navigate } from '../router';
 import { parseInline, parseMarkdown, type MdBlock } from '../markdown';
@@ -27,6 +28,10 @@ export interface ChatPanelProps {
   onChange?: ((change: ChatChange & { undone?: boolean }) => void) | undefined;
   /** Shows a change of the dashboard on screen. */
   onShow?: ((change: ChatChange) => void) | undefined;
+  /** analysis: the page of the analysis assistant; its conversations only. Otherwise new ones can be either. */
+  mode?: ConversationMode | undefined;
+  /** Number and date format for tables and charts in answers. */
+  locale?: string | undefined;
   /** A short name of what is selected in the dashboard: the message will be about it. */
   selection?: string | null | undefined;
   onClearSelection?: (() => void) | undefined;
@@ -51,7 +56,7 @@ const TOOL_KEYS = new Set([
   'replace_in_dashboard',
 ]);
 
-const NOTICES = new Set(['refusal', 'limit', 'max_steps', 'truncated', 'stopped', 'fallback']);
+const NOTICES = new Set(['refusal', 'limit', 'max_steps', 'truncated', 'stopped', 'fallback', 'budget']);
 
 function toolLabel(name: string): string {
   return TOOL_KEYS.has(name) ? t(`chat.tool.${name}` as MessageKey) : name;
@@ -181,8 +186,13 @@ function BlockChips({ change }: { change: ChatChange }) {
 }
 
 export function ChatPanel(props: ChatPanelProps) {
-  const [conversations, setConversations] = useState<{ id: string; title: string; updated_at: string }[]>([]);
+  const [conversations, setConversations] = useState<{ id: string; title: string; mode: ConversationMode; updated_at: string }[]>([]);
   const [conv, setConv] = useState<string | null>(null);
+  /** The open conversation's mode, and the one a new conversation starts in. */
+  const [convMode, setConvMode] = useState<ConversationMode>(props.mode ?? 'build');
+  const [newMode, setNewMode] = useState<ConversationMode>(props.mode ?? 'build');
+  const mode = conv ? convMode : newMode;
+  const [evidence, setEvidence] = useState<string | null>(null);
   const [items, setItems] = useState<LiveItem[]>([]);
   const [loading, setLoading] = useState(false);
   const [running, setRunning] = useState(false);
@@ -198,8 +208,9 @@ export function ChatPanel(props: ChatPanelProps) {
 
   const refreshList = useCallback(async () => {
     const r = await chat.list(props.dashboard).catch(() => null);
-    if (r) setConversations(r.conversations);
-    return r?.conversations ?? [];
+    const list = (r?.conversations ?? []).filter((c) => props.mode !== 'analysis' || c.mode === 'analysis');
+    if (r) setConversations(list);
+    return list;
   }, [props.dashboard]);
 
   const open = useCallback(async (id: string) => {
@@ -208,6 +219,7 @@ export function ChatPanel(props: ChatPanelProps) {
     setError('');
     try {
       const c = await chat.get(id);
+      setConvMode(c.mode);
       setItems(c.items);
       turn.current = c.items.reduce((m, i) => Math.max(m, i.turn), 0);
     } catch (err) {
@@ -279,10 +291,16 @@ export function ChatPanel(props: ChatPanelProps) {
       }
       case 'tool':
         newBlock.current = true;
+        // The answer itself is drawn when it arrives, not as a step.
+        if (e.name === 'submit_analysis') return;
         setItems((prev) => [...prev, { kind: 'tool', turn: now, id: e.id, name: e.name, ok: null }]);
         return;
       case 'tool_done':
-        setItems((prev) => prev.map((i) => (i.kind === 'tool' && i.id === e.id ? { ...i, ok: e.ok } : i)));
+        setItems((prev) => prev.map((i) => (i.kind === 'tool' && i.id === e.id ? { ...i, ok: e.ok, ...(e.evidence ? { evidence: e.evidence } : {}) } : i)));
+        return;
+      case 'analysis':
+        newBlock.current = true;
+        setItems((prev) => [...prev, { kind: 'analysis', turn: now, answer: e.answer }]);
         return;
       case 'change': {
         const { type: _type, ...change } = e;
@@ -324,10 +342,11 @@ export function ChatPanel(props: ChatPanelProps) {
     let id = conv;
     try {
       if (!id) {
-        id = (await chat.create(props.dashboard)).id;
+        id = (await chat.create(props.dashboard, mode)).id;
+        setConvMode(mode);
         setConv(id);
         // On the assistant's own page, a reload comes back to this conversation.
-        if (!props.dashboard) history.replaceState(null, '', `/assistant?chat=${encodeURIComponent(id)}`);
+        if (!props.dashboard) history.replaceState(null, '', `/${props.mode === 'analysis' ? 'analysis' : 'assistant'}?chat=${encodeURIComponent(id)}`);
       }
       setItems((prev) => [...prev, { kind: 'user', turn: turn.current + 1, text: body }]);
       const about = props.selection;
@@ -368,14 +387,20 @@ export function ChatPanel(props: ChatPanelProps) {
   };
 
   const overLimit = usage ? usage.used_usd >= usage.limit_usd : false;
-  const suggestions: MessageKey[] = props.dashboard
-    ? ['chat.suggest.explain', 'chat.suggest.chart', 'chat.suggest.compare']
-    : ['chat.suggest.newFunnel', 'chat.suggest.newExplore'];
+  const analysis = mode === 'analysis';
+  const suggestions: MessageKey[] = analysis
+    ? props.dashboard
+      ? ['ana.suggest.why', 'ana.suggest.compare']
+      : ['ana.suggest.drop', 'ana.suggest.waste']
+    : props.dashboard
+      ? ['chat.suggest.explain', 'chat.suggest.chart', 'chat.suggest.compare']
+      : ['chat.suggest.newFunnel', 'chat.suggest.newExplore'];
+  const title = analysis ? t('ana.title') : t('chat.title');
 
   return (
-    <aside className="chat" aria-label={t('chat.title')}>
+    <aside className="chat" aria-label={title}>
       <header className="chat-head">
-        <strong>{t('chat.title')}</strong>
+        <strong>{title}</strong>
         {conversations.length > 0 && (
           <label>
             <span className="sr-only">{t('chat.history')}</span>
@@ -387,6 +412,7 @@ export function ChatPanel(props: ChatPanelProps) {
               <option value="">{t('chat.new')}</option>
               {conversations.map((c) => (
                 <option key={c.id} value={c.id}>
+                  {c.mode === 'analysis' && props.mode !== 'analysis' ? `${t('ana.prefix')} · ` : ''}
                   {c.title} · {relativeTime(c.updated_at)}
                 </option>
               ))}
@@ -409,7 +435,17 @@ export function ChatPanel(props: ChatPanelProps) {
         {loading && <p className="muted small">{t('app.loading')}</p>}
         {!loading && items.length === 0 && (
           <div className="chat-empty">
-            <p>{t(props.dashboard ? 'chat.empty.dashboard' : 'chat.empty.new')}</p>
+            {!conv && !props.mode && (
+              <div className="seg chat-modes" role="radiogroup" aria-label={t('ana.modes')}>
+                <button type="button" role="radio" aria-checked={newMode === 'build'} onClick={() => setNewMode('build')}>
+                  {t('ana.mode.build')}
+                </button>
+                <button type="button" role="radio" aria-checked={newMode === 'analysis'} onClick={() => setNewMode('analysis')}>
+                  {t('ana.mode.analysis')}
+                </button>
+              </div>
+            )}
+            <p>{t(analysis ? 'ana.empty' : props.dashboard ? 'chat.empty.dashboard' : 'chat.empty.new')}</p>
             <div className="stack">
               {suggestions.map((key) => (
                 <button
@@ -425,7 +461,7 @@ export function ChatPanel(props: ChatPanelProps) {
                 </button>
               ))}
             </div>
-            <p className="small">{t('chat.drafts')}</p>
+            <p className="small">{t(analysis ? 'ana.readOnly' : 'chat.drafts')}</p>
           </div>
         )}
         {items.map((item, i) => {
@@ -450,9 +486,12 @@ export function ChatPanel(props: ChatPanelProps) {
                 <div key={i} className="chat-tool">
                   <span className={`chat-dot ${item.ok === null ? (running ? 'running' : '') : item.ok ? 'ok' : 'bad'}`} aria-hidden="true" />
                   <span>{toolLabel(item.name)}</span>
+                  {item.evidence && conv && <EvidenceChip id={item.evidence} onOpen={setEvidence} />}
                   {item.ok === false && <span className="sr-only">{t('chat.tool.failed')}</span>}
                 </div>
               );
+            case 'analysis':
+              return conv ? <AnalysisAnswer key={i} answer={item.answer} conversation={conv} locale={props.locale} onEvidence={setEvidence} /> : null;
             case 'change': {
               const here = props.dashboard === item.dashboard;
               return (
@@ -533,7 +572,9 @@ export function ChatPanel(props: ChatPanelProps) {
           ref={input}
           rows={3}
           value={text}
-          placeholder={t(props.selection ? 'chat.placeholderSelection' : props.dashboard ? 'chat.placeholder' : 'chat.placeholderNew')}
+          placeholder={t(
+            props.selection ? 'chat.placeholderSelection' : analysis ? 'ana.placeholder' : props.dashboard ? 'chat.placeholder' : 'chat.placeholderNew',
+          )}
           onChange={(e) => setText(e.target.value)}
           onKeyDown={onKey}
           disabled={overLimit}
@@ -552,7 +593,29 @@ export function ChatPanel(props: ChatPanelProps) {
           )}
         </div>
       </form>
+      {evidence && conv && <EvidenceDialog conversation={conv} id={evidence} onClose={() => setEvidence(null)} />}
     </aside>
+  );
+}
+
+/** The analysis assistant on its own page: questions about the team's data, read-only. */
+export function AnalysisPage({ conversation, locale }: { conversation: string | null; locale: string }) {
+  const [usage, setUsage] = useState<AiUsage | null>(null);
+  useEffect(() => {
+    chat.status().then(setUsage, () => setUsage(null));
+  }, []);
+  if (usage && !usage.enabled) {
+    return (
+      <div className="empty">
+        <h2>{t('chat.off.title')}</h2>
+        <p className="muted">{t('chat.off.body')}</p>
+      </div>
+    );
+  }
+  return (
+    <section className="page chat-page">
+      <ChatPanel usage={usage} conversation={conversation} context={() => ({})} mode="analysis" locale={locale} />
+    </section>
   );
 }
 

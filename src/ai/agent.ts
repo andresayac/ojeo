@@ -14,6 +14,20 @@ import { diffDashboards, type BlockChanges } from '../dashboards/diff.js';
 import { buildMcpServer, SERVER_INFO, type McpServices } from '../mcp.js';
 import { Conversations, titleFrom, type ConversationRow } from './conversations.js';
 import { CHAT_SYSTEM_PROMPT, CONTEXT_HEADER } from './prompt.js';
+import {
+  ANALYSIS_BUDGET,
+  ANALYSIS_SYSTEM_PROMPT,
+  ANALYSIS_TOOLS,
+  AnalysisAnswerSchema,
+  answerProblems,
+  BUDGET_NOTE,
+  BUDGET_WARNING,
+  EVIDENCE_TOOLS,
+  evidenceFrom,
+  SUBMIT_ANALYSIS,
+  SUBMIT_ANALYSIS_TOOL,
+  type AnalysisAnswer,
+} from './analysis.js';
 import { AI_MODELS, costOf, recordUsage, teamUsage, type AiModel } from './settings.js';
 
 /**
@@ -47,14 +61,15 @@ export type ChatEvent =
   | { type: 'text'; delta: string }
   | { type: 'progress'; delta: string }
   | { type: 'tool'; id: string; name: string }
-  | { type: 'tool_done'; id: string; ok: boolean }
+  | { type: 'tool_done'; id: string; ok: boolean; evidence?: string }
+  | { type: 'analysis'; answer: AnalysisAnswer }
   | { type: 'change'; dashboard: string; title: string; from: number; to: number; blocks: BlockChanges }
   | { type: 'usage'; used_usd: number; limit_usd: number }
   | { type: 'notice'; code: NoticeCode; message: string }
   | { type: 'error'; code: string; message: string }
   | { type: 'done'; turn: number };
 
-export type NoticeCode = 'refusal' | 'limit' | 'max_steps' | 'truncated' | 'stopped' | 'fallback';
+export type NoticeCode = 'refusal' | 'limit' | 'max_steps' | 'truncated' | 'stopped' | 'fallback' | 'budget';
 
 export interface StreamHandlers {
   onBlock(kind: 'text' | 'progress' | 'tool', block: { id?: string; name?: string }): void;
@@ -168,14 +183,14 @@ const DASHBOARD_TOOLS = new Set(['save_dashboard', 'edit_dashboard_block', 'repl
 const CACHE = { type: 'ephemeral', ttl: '1h' } as const;
 
 /** The request for one model call. Everything before `messages` is the same on every call. */
-export function buildRequest(model: AiModel, tools: BetaTool[], messages: BetaMessageParam[]): BetaMessageStreamParams {
+export function buildRequest(model: AiModel, tools: BetaTool[], messages: BetaMessageParam[], system = CHAT_SYSTEM_PROMPT): BetaMessageStreamParams {
   const fallbacks = AI_MODELS[model].fallbacks;
   return {
     model,
     max_tokens: MAX_TOKENS,
     thinking: { type: 'adaptive', display: 'updates', block_binding: { prefix_mismatch_behavior: 'drop_block' } },
     output_config: { effort: 'medium' },
-    system: [{ type: 'text', text: CHAT_SYSTEM_PROMPT, cache_control: CACHE }],
+    system: [{ type: 'text', text: system, cache_control: CACHE }],
     tools,
     messages,
     // The growing conversation is cached too, so each step only pays for what is new.
@@ -249,6 +264,17 @@ export async function runTurn(deps: TurnDeps, input: TurnInput, emit: (e: ChatEv
 
   const box = await (deps.toolBox ?? openToolBox)(services, who);
   const boards = new Dashboards(services, who);
+  // The analysis assistant only reads, answers through submit_analysis and has a budget per question.
+  const analysis = conv.mode === 'analysis';
+  const tools = analysis ? [...box.tools.filter((t) => ANALYSIS_TOOLS.has(t.name)), SUBMIT_ANALYSIS_TOOL] : box.tools;
+  const systemPrompt = analysis ? ANALYSIS_SYSTEM_PROMPT : CHAT_SYSTEM_PROMPT;
+  const budget = analysis ? ANALYSIS_BUDGET : { steps: MAX_STEPS, usd: Number.POSITIVE_INFINITY, seconds: Number.POSITIVE_INFINITY };
+  const started = Date.now();
+  let spent = 0;
+  let warned = false;
+  let answered = false;
+  /** A note for the model sent with the next request, stored with the step that answers it. */
+  let pendingNote: BetaMessageParam | null = null;
   /** Per dashboard: the version before the assistant's first save in this turn. */
   const firstVersion = new Map<string, number>();
   let messages = [...(await conversations.messages(conv.id)), ...opening];
@@ -260,16 +286,27 @@ export async function runTurn(deps: TurnDeps, input: TurnInput, emit: (e: ChatEv
         emit({ type: 'notice', code: 'stopped', message: 'Stopped.' });
         break;
       }
-      if (step >= MAX_STEPS) {
+      if (step >= budget.steps) {
         emit({ type: 'notice', code: 'max_steps', message: 'The assistant took too many steps and was stopped. Ask it to continue if needed.' });
         break;
       }
+      const elapsed = (Date.now() - started) / 1000;
+      if (spent >= budget.usd || elapsed >= budget.seconds) {
+        emit({ type: 'notice', code: 'budget', message: "This question used up its budget, so the analysis stopped. Ask a narrower question, or ask it to continue." });
+        break;
+      }
       if (step > 0 && (await limitReached())) break;
+      // Near the end of the budget, the analysis is asked to answer with what it has.
+      if (analysis && !warned && step > 0 && (step >= budget.steps - 3 || spent >= budget.usd * BUDGET_WARNING || elapsed >= budget.seconds * BUDGET_WARNING)) {
+        warned = true;
+        pendingNote = { role: 'system', content: BUDGET_NOTE };
+        messages = [...messages, pendingNote];
+      }
 
       let message: BetaMessage;
       try {
         message = await deps.model(
-          buildRequest(model, box.tools, messages),
+          buildRequest(model, tools, messages, systemPrompt),
           {
             onBlock: (kind, block) => {
               if (kind === 'tool') emit({ type: 'tool', id: block.id ?? '', name: block.name ?? '' });
@@ -302,6 +339,7 @@ export async function runTurn(deps: TurnDeps, input: TurnInput, emit: (e: ChatEv
       }
 
       const cost = costOf(message.usage, model);
+      spent += cost.usd;
       await recordUsage(services.db, { organizationId: who.organizationId, teamId: who.teamId, userId: who.userId, conversationId: conv.id, model, cost });
       if (message.content.some((b) => b.type === 'fallback')) {
         emit({ type: 'notice', code: 'fallback', message: 'Another model answered this request after the first one declined it.' });
@@ -318,13 +356,16 @@ export async function runTurn(deps: TurnDeps, input: TurnInput, emit: (e: ChatEv
         emit({ type: 'notice', code: 'truncated', message: 'The answer was too long and was cut off. Ask for a smaller change.' });
         break;
       }
+      // A note sent with this request is stored with the answer to it.
+      const noted: BetaMessageParam[] = pendingNote ? [pendingNote] : [];
+      pendingNote = null;
       if (message.stop_reason === 'pause_turn') {
-        await store([{ role: 'assistant', content: message.content }]);
+        await store([...noted, { role: 'assistant', content: message.content }]);
         messages = [...messages, { role: 'assistant', content: message.content }];
         continue;
       }
       if (!toolUses.length) {
-        await store([{ role: 'assistant', content: message.content }]);
+        await store([...noted, { role: 'assistant', content: message.content }]);
         if (message.stop_reason === 'max_tokens') {
           emit({ type: 'notice', code: 'truncated', message: 'The answer was too long and was cut off.' });
         }
@@ -335,22 +376,38 @@ export async function runTurn(deps: TurnDeps, input: TurnInput, emit: (e: ChatEv
       const results: BetaToolResultBlockParam[] = await Promise.all(
         toolUses.map(async (use) => {
           let out: { text: string; isError: boolean };
-          try {
-            out = await box.call(use.name, use.input);
-          } catch (err) {
-            out = { text: `The tool failed: ${err instanceof Error ? err.message : String(err)}`, isError: true };
+          let evidence: string | undefined;
+          if (use.name === SUBMIT_ANALYSIS) {
+            out = await submit(use.input);
+          } else if (analysis && !ANALYSIS_TOOLS.has(use.name)) {
+            out = { text: `${use.name} is not available here: the analysis assistant only reads.`, isError: true };
+          } else {
+            try {
+              out = await box.call(use.name, use.input);
+            } catch (err) {
+              out = { text: `The tool failed: ${err instanceof Error ? err.message : String(err)}`, isError: true };
+            }
+            // A query result becomes evidence the answer can cite.
+            const data = analysis && !out.isError && EVIDENCE_TOOLS.has(use.name) ? evidenceFrom(out.text) : null;
+            if (data) {
+              evidence = await conversations.addEvidence(conv.id, turn, use.name, use.input, data);
+              out = { text: `Evidence ${evidence}: cite it as ${evidence}.\n${out.text}`, isError: false };
+            }
           }
-          emit({ type: 'tool_done', id: use.id, ok: !out.isError });
+          emit({ type: 'tool_done', id: use.id, ok: !out.isError, ...(evidence ? { evidence } : {}) });
           if (!out.isError && DASHBOARD_TOOLS.has(use.name)) await noteChange(out.text);
           return { type: 'tool_result' as const, tool_use_id: use.id, content: clip(out.text), ...(out.isError ? { is_error: true } : {}) };
         }),
       );
       const stepMessages: BetaMessageParam[] = [
+        ...noted,
         { role: 'assistant', content: message.content },
         { role: 'user', content: results },
       ];
       await store(stepMessages);
-      messages = [...messages, ...stepMessages];
+      messages = [...messages.filter((m) => !noted.includes(m)), ...stepMessages];
+      // The answer is delivered: the turn ends without another call.
+      if (answered) break;
     }
   } catch (err) {
     emit(apiErrorEvent(err));
@@ -360,6 +417,18 @@ export async function runTurn(deps: TurnDeps, input: TurnInput, emit: (e: ChatEv
   const usage = await teamUsage(services.db, { teamId: who.teamId, timeZone: services.timeZone });
   emit({ type: 'usage', used_usd: usage.used_usd, limit_usd: usage.limit_usd });
   emit({ type: 'done', turn });
+
+  /** Checks the analysis answer against the evidence and shows it. */
+  async function submit(raw: unknown): Promise<{ text: string; isError: boolean }> {
+    if (!analysis) return { text: 'submit_analysis is only for analyses.', isError: true };
+    const parsed = AnalysisAnswerSchema.safeParse(raw);
+    if (!parsed.success) return { text: `The answer does not have the expected shape: ${parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ')}`, isError: true };
+    const problems = answerProblems(parsed.data, await conversations.evidenceColumns(conv.id));
+    if (problems.length) return { text: `Fix these and call submit_analysis again:\n- ${problems.join('\n- ')}`, isError: true };
+    answered = true;
+    emit({ type: 'analysis', answer: parsed.data });
+    return { text: 'The answer is shown to the person.', isError: false };
+  }
 
   /** A dashboard draft was saved: remember it for undo and tell the web app what changed. */
   async function noteChange(resultText: string) {

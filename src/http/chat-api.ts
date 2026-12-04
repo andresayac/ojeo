@@ -154,7 +154,9 @@ export function chatRoutes(app: ApiApp, services: McpServices, options: ChatApiO
     try {
       const creds = await aiCredentials(db, services.pool.box, ctx.who.organizationId);
       if (!creds) throw new UserError('The assistant is not set up for this organization.', 'invalid', 'ai.not_configured');
-      const name = str(await body(c), 'dashboard');
+      const b = await body(c);
+      const name = str(b, 'dashboard');
+      const mode = b['mode'] === 'analysis' ? 'analysis' : 'build';
       let dashboardId: string | null = null;
       if (name) {
         // Only a dashboard the person can see; the id is never taken from the browser.
@@ -162,7 +164,7 @@ export function chatRoutes(app: ApiApp, services: McpServices, options: ChatApiO
         const rows = await db.query<{ id: string }>('SELECT id FROM dashboards WHERE team_id = $1 AND slug = $2', [ctx.who.teamId, d.name]);
         dashboardId = rows[0]?.id ?? null;
       }
-      const conv = await new Conversations(db, ctx.who).create({ model: creds.model, dashboardId });
+      const conv = await new Conversations(db, ctx.who).create({ model: creds.model, dashboardId, mode });
       return c.json({ id: conv.id });
     } catch (err) {
       return fail(c, err);
@@ -181,10 +183,24 @@ export function chatRoutes(app: ApiApp, services: McpServices, options: ChatApiO
       return c.json({
         id: conv.id,
         title: conv.title,
+        mode: conv.mode,
         dashboard: slug,
         running: running.has(conv.id),
         items: await conversations.transcript(conv.id),
       });
+    } catch (err) {
+      return fail(c, err);
+    }
+  });
+
+  /** A query result an analysis cites: what was asked and the rows it returned. */
+  app.get('/api/chat/:id/evidence/:evidence', async (c) => {
+    const ctx = withTeam(c);
+    if (ctx instanceof Response) return ctx;
+    try {
+      const conversations = new Conversations(db, ctx.who);
+      const conv = await conversations.get(c.req.param('id'));
+      return c.json(await conversations.evidence(conv.id, c.req.param('evidence')));
     } catch (err) {
       return fail(c, err);
     }

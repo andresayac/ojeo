@@ -1,0 +1,317 @@
+import { useEffect, useRef, useState } from 'react';
+import { chat, type AnalysisAnswer as Answer, type Evidence } from '../api';
+import { currentLanguage, t, type MessageKey } from '../i18n';
+import { compare, parseCondition } from '../../../src/shared/template';
+
+/**
+ * An analysis answer: the conclusion, findings with how sure they are and the
+ * queries behind them, what was ruled out, what could not be checked and the
+ * next step, with tables and charts drawn by the same components as dashboards.
+ */
+
+/** Evidence is fetched once per conversation and id. */
+const cache = new Map<string, Promise<Evidence>>();
+function loadEvidence(conversation: string, id: string): Promise<Evidence> {
+  const key = `${conversation}/${id}`;
+  let p = cache.get(key);
+  if (!p) {
+    p = chat.evidence(conversation, id);
+    p.catch(() => cache.delete(key));
+    cache.set(key, p);
+  }
+  return p;
+}
+
+function attr(value: string): string {
+  return value.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
+}
+
+/** The rows and columns a visual shows: its conditions, order and limit applied to the evidence. */
+export function shape(evidence: Evidence, visual: Answer['visuals'][number]): Pick<Evidence, 'columns' | 'rows' | 'truncated'> {
+  const index = new Map(evidence.columns.map((c, i) => [c.name, i]));
+  const at = (row: unknown[], col: string) => row[index.get(col) ?? -1];
+  const conditions = (visual.where ?? []).map(parseCondition).filter((c): c is NonNullable<ReturnType<typeof parseCondition>> => c !== null);
+  let rows = evidence.rows.filter((r) =>
+    conditions.every((c) => compare(at(r, c.left[0] ?? ''), c.op, c.right.kind === 'path' ? at(r, c.right.value[0] ?? '') : c.right.value)),
+  );
+  if (visual.sort_by && index.has(visual.sort_by)) {
+    const col = visual.sort_by;
+    const sign = visual.order === 'asc' ? 1 : -1;
+    rows = [...rows].sort((a, b) => {
+      const x = at(a, col);
+      const y = at(b, col);
+      const nx = Number(x);
+      const ny = Number(y);
+      const d = Number.isFinite(nx) && Number.isFinite(ny) && x !== '' && y !== '' ? nx - ny : String(x ?? '').localeCompare(String(y ?? ''));
+      return d * sign;
+    });
+  }
+  if (visual.limit) rows = rows.slice(0, visual.limit);
+  const keep = visual.kind === 'table' && visual.columns?.length ? visual.columns.filter((c) => index.has(c)) : null;
+  if (!keep) return { columns: evidence.columns, rows, truncated: evidence.truncated };
+  return {
+    columns: keep.map((c) => evidence.columns[index.get(c)!]!),
+    rows: rows.map((r) => keep.map((c) => at(r, c))),
+    truncated: evidence.truncated,
+  };
+}
+
+function frameLocale(locale?: string): string {
+  return locale ?? (currentLanguage() === 'es' ? 'es-ES' : 'en-US');
+}
+
+/** One table or chart of the answer, drawn in the same sandboxed frame as dashboards. */
+function VisualFrame({
+  conversation,
+  visual,
+  locale,
+  wide = false,
+}: {
+  conversation: string;
+  visual: Answer['visuals'][number];
+  locale?: string | undefined;
+  /** Drawn at full width, in the expanded view. */
+  wide?: boolean;
+}) {
+  const ref = useRef<HTMLIFrameElement>(null);
+  const [ready, setReady] = useState(false);
+  const [height, setHeight] = useState(240);
+  const [evidence, setEvidence] = useState<Evidence | null>(null);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    let live = true;
+    loadEvidence(conversation, visual.evidence).then(
+      (e) => live && setEvidence(e),
+      (err: Error) => live && setError(err.message),
+    );
+    return () => {
+      live = false;
+    };
+  }, [conversation, visual.evidence]);
+
+  useEffect(() => {
+    const onMessage = (event: MessageEvent) => {
+      if (!ref.current || event.source !== ref.current.contentWindow) return;
+      const msg = event.data as { type?: string; height?: unknown } | null;
+      if (msg?.type === 'ready') setReady(true);
+      if (msg?.type === 'height' && typeof msg.height === 'number') setHeight(Math.min(Math.max(msg.height, 80), wide ? 4000 : 900));
+    };
+    window.addEventListener('message', onMessage);
+    return () => window.removeEventListener('message', onMessage);
+  }, []);
+
+  useEffect(() => {
+    if (!ready || !evidence) return;
+    const data = shape(evidence, visual);
+    // Bars lie down so every category name can be read; their height follows how many there are.
+    const component =
+      visual.kind === 'table'
+        ? `<pt-table data="e" dense></pt-table>`
+        : visual.kind === 'bar'
+          ? `<pt-bar-chart data="e" x="${attr(visual.x)}" y="${attr(visual.y.join(','))}" orientation="horizontal" height="${Math.min(640, 70 + 28 * data.rows.length * Math.max(1, visual.y.length * 0.7))}"></pt-bar-chart>`
+          : `<pt-line-chart data="e" x="${attr(visual.x)}" y="${attr(visual.y.join(','))}" height="${wide ? 360 : 220}"></pt-line-chart>`;
+    ref.current?.contentWindow?.postMessage(
+      {
+        type: 'render',
+        html: `<section data-block="v">${component}</section>`,
+        data: { e: data },
+        filters: {},
+        theme: document.documentElement.dataset['theme'] === 'dark' ? 'dark' : 'light',
+        locale: frameLocale(locale),
+      },
+      '*',
+    );
+  }, [ready, evidence, visual, locale, wide]);
+
+  if (error) return <p className="form-error small">{error}</p>;
+  return <iframe ref={ref} className="ana-frame" title={visual.title} sandbox="allow-scripts" src="/frame?plugins=core" style={{ height }} />;
+}
+
+export function EvidenceChip({ id, onOpen }: { id: string; onOpen: (id: string) => void }) {
+  return (
+    <button type="button" className="ana-chip" onClick={() => onOpen(id)} title={t('ana.evidence.open', { id })}>
+      {id}
+    </button>
+  );
+}
+
+/** What a piece of evidence asked and what it returned. */
+export function EvidenceDialog({ conversation, id, onClose }: { conversation: string; id: string; onClose: () => void }) {
+  const [evidence, setEvidence] = useState<Evidence | null>(null);
+  const [error, setError] = useState('');
+  useEffect(() => {
+    loadEvidence(conversation, id).then(setEvidence, (err: Error) => setError(err.message));
+  }, [conversation, id]);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
+  const input = evidence?.input ?? {};
+  const sql = typeof input['sql'] === 'string' ? input['sql'] : null;
+  const dataset = typeof input['name'] === 'string' ? input['name'] : null;
+  const params = input['params'] && typeof input['params'] === 'object' ? (input['params'] as Record<string, unknown>) : null;
+  const rows = evidence?.rows.slice(0, 100) ?? [];
+  return (
+    <div className="modal-backdrop" onClick={onClose}>
+      <div className="modal" role="dialog" aria-modal="true" aria-labelledby="evidence-title" onClick={(e) => e.stopPropagation()}>
+        <div className="modal-head">
+          <div>
+            <h2 id="evidence-title">{t('ana.evidence.title', { id })}</h2>
+            {evidence && <p className="muted small">{dataset ? t('ana.evidence.dataset', { dataset }) : t('ana.evidence.query')}</p>}
+          </div>
+          <button type="button" className="btn" onClick={onClose}>
+            {t('ana.evidence.close')}
+          </button>
+        </div>
+        {error && <p className="form-error">{error}</p>}
+        {!evidence && !error && <p className="muted">{t('app.loading')}</p>}
+        {evidence && (
+          <div className="modal-body stack">
+            {sql && <pre className="sel-sql">{sql}</pre>}
+            {params && Object.keys(params).length > 0 && (
+              <p className="muted small">
+                {t('sel.params')}{' '}
+                {Object.entries(params)
+                  .map(([k, v]) => `${k} = ${typeof v === 'string' ? v : JSON.stringify(v)}`)
+                  .join(' · ')}
+              </p>
+            )}
+            <div className="table-wrap">
+              <table className="admin-table drill-table">
+                <thead>
+                  <tr>
+                    {evidence.columns.map((c) => (
+                      <th key={c.name}>{c.name}</th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {rows.map((r, i) => (
+                    <tr key={i}>
+                      {evidence.columns.map((c, j) => (
+                        <td key={c.name}>{r[j] === null || r[j] === undefined ? '–' : String(r[j])}</td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            {(evidence.truncated || evidence.rows.length > rows.length) && <p className="muted small">{t('ana.evidence.partial', { n: rows.length })}</p>}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+const CONFIDENCE: Record<string, MessageKey> = {
+  confirmed: 'ana.confidence.confirmed',
+  likely: 'ana.confidence.likely',
+  inconclusive: 'ana.confidence.inconclusive',
+};
+
+export function AnalysisAnswer({
+  answer,
+  conversation,
+  locale,
+  onEvidence,
+}: {
+  answer: Answer;
+  conversation: string;
+  locale?: string | undefined;
+  onEvidence: (id: string) => void;
+}) {
+  const [expanded, setExpanded] = useState<number | null>(null);
+  useEffect(() => {
+    if (expanded === null) return;
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && setExpanded(null);
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [expanded]);
+  const shown = expanded === null ? null : answer.visuals[expanded];
+  const chips = (ids: string[]) =>
+    ids.length > 0 && (
+      <span className="ana-chips">
+        {ids.map((id) => (
+          <EvidenceChip key={id} id={id} onOpen={onEvidence} />
+        ))}
+      </span>
+    );
+  return (
+    <article className="ana-answer">
+      <p className="ana-conclusion">{answer.conclusion}</p>
+      {answer.visuals.map((v, i) => (
+        <figure key={i} className="ana-visual">
+          <figcaption>
+            <span>
+              {v.title} {chips([v.evidence])}
+            </span>
+            <button type="button" className="btn btn-small btn-ghost" onClick={() => setExpanded(i)}>
+              {t('ana.expand')}
+            </button>
+          </figcaption>
+          <VisualFrame conversation={conversation} visual={v} locale={locale} />
+        </figure>
+      ))}
+      {shown && (
+        <div className="modal-backdrop" onClick={() => setExpanded(null)}>
+          <div className="modal" role="dialog" aria-modal="true" aria-label={shown.title} onClick={(e) => e.stopPropagation()}>
+            <div className="modal-head">
+              <h2>
+                {shown.title} {chips([shown.evidence])}
+              </h2>
+              <button type="button" className="btn" onClick={() => setExpanded(null)}>
+                {t('ana.evidence.close')}
+              </button>
+            </div>
+            <div className="modal-body">
+              <VisualFrame conversation={conversation} visual={shown} locale={locale} wide />
+            </div>
+          </div>
+        </div>
+      )}
+      {answer.findings.length > 0 && (
+        <section>
+          <h3 className="ana-head">{t('ana.findings')}</h3>
+          <ul className="ana-list">
+            {answer.findings.map((f, i) => (
+              <li key={i}>
+                <span className={`ana-confidence ${f.confidence}`}>{t(CONFIDENCE[f.confidence] ?? 'ana.confidence.inconclusive')}</span> {f.text} {chips(f.evidence)}
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+      {answer.ruled_out.length > 0 && (
+        <section>
+          <h3 className="ana-head">{t('ana.ruledOut')}</h3>
+          <ul className="ana-list">
+            {answer.ruled_out.map((r, i) => (
+              <li key={i}>
+                <strong>{/[.!?…]$/.test(r.explanation.trim()) ? r.explanation : `${r.explanation}.`}</strong> {r.why} {chips(r.evidence)}
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+      {answer.unverified.length > 0 && (
+        <section>
+          <h3 className="ana-head">{t('ana.unverified')}</h3>
+          <ul className="ana-list">
+            {answer.unverified.map((u, i) => (
+              <li key={i}>{u}</li>
+            ))}
+          </ul>
+        </section>
+      )}
+      {answer.next_step && (
+        <section>
+          <h3 className="ana-head">{t('ana.nextStep')}</h3>
+          <p>{answer.next_step}</p>
+        </section>
+      )}
+    </article>
+  );
+}

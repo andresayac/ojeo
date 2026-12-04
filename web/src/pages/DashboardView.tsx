@@ -898,6 +898,7 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
                 conversation={chatId}
                 usage={aiUsage}
                 context={chatContext}
+                locale={dash.locale}
                 selection={selection ? selectionLabel(selection) : null}
                 onClearSelection={clearSelection}
                 onChange={showChange}

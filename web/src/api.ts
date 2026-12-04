@@ -98,6 +98,37 @@ export interface FrameSelection {
   path: { node: number; tag: string; current: boolean }[];
 }
 
+/** An analysis answer: conclusion, findings with their evidence and confidence, and charts. */
+export interface AnalysisAnswer {
+  conclusion: string;
+  findings: { text: string; confidence: 'confirmed' | 'likely' | 'inconclusive'; evidence: string[] }[];
+  ruled_out: { explanation: string; why: string; evidence: string[] }[];
+  unverified: string[];
+  next_step: string;
+  visuals: {
+    evidence: string;
+    kind: 'table' | 'bar' | 'line';
+    title: string;
+    x: string;
+    y: string[];
+    columns?: string[];
+    where?: string[];
+    sort_by?: string;
+    order?: 'desc' | 'asc';
+    limit?: number;
+  }[];
+}
+
+/** A query result an analysis cites (E1, E2…). */
+export interface Evidence {
+  id: string;
+  tool: string;
+  input: Record<string, unknown>;
+  columns: { name: string; type: string }[];
+  rows: unknown[][];
+  truncated: boolean;
+}
+
 /** A change made by touching the dashboard, without AI. */
 export type TouchEdit =
   | { op: 'text'; node: number; text: string }
@@ -208,12 +239,16 @@ export type ChatItem =
   | { kind: 'user'; turn: number; text: string }
   | { kind: 'text'; turn: number; text: string }
   | { kind: 'progress'; turn: number; text: string }
-  | { kind: 'tool'; turn: number; id: string; name: string; ok: boolean | null }
+  | { kind: 'tool'; turn: number; id: string; name: string; ok: boolean | null; evidence?: string }
+  | { kind: 'analysis'; turn: number; answer: AnalysisAnswer }
   | ({ kind: 'change'; turn: number; undoable: boolean; undone: boolean } & ChatChange);
+
+export type ConversationMode = 'build' | 'analysis';
 
 export interface Conversation {
   id: string;
   title: string;
+  mode: ConversationMode;
   dashboard: string | null;
   running: boolean;
   items: ChatItem[];
@@ -226,7 +261,8 @@ export type ChatEvent =
   | { type: 'text'; delta: string }
   | { type: 'progress'; delta: string }
   | { type: 'tool'; id: string; name: string }
-  | { type: 'tool_done'; id: string; ok: boolean }
+  | { type: 'tool_done'; id: string; ok: boolean; evidence?: string }
+  | { type: 'analysis'; answer: AnalysisAnswer }
   | ({ type: 'change' } & ChatChange)
   | { type: 'usage'; used_usd: number; limit_usd: number }
   | { type: 'notice'; code: string; message: string }
@@ -354,11 +390,12 @@ async function readEvents(res: Response, onEvent: (e: ChatEvent) => void) {
 export const chat = {
   status: () => request<AiUsage>('GET', '/api/ai/status'),
   list: (dashboard?: string) =>
-    request<{ conversations: { id: string; title: string; dashboard: string | null; updated_at: string }[] }>(
+    request<{ conversations: { id: string; title: string; dashboard: string | null; mode: ConversationMode; updated_at: string }[] }>(
       'GET',
       `/api/chat${dashboard ? `?dashboard=${enc(dashboard)}` : ''}`,
     ),
-  create: (dashboard?: string) => request<{ id: string }>('POST', '/api/chat', dashboard ? { dashboard } : {}),
+  create: (dashboard?: string, mode: ConversationMode = 'build') => request<{ id: string }>('POST', '/api/chat', { ...(dashboard ? { dashboard } : {}), mode }),
+  evidence: (id: string, evidence: string) => request<Evidence>('GET', `/api/chat/${enc(id)}/evidence/${enc(evidence)}`),
   get: (id: string) => request<Conversation>('GET', `/api/chat/${enc(id)}`),
   remove: (id: string) => request<{ ok: true }>('DELETE', `/api/chat/${enc(id)}`),
   undo: (id: string, turn: number, dashboard: string) => request<{ dashboard: string; version: number }>('POST', `/api/chat/${enc(id)}/undo`, { turn, dashboard }),
