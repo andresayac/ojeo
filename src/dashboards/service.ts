@@ -3,7 +3,7 @@ import type { Principal } from '../auth.js';
 import { UserError } from '../errors.js';
 import type { PluginRegistry } from '../plugins.js';
 import { DATE_PRESETS, DATE_RANGE_FIELDS, isIsoDate, resolveDateRange, todayIn, type DatePreset, type DateRange } from '../shared/template.js';
-import { teamCurrency, Workspace, type Services } from '../workspace.js';
+import { teamRegion, Workspace, type Region, type Services } from '../workspace.js';
 import { applyTouchEdit, lookWithoutDefaults, type TouchEdit } from './touch.js';
 import { diffDashboards } from './diff.js';
 
@@ -512,9 +512,10 @@ export class Dashboards {
     return this.save({ name, doc: { ...current.doc, html }, source: 'web' });
   }
 
-  /** The currency of a page's money formats: its own, the team's, or the installation's. */
-  async currencyOf(doc: Pick<DashboardDoc, 'currency'>): Promise<string> {
-    return doc.currency ?? (await teamCurrency(this.#s, this.#who.teamId));
+  /** The team's regional settings, with the page's own currency when it sets one. */
+  async regionOf(doc: Pick<DashboardDoc, 'currency'>): Promise<Region> {
+    const region = await teamRegion(this.#s, this.#who.teamId);
+    return doc.currency ? { ...region, currency: doc.currency } : region;
   }
 
   /** Makes the latest draft the published version, for the owner only or for the whole team. */
@@ -541,8 +542,9 @@ export class Dashboards {
    * Resolves the filters from query values. Date range: <filter>=<preset>, or
    * custom with <filter>.from / <filter>.to. List: <filter>=<value>, repeated.
    */
-  resolveFilters(doc: DashboardDoc, values: FilterValues): Record<string, DateRange | string[]> {
-    const today = todayIn(this.#s.timeZone);
+  async resolveFilters(doc: DashboardDoc, values: FilterValues): Promise<Record<string, DateRange | string[]>> {
+    // "Today" where the team works.
+    const today = todayIn((await teamRegion(this.#s, this.#who.teamId)).timeZone);
     const out: Record<string, DateRange | string[]> = {};
     const first = (key: string) => {
       const v = values[key];
@@ -591,7 +593,7 @@ export class Dashboards {
     options: { fresh?: boolean; tab?: string | undefined } = {},
   ) {
     const dashboard = await this.get(name, kind);
-    const filters = this.resolveFilters(dashboard.doc, values);
+    const filters = await this.resolveFilters(dashboard.doc, values);
     // With tabs, only the data the active tab shows is loaded.
     const needed = sourcesForTab(dashboard.doc, options.tab);
     const entries = Object.entries(dashboard.doc.data ?? {}).filter(([source]) => !needed || needed.has(source));
@@ -623,7 +625,7 @@ export class Dashboards {
     const dashboard = await this.get(name, kind);
     const entry = dashboard.doc.data?.[source];
     if (!entry) throw new UserError(`This dashboard has no data source "${source}".`, 'not_found', 'dashboard.no_source', { p1: source });
-    const filters = this.resolveFilters(dashboard.doc, values);
+    const filters = await this.resolveFilters(dashboard.doc, values);
     const result = await this.#ws.datasetRows(entry.dataset, this.#bind(entry.params, filters), signal);
     return { label: entry.label ?? source, ...result };
   }
@@ -649,7 +651,7 @@ export class Dashboards {
         throw new UserError(`The detail list "${drillName}" cannot be filtered by "${key}". Its inputs: ${entry.inputs.join(', ') || 'none'}.`, 'invalid', 'dashboard.drill_input', { p1: drillName, p2: key, p3: entry.inputs.join(', ') || 'none' });
       }
     }
-    const filters = this.resolveFilters(dashboard.doc, values);
+    const filters = await this.resolveFilters(dashboard.doc, values);
     const params = { ...this.#bind(entry.params, filters), ...inputs };
     const result = await this.#ws.datasetRows(entry.dataset, params, signal, { limit: options.limit ?? DRILL_ROW_LIMIT });
     return { label: entry.label ?? drillName, headers: entry.headers ?? {}, ...result };

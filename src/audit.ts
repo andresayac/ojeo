@@ -85,7 +85,7 @@ const ADMIN_ACTIONS: [method: string, pattern: string, action: string][] = [
   ['PUT', '/api/admin/teams/:org/:team/connections/:name', 'connection.update'],
   ['DELETE', '/api/admin/teams/:org/:team/connections/:name', 'connection.delete'],
   ['PUT', '/api/admin/teams/:org/:team/plugins/:plugin', 'plugin.enable'],
-  ['PUT', '/api/admin/teams/:org/:team/currency', 'team.currency'],
+  ['PUT', '/api/admin/teams/:org/:team/region', 'team.region'],
   ['DELETE', '/api/admin/teams/:org/:team/plugins/:plugin', 'plugin.disable'],
   ['POST', '/api/admin/teams/:org/:team/guides', 'guide.create'],
   ['PUT', '/api/admin/teams/:org/:team/guides/:name', 'guide.update'],

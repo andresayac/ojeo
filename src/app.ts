@@ -41,7 +41,9 @@ export const API_BODY_LIMIT = 1024 * 1024;
 const UPLOAD_PATH = /^\/api\/chat\/[^/]+\/files$/;
 
 /** HTTP entry point: the MCP endpoint (personal tokens), the web API (sessions), the web app and the dashboard frame. */
-export function createApp(services: McpServices, options: AppOptions) {
+export function createApp(input: McpServices, options: AppOptions) {
+  // Teams that set no number and date format of their own read them as the installation does.
+  const services: McpServices = { ...input, locale: input.locale ?? options.locale };
   const app = new Hono();
   const local = ['127.0.0.1', 'localhost', '::1'].includes(options.host);
   // DNS rebinding protection for everything; browser Origin checks only for

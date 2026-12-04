@@ -53,7 +53,7 @@ import { setCertified, teamDataset, teamDatasets } from '../catalog.js';
 import { adminAction, audit, listAudit, redact } from '../audit.js';
 import { invitationMail, trySend, type Mailer } from '../mail.js';
 import { body, fail, str, type ApiApp, type Ctx } from './common.js';
-import { DEFAULT_CURRENCY, isCurrency } from '../shared/template.js';
+import { canonicalLocale, DEFAULT_CURRENCY, isCurrency, isTimeZone } from '../shared/template.js';
 
 /**
  * Administration API. Installation admins manage organizations and people,
@@ -404,24 +404,40 @@ export function adminRoutes(app: ApiApp, services: PlatformServices, options: Ad
         datasets: await teamDatasets(db, team.id),
         invitations: await listInvitations(db, { teamId: team.id }),
         mail: Boolean(options.mailer),
-        currency: (await db.query<{ currency: string | null }>('SELECT currency FROM teams WHERE id = $1', [team.id]))[0]?.currency ?? null,
-        default_currency: services.currency ?? DEFAULT_CURRENCY,
+        region: (
+          await db.query<{ currency: string | null; time_zone: string | null; locale: string | null }>(
+            'SELECT currency, time_zone, locale FROM teams WHERE id = $1',
+            [team.id],
+          )
+        )[0] ?? { currency: null, time_zone: null, locale: null },
+        region_defaults: { currency: services.currency ?? DEFAULT_CURRENCY, time_zone: services.timeZone, locale: options.locale },
       });
     }),
   );
 
-  // The team's currency for money figures; empty: the installation's.
+  // Where the team works: the currency of its money, its "today" and how its numbers and dates read.
+  // Each field left empty takes the installation's.
   app.put(
-    '/api/admin/teams/:org/:team/currency',
+    '/api/admin/teams/:org/:team/region',
     guarded(async (c, s) => {
       const team = await managedTeam(c, s.userId);
-      const raw = (await body(c))['currency'];
-      const currency = typeof raw === 'string' && raw.trim() ? raw.trim().toUpperCase() : null;
+      const b = await body(c);
+      const text = (key: string) => (typeof b[key] === 'string' && (b[key] as string).trim() ? (b[key] as string).trim() : null);
+      const currency = text('currency')?.toUpperCase() ?? null;
+      const timeZone = text('time_zone');
+      const rawLocale = text('locale');
+      const locale = rawLocale === null ? null : canonicalLocale(rawLocale);
       if (currency !== null && !isCurrency(currency)) {
         throw new UserError('Use an ISO 4217 currency code, such as EUR, USD, COP or MXN.', 'invalid', 'team.currency_invalid');
       }
-      await db.query('UPDATE teams SET currency = $2 WHERE id = $1', [team.id, currency]);
-      return c.json({ currency });
+      if (timeZone !== null && !isTimeZone(timeZone)) {
+        throw new UserError('Use a time zone such as America/Bogota or Europe/Madrid.', 'invalid', 'team.time_zone_invalid');
+      }
+      if (rawLocale !== null && !locale) {
+        throw new UserError('Use a language and country code such as es-CO, es-ES or en-US.', 'invalid', 'team.locale_invalid');
+      }
+      await db.query('UPDATE teams SET currency = $2, time_zone = $3, locale = $4 WHERE id = $1', [team.id, currency, timeZone, locale]);
+      return c.json({ currency, time_zone: timeZone, locale });
     }),
   );
 

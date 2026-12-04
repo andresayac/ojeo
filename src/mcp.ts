@@ -87,7 +87,7 @@ export function buildMcpServer(services: McpServices, who: Principal, options: {
     {
       title: 'Your team and what you can use',
       description:
-        "Who you are acting as and what you can use: your team, your role, the database connections with the databases each one may read, the saved datasets, the team's guides and its currency (of the money formats). Call this first.",
+        "Who you are acting as and what you can use: your team, your role, the database connections with the databases each one may read, the saved datasets, the team's guides and where it works (currency of the money formats, time zone of \"today\", number and date format). Call this first.",
       inputSchema: z.object({}),
       annotations: read,
     },

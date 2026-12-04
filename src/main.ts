@@ -23,6 +23,7 @@ const { app, close } = createApp(
     timeZone: config.timeZone,
     publicUrl: config.publicUrl,
     currency: config.currency,
+    locale: config.locale,
   },
   {
     host: config.host,

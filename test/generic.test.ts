@@ -4,6 +4,7 @@ import { createApp } from '../src/app.js';
 import { authenticate } from '../src/auth.js';
 import { Dashboards } from '../src/dashboards/service.js';
 import { Workspace } from '../src/workspace.js';
+import { todayIn } from '../src/shared/template.js';
 import { buildWorld, DATASET, PASSWORD, sampleDashboard, type World } from './helpers.js';
 
 /** Settings that depend on the business, not on the platform: currency and how periods compare. */
@@ -51,13 +52,19 @@ afterAll(async () => {
 describe('currency', () => {
   it('is the installation\'s until a team lead sets the team\'s', async () => {
     const before = await req('GET', '/api/admin/teams/demo/spain', undefined, ana);
-    expect(before.json).toMatchObject({ currency: null, default_currency: 'USD' });
+    expect(before.json).toMatchObject({
+      region: { currency: null, time_zone: null, locale: null },
+      region_defaults: { currency: 'USD', time_zone: 'Europe/Madrid', locale: 'en-US' },
+    });
     expect((await req('GET', '/api/dashboards/sales', undefined, ana)).json.currency).toBe('USD');
 
-    expect(await req('PUT', '/api/admin/teams/demo/spain/currency', { currency: 'euro' }, ana)).toMatchObject({ status: 400, json: { code: 'team.currency_invalid' } });
-    expect(await req('PUT', '/api/admin/teams/demo/spain/currency', { currency: 'eur' }, ana)).toMatchObject({ status: 200, json: { currency: 'EUR' } });
+    expect(await req('PUT', '/api/admin/teams/demo/spain/region', { currency: 'euro' }, ana)).toMatchObject({ status: 400, json: { code: 'team.currency_invalid' } });
+    expect(await req('PUT', '/api/admin/teams/demo/spain/region', { currency: 'eur' }, ana)).toMatchObject({
+      status: 200,
+      json: { currency: 'EUR', time_zone: null, locale: null },
+    });
     const luis = await signIn('luis@demo.com');
-    expect((await req('PUT', '/api/admin/teams/demo/spain/currency', { currency: 'GBP' }, luis)).status).toBe(404);
+    expect((await req('PUT', '/api/admin/teams/demo/spain/region', { currency: 'GBP' }, luis)).status).toBe(404);
 
     expect((await req('GET', '/api/dashboards/sales', undefined, ana)).json.currency).toBe('EUR');
     const who = (await authenticate(world.db, world.tokens.anaSpain))!;
@@ -66,7 +73,7 @@ describe('currency', () => {
     const eva = (await authenticate(world.db, world.tokens.evaColombia))!;
     expect((await new Workspace(world.services, eva).info()).currency).toBe('USD');
     const log = await req('GET', '/api/admin/teams/demo/spain/audit', undefined, ana);
-    expect(log.json.entries[0]).toMatchObject({ action: 'team.currency', details: { currency: 'eur' } });
+    expect(log.json.entries[0]).toMatchObject({ action: 'team.region', details: { currency: 'eur' } });
   });
 
   it('can be set by a dashboard for its own money figures', async () => {
@@ -76,7 +83,7 @@ describe('currency', () => {
     expect((await req('GET', '/api/dashboards/pesos?version=draft', undefined, ana)).json.currency).toBe('COP');
     await expect(boards.save({ name: 'bad', doc: { ...sampleDashboard(), currency: 'cop' }, source: 'mcp' })).rejects.toThrow(/ISO 4217/);
     // Back to the team's currency.
-    expect(await req('PUT', '/api/admin/teams/demo/spain/currency', { currency: '' }, ana)).toMatchObject({ status: 200, json: { currency: null } });
+    expect(await req('PUT', '/api/admin/teams/demo/spain/region', { currency: '' }, ana)).toMatchObject({ status: 200, json: { currency: null } });
     expect((await req('GET', '/api/dashboards/sales', undefined, ana)).json.currency).toBe('USD');
   });
 });
@@ -103,5 +110,25 @@ describe('comparing periods', () => {
         source: 'mcp',
       }),
     ).rejects.toThrow(/compare/);
+  });
+});
+
+describe('where a team works', () => {
+  it('sets its "today" and how its numbers and dates read', async () => {
+    expect(await req('PUT', '/api/admin/teams/demo/spain/region', { time_zone: 'Mars/Olympus' }, ana)).toMatchObject({ status: 400, json: { code: 'team.time_zone_invalid' } });
+    expect(await req('PUT', '/api/admin/teams/demo/spain/region', { locale: 'not a locale!' }, ana)).toMatchObject({ status: 400, json: { code: 'team.locale_invalid' } });
+    // A time zone far from the installation's, where the date is often another one.
+    const r = await req('PUT', '/api/admin/teams/demo/spain/region', { time_zone: 'Pacific/Kiritimati', locale: 'es-co', currency: 'COP' }, ana);
+    expect(r).toMatchObject({ status: 200, json: { currency: 'COP', time_zone: 'Pacific/Kiritimati', locale: 'es-CO' } });
+    const dash = await req('GET', '/api/dashboards/sales', undefined, ana);
+    expect(dash.json).toMatchObject({ locale: 'es-CO', currency: 'COP' });
+    const data = await req('GET', '/api/dashboards/sales/data?period=today', undefined, ana);
+    expect(data.json.filters.period.from).toBe(todayIn('Pacific/Kiritimati'));
+    const who = (await authenticate(world.db, world.tokens.anaSpain))!;
+    expect(await new Workspace(world.services, who).info()).toMatchObject({ currency: 'COP', time_zone: 'Pacific/Kiritimati', locale: 'es-CO' });
+    // Another team keeps the installation's.
+    const eva = (await authenticate(world.db, world.tokens.evaColombia))!;
+    expect(await new Workspace(world.services, eva).info()).toMatchObject({ time_zone: 'Europe/Madrid' });
+    await req('PUT', '/api/admin/teams/demo/spain/region', {}, ana);
   });
 });

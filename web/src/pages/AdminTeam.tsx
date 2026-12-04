@@ -10,22 +10,59 @@ import { AuditLog } from './AdminAudit';
 
 const ROLES: Role[] = ['lead', 'editor', 'viewer'];
 /** Offered while typing; any ISO 4217 code works. */
-const COMMON_CURRENCIES = ['USD', 'EUR', 'GBP', 'MXN', 'COP', 'PEN', 'CLP', 'ARS', 'BRL', 'PYG', 'UYU', 'CAD', 'AUD', 'CHF', 'JPY', 'CNY', 'INR'];
+const COMMON_CURRENCIES = ['USD', 'EUR', 'GBP', 'MXN', 'COP', 'PEN', 'CLP', 'ARS', 'BRL', 'PYG', 'UYU', 'BOB', 'CAD', 'AUD', 'CHF', 'JPY', 'CNY', 'INR'];
+const COMMON_LOCALES = ['es-ES', 'es-CO', 'es-MX', 'es-PE', 'es-AR', 'es-CL', 'es-PY', 'es-UY', 'es-EC', 'es-US', 'en-US', 'en-GB', 'pt-BR', 'pt-PT', 'fr-FR', 'de-DE', 'it-IT'];
+const TIME_ZONES: string[] = (() => {
+  try {
+    return (Intl as unknown as { supportedValuesOf(key: string): string[] }).supportedValuesOf('timeZone');
+  } catch {
+    return ['UTC', 'Europe/Madrid', 'America/Bogota', 'America/Lima', 'America/Mexico_City', 'America/Asuncion'];
+  }
+})();
 
-/** The currency of the team's money figures; dashboards can still set their own. */
-function TeamCurrency({ team, data, reload }: { team: string; data: TeamAdmin; reload: () => Promise<void> | void }) {
-  const [value, setValue] = useState(data.currency ?? '');
+/** How a figure, a date and "today" read with some regional settings, or null when they are not valid yet. */
+function regionExample(currency: string, timeZone: string, locale: string): string | null {
+  try {
+    const money = new Intl.NumberFormat(locale, { style: 'currency', currency }).format(1234567.891);
+    const date = new Intl.DateTimeFormat(locale, { day: 'numeric', month: 'short', year: 'numeric', timeZone }).format(new Date());
+    const time = new Intl.DateTimeFormat(locale, { hour: '2-digit', minute: '2-digit', timeZone }).format(new Date());
+    return t('team.region.example', { money, date, time });
+  } catch {
+    return null;
+  }
+}
+
+function localeName(code: string): string {
+  try {
+    return new Intl.DisplayNames([currentLanguage()], { type: 'language' }).of(code) ?? code;
+  } catch {
+    return code;
+  }
+}
+
+/** Where the team works: the currency of its money, its "today" and how its numbers and dates read. */
+function TeamRegionForm({ team, data, reload }: { team: string; data: TeamAdmin; reload: () => Promise<void> | void }) {
+  const [currency, setCurrency] = useState(data.region.currency ?? '');
+  const [timeZone, setTimeZone] = useState(data.region.time_zone ?? '');
+  const [locale, setLocale] = useState(data.region.locale ?? '');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [saved, setSaved] = useState(false);
-  const wanted = value.trim().toUpperCase();
+  const d = data.region_defaults;
+  const wanted = { currency: currency.trim().toUpperCase() || null, time_zone: timeZone.trim() || null, locale: locale.trim() || null };
+  const changed = wanted.currency !== data.region.currency || wanted.time_zone !== data.region.time_zone || wanted.locale !== data.region.locale;
+  const example = regionExample(wanted.currency ?? d.currency, wanted.time_zone ?? d.time_zone, wanted.locale ?? d.locale);
+  const edit = (set: (v: string) => void) => (e: { target: { value: string } }) => {
+    set(e.target.value);
+    setSaved(false);
+  };
   const save = async (e: FormEvent) => {
     e.preventDefault();
     setBusy(true);
     setError('');
     setSaved(false);
     try {
-      await admin.setTeamCurrency(team, wanted || null);
+      await admin.setTeamRegion(team, wanted);
       await reload();
       setSaved(true);
     } catch (err) {
@@ -35,37 +72,50 @@ function TeamCurrency({ team, data, reload }: { team: string; data: TeamAdmin; r
     }
   };
   return (
-    <form className="team-currency" onSubmit={(e) => void save(e)}>
-      <label className="field inline">
-        <span>{t('team.currency.label')}</span>
-        <input
-          value={value}
-          onChange={(e) => {
-            setValue(e.target.value);
-            setSaved(false);
-          }}
-          list="team-currencies"
-          maxLength={3}
-          size={5}
-          placeholder={data.default_currency}
-          aria-describedby="team-currency-hint"
-        />
-      </label>
+    <form className="team-region" onSubmit={(e) => void save(e)} aria-label={t('team.region.title')}>
+      <div className="team-region-fields">
+        <label className="field">
+          <span>{t('team.currency.label')}</span>
+          <input value={currency} onChange={edit(setCurrency)} list="team-currencies" maxLength={3} placeholder={d.currency} className="code" />
+        </label>
+        <label className="field">
+          <span>{t('team.region.timeZone')}</span>
+          <input value={timeZone} onChange={edit(setTimeZone)} list="team-time-zones" placeholder={d.time_zone} />
+        </label>
+        <label className="field">
+          <span>{t('team.region.locale')}</span>
+          <input value={locale} onChange={edit(setLocale)} list="team-locales" placeholder={d.locale} />
+        </label>
+        <button type="submit" className="btn btn-small" disabled={busy || !changed}>
+          {t('team.currency.save')}
+        </button>
+      </div>
       <datalist id="team-currencies">
         {COMMON_CURRENCIES.map((c) => (
           <option key={c} value={c} />
         ))}
       </datalist>
-      <button type="submit" className="btn btn-small" disabled={busy || wanted === (data.currency ?? '')}>
-        {t('team.currency.save')}
-      </button>
-      <span id="team-currency-hint" className="muted small">
-        {saved ? t('team.currency.saved') : wanted ? t('team.currency.hint') : t('team.currency.default', { code: data.default_currency })}
-      </span>
+      <datalist id="team-time-zones">
+        {TIME_ZONES.map((z) => (
+          <option key={z} value={z} />
+        ))}
+      </datalist>
+      <datalist id="team-locales">
+        {COMMON_LOCALES.map((l) => (
+          <option key={l} value={l}>
+            {localeName(l)}
+          </option>
+        ))}
+      </datalist>
+      <p className="small" role="status">
+        {saved ? t('team.region.saved') : example ? example : t('team.region.invalid')}
+      </p>
+      <p className="muted small">{t('team.region.hint')}</p>
       <ErrorText>{error}</ErrorText>
     </form>
   );
 }
+
 const TABS = ['members', 'areas', 'connections', 'datasets', 'plugins', 'guides', 'activity'] as const;
 type Tab = (typeof TABS)[number];
 
@@ -100,7 +150,7 @@ export function AdminTeam({ team, me, onChanged }: { team: string; me: Me; onCha
           <h1>{data.name}</h1>
           <p className="muted">{t('team.subtitle', { organization: data.organization.name })}</p>
           <AssistantUsage usage={data.ai} />
-          <TeamCurrency team={team} data={data} reload={reload} />
+          <TeamRegionForm team={team} data={data} reload={reload} />
         </div>
       </div>
       <div className="seg" role="tablist" aria-label={t('team.sections')}>

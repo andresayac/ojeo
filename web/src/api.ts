@@ -200,6 +200,12 @@ export interface Delivery {
   expires_at: string;
 }
 
+export interface TeamRegion {
+  currency: string | null;
+  time_zone: string | null;
+  locale: string | null;
+}
+
 export interface TeamAdmin {
   id: string;
   name: string;
@@ -222,9 +228,9 @@ export interface TeamAdmin {
   }[];
   plugins: { name: string; title: string; description: string; version: string; builtin: boolean; enabled: boolean; components: string[] }[];
   ai: AiUsage;
-  /** The team's own currency; null: the installation's (default_currency). */
-  currency: string | null;
-  default_currency: string;
+  /** Where the team works; each null field takes the installation's (region_defaults). */
+  region: TeamRegion;
+  region_defaults: { currency: string; time_zone: string; locale: string };
   guides: { name: string; description: string; size: number; updated_at: string; updated_by: string | null }[];
   datasets: TeamDataset[];
 }
@@ -491,8 +497,8 @@ export const admin = {
   testConnection: (team: string, name: string) =>
     request<{ ok: true; missing: string[]; extra: string[] }>('POST', `${teamPath(team)}/connections/${enc(name)}/test`, {}),
   deleteConnection: (team: string, name: string) => request<{ ok: true }>('DELETE', `${teamPath(team)}/connections/${enc(name)}`),
-  /** The team's currency for money figures; null: the installation's. */
-  setTeamCurrency: (team: string, currency: string | null) => request<{ currency: string | null }>('PUT', `${teamPath(team)}/currency`, { currency }),
+  /** Where the team works: currency, time zone and number and date format; empty fields take the installation's. */
+  setTeamRegion: (team: string, region: TeamRegion) => request<TeamRegion>('PUT', `${teamPath(team)}/region`, region),
   setPlugin: (team: string, plugin: string, enabled: boolean) =>
     request<{ ok: true }>(enabled ? 'PUT' : 'DELETE', `${teamPath(team)}/plugins/${enc(plugin)}`),
   dataset: (team: string, name: string) => request<TeamDatasetDetail>('GET', `${teamPath(team)}/datasets/${enc(name)}`),

@@ -208,13 +208,15 @@ export function apiRoutes(root: Hono, services: McpServices, options: ApiOptions
     if (ctx.error) return ctx.error;
     try {
       const dashboard = await ctx.dashboards.get(c.req.param('name'), versionOf(c.req.query('version')));
+      const region = await ctx.dashboards.regionOf(dashboard.doc);
       return c.json({
         ...dashboard,
         // The page as the frame draws it: every element numbered, so a selection can name it.
         frame_html: numberNodes(dashboard.doc.html),
         frame_plugins: await ctx.dashboards.pluginScripts(),
-        locale: options.locale,
-        currency: await ctx.dashboards.currencyOf(dashboard.doc),
+        // Numbers, dates and money as the team reads them.
+        locale: region.locale,
+        currency: region.currency,
       });
     } catch (err) {
       return fail(c, err);
@@ -243,8 +245,8 @@ export function apiRoutes(root: Hono, services: McpServices, options: ApiOptions
     };
   };
 
-  const csvResponse = (c: Ctx, file: string, columns: { name: string }[], rows: unknown[][], truncated: boolean) =>
-    c.body(toCsv(columns, rows, options.locale), 200, {
+  const csvResponse = (c: Ctx, file: string, columns: { name: string }[], rows: unknown[][], truncated: boolean, locale = options.locale) =>
+    c.body(toCsv(columns, rows, locale), 200, {
       'content-type': 'text/csv; charset=utf-8',
       'content-disposition': `attachment; filename="${file}"`,
       'cache-control': 'no-store',
@@ -270,7 +272,8 @@ export function apiRoutes(root: Hono, services: McpServices, options: ApiOptions
     try {
       const name = c.req.param('name');
       const r = await ctx.dashboards.sourceRows(name, q.kind, q.values, c.req.param('source'), c.req.raw.signal);
-      return csvResponse(c, csvFileName(name, r.label, new Date().toISOString().slice(0, 10)), r.columns, r.rows, r.truncated);
+      const { locale } = await ctx.dashboards.regionOf({});
+      return csvResponse(c, csvFileName(name, r.label, new Date().toISOString().slice(0, 10)), r.columns, r.rows, r.truncated, locale);
     } catch (err) {
       return fail(c, err);
     }
@@ -302,7 +305,8 @@ export function apiRoutes(root: Hono, services: McpServices, options: ApiOptions
       const name = c.req.param('name');
       const r = await ctx.dashboards.drill(name, q.kind, q.values, c.req.param('drill'), q.inputs, c.req.raw.signal, { limit: 5_000 });
       const columns = r.columns.map((col) => ({ name: r.headers[col.name] ?? col.name }));
-      return csvResponse(c, csvFileName(name, r.label, new Date().toISOString().slice(0, 10)), columns, r.rows, r.truncated);
+      const { locale } = await ctx.dashboards.regionOf({});
+      return csvResponse(c, csvFileName(name, r.label, new Date().toISOString().slice(0, 10)), columns, r.rows, r.truncated, locale);
     } catch (err) {
       return fail(c, err);
     }

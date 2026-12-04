@@ -20,14 +20,31 @@ import { checkReadOnlySql } from './sql-guard.js';
 export interface Services {
   db: Db;
   pool: ConnectorPool;
-  /** The installation's currency, for teams that set none. Default USD. */
+  /** The installation's regional settings, for teams that set none. */
   currency?: string | undefined;
+  timeZone?: string | undefined;
+  locale?: string | undefined;
 }
 
-/** A team's currency: its own, or the installation's. */
-export async function teamCurrency(s: Services, teamId: string): Promise<string> {
-  const rows = await s.db.query<{ currency: string | null }>('SELECT currency FROM teams WHERE id = $1', [teamId]);
-  return rows[0]?.currency ?? s.currency ?? DEFAULT_CURRENCY;
+/** Where a team works: the currency of its money, its "today" and how its numbers and dates read. */
+export interface Region {
+  currency: string;
+  timeZone: string;
+  locale: string;
+}
+
+/** A team's regional settings: its own, or the installation's. */
+export async function teamRegion(s: Services, teamId: string): Promise<Region> {
+  const rows = await s.db.query<{ currency: string | null; time_zone: string | null; locale: string | null }>(
+    'SELECT currency, time_zone, locale FROM teams WHERE id = $1',
+    [teamId],
+  );
+  const r = rows[0];
+  return {
+    currency: r?.currency ?? s.currency ?? DEFAULT_CURRENCY,
+    timeZone: r?.time_zone ?? s.timeZone ?? 'UTC',
+    locale: r?.locale ?? s.locale ?? 'en-US',
+  };
 }
 
 export const TOOL_ROW_LIMIT = { default: 200, max: 2_000 };
@@ -195,7 +212,10 @@ export class Workspace {
       })),
       datasets,
       guides: await listGuides(this.#s.db, this.who.teamId),
-      currency: await teamCurrency(this.#s, this.who.teamId),
+      ...(await (async () => {
+        const region = await teamRegion(this.#s, this.who.teamId);
+        return { currency: region.currency, time_zone: region.timeZone, locale: region.locale };
+      })()),
     };
   }
 

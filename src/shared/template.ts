@@ -385,6 +385,28 @@ export const EMPTY_VALUE = '–';
 /** The currency when nothing else says one. */
 export const DEFAULT_CURRENCY = 'USD';
 
+/** An IANA time zone this runtime knows, such as America/Bogota. */
+export function isTimeZone(value: unknown): value is string {
+  if (typeof value !== 'string' || !value || value.length > 64) return false;
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: value });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** A locale this runtime formats numbers and dates in, in its canonical form (es-CO, en-US), or null. */
+export function canonicalLocale(value: unknown): string | null {
+  if (typeof value !== 'string' || !value || value.length > 35) return null;
+  try {
+    const [canonical] = Intl.getCanonicalLocales(value);
+    return canonical && Intl.NumberFormat.supportedLocalesOf([canonical]).length ? canonical : null;
+  } catch {
+    return null;
+  }
+}
+
 /** An ISO 4217 currency code this runtime can format, such as EUR, COP or MXN. */
 export function isCurrency(value: unknown): value is string {
   if (typeof value !== 'string' || !/^[A-Z]{3}$/.test(value)) return false;
