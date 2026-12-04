@@ -30,8 +30,7 @@ export function useTheme() {
     document.documentElement.dataset['theme'] = resolved;
   }, [resolved]);
 
-  const cycle = () => {
-    const next: ThemeChoice = choice === 'system' ? 'light' : choice === 'light' ? 'dark' : 'system';
+  const set = (next: ThemeChoice) => {
     setChoice(next);
     try {
       if (next === 'system') localStorage.removeItem(KEY);
@@ -41,5 +40,5 @@ export function useTheme() {
     }
   };
 
-  return { choice, resolved, cycle };
+  return { choice, resolved, set };
 }

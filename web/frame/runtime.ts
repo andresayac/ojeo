@@ -7,7 +7,7 @@
  * selection mode it also tells the parent what the person clicked
  * ({type:'select'}): which numbered element of the page, and the data it shows.
  */
-import '@fontsource-variable/inter';
+import '@fontsource-variable/geist/index.css';
 import '@fontsource/space-grotesk/500.css';
 import '@fontsource/space-grotesk/600.css';
 import './frame.css';

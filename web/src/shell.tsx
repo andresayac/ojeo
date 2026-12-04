@@ -1,0 +1,564 @@
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
+import {
+  ChevronsUpDown,
+  Clock,
+  Database,
+  House,
+  LayoutDashboard,
+  LogOut,
+  Menu as MenuIcon,
+  Monitor,
+  Moon,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Plug,
+  Plus,
+  ScanSearch,
+  Search,
+  Settings,
+  Sparkles,
+  Sun,
+  X,
+} from 'lucide-react';
+import { api, chat, type DashboardSummary, type Me } from './api';
+import { currentLanguage, LANGUAGES, pickLanguage, t, type Language, type MessageKey } from './i18n';
+import { Link, navigate } from './router';
+import type { ThemeChoice } from './theme';
+import { Icon, initials, Popover } from './ui';
+
+/** What pages may ask of the frame around them. */
+interface ShellApi {
+  /** Folds the navigation to icons while a page needs the width (the editor). */
+  setCompact(on: boolean): void;
+  /** The dashboards changed (published, created): the navigation counts again. */
+  refreshLibrary(): void;
+}
+
+const ShellContext = createContext<ShellApi>({ setCompact: () => undefined, refreshLibrary: () => undefined });
+export const useShell = () => useContext(ShellContext);
+
+/* Dashboards opened lately, per team, kept in this browser. */
+
+const RECENT_EVENT = 'recent-dashboards';
+const recentKey = (team: string) => `recent:${team}`;
+
+export interface RecentDashboard {
+  name: string;
+  title: string;
+  at: string;
+}
+
+export function recentDashboards(team: string): RecentDashboard[] {
+  try {
+    const raw = JSON.parse(localStorage.getItem(recentKey(team)) ?? '[]') as unknown;
+    return Array.isArray(raw)
+      ? raw.filter((r): r is RecentDashboard => Boolean(r) && typeof r.name === 'string' && typeof r.title === 'string' && typeof r.at === 'string')
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+export function rememberDashboard(team: string, name: string, title: string) {
+  const list = [{ name, title, at: new Date().toISOString() }, ...recentDashboards(team).filter((r) => r.name !== name)].slice(0, 8);
+  try {
+    localStorage.setItem(recentKey(team), JSON.stringify(list));
+  } catch {
+    // Storage blocked: nothing is remembered.
+  }
+  window.dispatchEvent(new Event(RECENT_EVENT));
+}
+
+export function forgetDashboard(team: string, name: string) {
+  try {
+    localStorage.setItem(recentKey(team), JSON.stringify(recentDashboards(team).filter((r) => r.name !== name)));
+  } catch {
+    // Storage blocked.
+  }
+  window.dispatchEvent(new Event(RECENT_EVENT));
+}
+
+function useRecent(team: string | null): RecentDashboard[] {
+  const [list, setList] = useState<RecentDashboard[]>(() => (team ? recentDashboards(team) : []));
+  useEffect(() => {
+    const read = () => setList(team ? recentDashboards(team) : []);
+    read();
+    window.addEventListener(RECENT_EVENT, read);
+    return () => window.removeEventListener(RECENT_EVENT, read);
+  }, [team]);
+  return list;
+}
+
+/** Colour of an area, the same everywhere: the chart palette in order of the area list. */
+export function areaColor(index: number): string {
+  return `var(--chart-${(index % 8) + 1})`;
+}
+
+/** Every dashboard the person can open in the active team: theirs and the team's. */
+export async function loadLibrary(): Promise<DashboardSummary[]> {
+  const [mine, team, shared] = await Promise.all([api.dashboards('mine', ''), api.dashboards('team', ''), api.dashboards('shared', '')]);
+  const all = new Map<string, DashboardSummary>();
+  for (const d of [...mine.dashboards, ...team.dashboards, ...shared.dashboards]) all.set(d.name, d);
+  return [...all.values()];
+}
+
+/** The areas of the active team that have dashboards, in name order, with how many. */
+export function areasOf(list: DashboardSummary[]): { id: string; name: string; count: number }[] {
+  const map = new Map<string, { id: string; name: string; count: number }>();
+  for (const d of list) {
+    if (!d.area) continue;
+    const a = map.get(d.area.id) ?? { id: d.area.id, name: d.area.name, count: 0 };
+    a.count += 1;
+    map.set(d.area.id, a);
+  }
+  return [...map.values()].sort((a, b) => a.name.localeCompare(b.name));
+}
+
+const NAV_KEY = 'nav';
+
+export function Shell(props: {
+  me: Me;
+  team: Me['teams'][number] | null;
+  canAdmin: boolean;
+  path: string;
+  area: string | null;
+  theme: { choice: ThemeChoice; set: (c: ThemeChoice) => void };
+  onSwitchTeam: (id: string) => void;
+  onSignOut: () => void;
+  children: ReactNode;
+}) {
+  const { me, team, canAdmin, path } = props;
+  const [folded, setFolded] = useState(() => {
+    try {
+      return localStorage.getItem(NAV_KEY) === 'rail';
+    } catch {
+      return false;
+    }
+  });
+  const [compact, setCompact] = useState(false);
+  const [drawer, setDrawer] = useState(false);
+  const [palette, setPalette] = useState(false);
+  const [library, setLibrary] = useState<DashboardSummary[]>([]);
+  const [libraryKey, setLibraryKey] = useState(0);
+  const [assistant, setAssistant] = useState(false);
+  const recent = useRecent(team?.id ?? null);
+
+  useEffect(() => {
+    if (!team) return;
+    let live = true;
+    loadLibrary().then(
+      (list) => live && setLibrary(list),
+      () => live && setLibrary([]),
+    );
+    return () => {
+      live = false;
+    };
+  }, [team, libraryKey]);
+
+  useEffect(() => {
+    if (!team) return;
+    chat.status().then(
+      (u) => setAssistant(u.enabled),
+      () => setAssistant(false),
+    );
+  }, [team]);
+
+  // Ctrl+K (⌘K) searches from anywhere.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setPalette((v) => !v);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
+  // Moving to another page closes the drawer on phones.
+  useEffect(() => setDrawer(false), [path, props.area]);
+
+  const shellApi = useMemo<ShellApi>(() => ({ setCompact, refreshLibrary: () => setLibraryKey((n) => n + 1) }), []);
+  const rail = folded || compact;
+  const fold = () => {
+    const next = !folded;
+    setFolded(next);
+    try {
+      localStorage.setItem(NAV_KEY, next ? 'rail' : 'full');
+    } catch {
+      // Storage blocked: the choice lasts for this visit.
+    }
+  };
+
+  const areas = areasOf(library);
+  const known = new Set(library.map((d) => d.name));
+  const recentShown = recent.filter((r) => library.length === 0 || known.has(r.name)).slice(0, 5);
+  const onHome = path === '/';
+  const section = path.startsWith('/admin') ? 'admin' : path.startsWith('/analysis') ? 'analysis' : path === '/new' || path === '/assistant' ? 'new' : path === '/connect' ? 'connect' : 'home';
+
+  const nav = (
+    <nav className="sidebar" aria-label={t('nav.main')} data-rail={rail ? 'true' : undefined}>
+      <div className="sidebar-top">
+        {team ? (
+          <Popover
+            className="team-switch"
+            title={rail ? t('nav.switchTeam') : undefined}
+            align="start"
+            label={
+              <>
+                <span className="team-mark" aria-hidden="true">
+                  {initials(team.organization).slice(0, 1)}
+                </span>
+                <span className="team-names">
+                  <span className="team-name ellipsis">{team.name}</span>
+                  <span className="team-org ellipsis">{team.organization}</span>
+                </span>
+                {me.teams.length > 1 && <Icon icon={ChevronsUpDown} className="team-chevron" />}
+              </>
+            }
+          >
+            {(close) => (
+              <>
+                <p className="menu-label">{t('nav.team')}</p>
+                {me.teams.map((x) => (
+                  <button
+                    key={x.id}
+                    type="button"
+                    role="menuitemradio"
+                    aria-checked={x.id === me.active_team}
+                    className="menu-item"
+                    onClick={() => {
+                      close();
+                      if (x.id !== me.active_team) props.onSwitchTeam(x.id);
+                    }}
+                  >
+                    <span className="team-mark small" aria-hidden="true">
+                      {initials(x.organization).slice(0, 1)}
+                    </span>
+                    <span className="stack-tight">
+                      <span>{x.name}</span>
+                      <span className="muted small">
+                        {x.organization} · {t(`role.${x.role}` as MessageKey)}
+                      </span>
+                    </span>
+                  </button>
+                ))}
+              </>
+            )}
+          </Popover>
+        ) : (
+          <span className="team-switch static">
+            <span className="team-mark" aria-hidden="true">
+              {t('app.name').slice(0, 1)}
+            </span>
+            <span className="team-names">
+              <span className="team-name">{t('app.name')}</span>
+            </span>
+          </span>
+        )}
+        <button type="button" className="btn btn-ghost btn-small btn-icon sidebar-fold" onClick={fold} title={folded ? t('nav.expand') : t('nav.collapse')} aria-label={folded ? t('nav.expand') : t('nav.collapse')}>
+          <Icon icon={folded ? PanelLeftOpen : PanelLeftClose} />
+        </button>
+        <button type="button" className="btn btn-ghost btn-icon sidebar-close" onClick={() => setDrawer(false)} aria-label={t('nav.menuClose')}>
+          <Icon icon={X} />
+        </button>
+      </div>
+
+      {team && (
+        <button type="button" className="nav-search" onClick={() => setPalette(true)} title={rail ? t('nav.search') : undefined}>
+          <Icon icon={Search} />
+          <span className="nav-text">{t('nav.search')}</span>
+          <span className="kbd nav-text">Ctrl K</span>
+        </button>
+      )}
+
+      {team && (
+        <div className="nav-group">
+          <NavLink href="/" icon={House} label={t('nav.home')} current={section === 'home' && onHome && !props.area} rail={rail} />
+          {assistant && <NavLink href="/new" icon={Plus} label={t('nav.new')} current={section === 'new'} rail={rail} />}
+          <NavLink href="/analysis" icon={ScanSearch} label={t('nav.analysis')} current={section === 'analysis'} rail={rail} />
+          {canAdmin && team.role === 'lead' && (
+            <NavLink href={`/admin/t/${team.id}?tab=datasets`} icon={Database} label={t('nav.data')} current={false} rail={rail} />
+          )}
+        </div>
+      )}
+
+      {team && !rail && areas.length > 0 && (
+        <div className="nav-group">
+          <p className="nav-label">{t('nav.areas')}</p>
+          {areas.map((a, i) => (
+            <Link key={a.id} href={`/?area=${encodeURIComponent(a.id)}`} className="nav-item sub" aria-current={onHome && props.area === a.id ? 'page' : undefined}>
+              <span className="area-dot" style={{ background: areaColor(i) }} aria-hidden="true" />
+              <span className="nav-text ellipsis">{a.name}</span>
+              <span className="count">{a.count}</span>
+            </Link>
+          ))}
+        </div>
+      )}
+
+      {team && !rail && recentShown.length > 0 && (
+        <div className="nav-group">
+          <p className="nav-label">{t('nav.recent')}</p>
+          {recentShown.map((r) => {
+            const href = `/d/${encodeURIComponent(r.name)}`;
+            return (
+              <Link key={r.name} href={href} className="nav-item sub" aria-current={path === href ? 'page' : undefined}>
+                <Icon icon={LayoutDashboard} />
+                <span className="nav-text ellipsis">{r.title}</span>
+              </Link>
+            );
+          })}
+        </div>
+      )}
+
+      <div className="sidebar-foot">
+        {canAdmin && <NavLink href="/admin" icon={Settings} label={t('nav.settings')} current={section === 'admin'} rail={rail} />}
+        <Popover
+          className="person"
+          side="above"
+          align="start"
+          title={rail ? me.user.name : undefined}
+          label={
+            <>
+              <span className="avatar small" aria-hidden="true">
+                {initials(me.user.name)}
+              </span>
+              <span className="person-names">
+                <span className="ellipsis">{me.user.name}</span>
+                <span className="muted small ellipsis">{me.user.email}</span>
+              </span>
+            </>
+          }
+        >
+          {(close) => (
+            <>
+              <p className="menu-label">{t('nav.theme')}</p>
+              {(
+                [
+                  ['system', Monitor],
+                  ['light', Sun],
+                  ['dark', Moon],
+                ] as const
+              ).map(([c, glyph]) => (
+                <button key={c} type="button" role="menuitemradio" aria-checked={props.theme.choice === c} className="menu-item" onClick={() => props.theme.set(c)}>
+                  <Icon icon={glyph} />
+                  {t(`nav.theme.${c}` as MessageKey)}
+                </button>
+              ))}
+              <hr className="menu-sep" />
+              <p className="menu-label">{t('nav.language')}</p>
+              {(Object.keys(LANGUAGES) as Language[]).map((code) => (
+                <button key={code} type="button" role="menuitemradio" aria-checked={currentLanguage() === code} className="menu-item" lang={code} onClick={() => pickLanguage(code)}>
+                  <span className="menu-code" aria-hidden="true">
+                    {code.toUpperCase()}
+                  </span>
+                  {LANGUAGES[code]}
+                </button>
+              ))}
+              <hr className="menu-sep" />
+              {team && (
+                <Link
+                  href="/connect"
+                  role="menuitem"
+                  className="menu-item"
+                  onClick={() => {
+                    close();
+                  }}
+                >
+                  <Icon icon={Plug} />
+                  {t('nav.connect')}
+                </Link>
+              )}
+              <button
+                type="button"
+                role="menuitem"
+                className="menu-item"
+                onClick={() => {
+                  close();
+                  props.onSignOut();
+                }}
+              >
+                <Icon icon={LogOut} />
+                {t('nav.signOut')}
+              </button>
+            </>
+          )}
+        </Popover>
+      </div>
+    </nav>
+  );
+
+  return (
+    <ShellContext.Provider value={shellApi}>
+      <div className="shell" data-nav={rail ? 'rail' : 'full'} data-drawer={drawer ? 'open' : undefined}>
+        <a className="skip-link" href="#main">
+          {t('nav.skip')}
+        </a>
+        <header className="mobile-bar">
+          <button type="button" className="btn btn-ghost btn-icon" onClick={() => setDrawer(true)} aria-label={t('nav.menu')}>
+            <Icon icon={MenuIcon} />
+          </button>
+          <span className="mobile-title ellipsis">{team ? team.name : t('app.name')}</span>
+          {team && (
+            <button type="button" className="btn btn-ghost btn-icon" onClick={() => setPalette(true)} aria-label={t('nav.search')}>
+              <Icon icon={Search} />
+            </button>
+          )}
+        </header>
+        {nav}
+        {drawer && <div className="drawer-scrim" onClick={() => setDrawer(false)} aria-hidden="true" />}
+        <main className="content" id="main" tabIndex={-1}>
+          {props.children}
+        </main>
+        {palette && team && <CommandPalette library={library} assistant={assistant} canAdmin={canAdmin} team={team} onClose={() => setPalette(false)} />}
+      </div>
+    </ShellContext.Provider>
+  );
+}
+
+function NavLink(props: { href: string; icon: typeof House; label: string; current: boolean; rail: boolean }) {
+  return (
+    <Link href={props.href} className="nav-item" aria-current={props.current ? 'page' : undefined} title={props.rail ? props.label : undefined}>
+      <Icon icon={props.icon} />
+      <span className="nav-text">{props.label}</span>
+    </Link>
+  );
+}
+
+interface PaletteItem {
+  key: string;
+  label: string;
+  hint?: string;
+  icon: typeof House;
+  href: string;
+}
+
+/** Ctrl+K: jump to a dashboard or a page by typing part of its name. */
+function CommandPalette(props: { library: DashboardSummary[]; assistant: boolean; canAdmin: boolean; team: Me['teams'][number]; onClose: () => void }) {
+  const [q, setQ] = useState('');
+  const [at, setAt] = useState(0);
+  const input = useRef<HTMLInputElement>(null);
+  const list = useRef<HTMLUListElement>(null);
+  const { onClose } = props;
+
+  useEffect(() => {
+    const previous = document.activeElement as HTMLElement | null;
+    input.current?.focus();
+    return () => previous?.focus?.();
+  }, []);
+
+  const norm = (s: string) => s.normalize('NFD').replace(/\p{Diacritic}/gu, '').toLowerCase();
+  const needle = norm(q.trim());
+
+  const pages: PaletteItem[] = [
+    { key: 'home', label: t('nav.home'), icon: House, href: '/' },
+    ...(props.assistant ? [{ key: 'new', label: t('nav.new'), icon: Plus, href: '/new' }] : []),
+    { key: 'analysis', label: t('nav.analysis'), icon: ScanSearch, href: '/analysis' },
+    ...(props.assistant ? [{ key: 'ask', label: t('palette.ask'), icon: Sparkles, href: '/analysis' }] : []),
+    ...(props.canAdmin ? [{ key: 'settings', label: t('nav.settings'), icon: Settings, href: '/admin' }] : []),
+    { key: 'connect', label: t('nav.connect'), icon: Plug, href: '/connect' },
+  ];
+  const recent = recentDashboards(props.team.id);
+  const dashboards: PaletteItem[] = props.library
+    .filter((d) => !needle || norm(`${d.title} ${d.area?.name ?? ''} ${d.owner}`).includes(needle))
+    .sort((a, b) => {
+      const ra = recent.findIndex((r) => r.name === a.name);
+      const rb = recent.findIndex((r) => r.name === b.name);
+      if (ra !== rb) return (ra === -1 ? 99 : ra) - (rb === -1 ? 99 : rb);
+      return b.updated_at.localeCompare(a.updated_at);
+    })
+    .slice(0, needle ? 12 : 6)
+    .map((d) => ({
+      key: `d:${d.name}`,
+      label: d.title,
+      hint: [d.area?.name, d.published ? null : t('home.card.draft')].filter(Boolean).join(' · '),
+      icon: LayoutDashboard,
+      href: `/d/${encodeURIComponent(d.name)}${d.published ? '' : '?version=draft'}`,
+    }));
+  const shownPages = pages.filter((p) => !needle || norm(p.label).includes(needle));
+  const items = [...dashboards, ...shownPages];
+  const current = Math.min(at, Math.max(items.length - 1, 0));
+
+  const go = useCallback(
+    (item: PaletteItem | undefined) => {
+      if (!item) return;
+      onClose();
+      navigate(item.href);
+    },
+    [onClose],
+  );
+
+  useEffect(() => {
+    list.current?.querySelector<HTMLElement>('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' });
+  }, [current]);
+
+  const onKey = (e: ReactKeyboardEvent) => {
+    if (e.key === 'Escape') onClose();
+    else if (e.key === 'ArrowDown') setAt((current + 1) % Math.max(items.length, 1));
+    else if (e.key === 'ArrowUp') setAt((current - 1 + items.length) % Math.max(items.length, 1));
+    else if (e.key === 'Enter') go(items[current]);
+    else return;
+    e.preventDefault();
+  };
+
+  const row = (item: PaletteItem, index: number) => (
+    <li
+      key={item.key}
+      id={`pal-${index}`}
+      role="option"
+      aria-selected={index === current}
+      className="palette-item"
+      onMouseMove={() => setAt(index)}
+      onClick={() => go(item)}
+    >
+      <Icon icon={item.icon} />
+      <span className="ellipsis">{item.label}</span>
+      {item.hint && <span className="palette-hint ellipsis">{item.hint}</span>}
+    </li>
+  );
+
+  return (
+    <div className="palette-scrim" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+      <div className="palette" role="dialog" aria-modal="true" aria-label={t('palette.title')} onKeyDown={onKey}>
+        <div className="palette-input">
+          <Icon icon={Search} />
+          <input
+            ref={input}
+            value={q}
+            onChange={(e) => {
+              setQ(e.target.value);
+              setAt(0);
+            }}
+            placeholder={t('palette.placeholder')}
+            aria-label={t('palette.placeholder')}
+            role="combobox"
+            aria-expanded="true"
+            aria-controls="palette-list"
+            aria-activedescendant={items.length ? `pal-${current}` : undefined}
+          />
+          <span className="kbd">Esc</span>
+        </div>
+        <ul className="palette-list" id="palette-list" role="listbox" ref={list}>
+          {dashboards.length > 0 && (
+            <li className="palette-group" role="presentation">
+              {needle ? t('palette.dashboards') : t('palette.recent')}
+            </li>
+          )}
+          {dashboards.map((d, i) => row(d, i))}
+          {shownPages.length > 0 && (
+            <li className="palette-group" role="presentation">
+              {t('palette.pages')}
+            </li>
+          )}
+          {shownPages.map((p, i) => row(p, dashboards.length + i))}
+          {items.length === 0 && (
+            <li className="palette-empty" role="presentation">
+              <Icon icon={Clock} />
+              {t('palette.none', { query: q.trim() })}
+            </li>
+          )}
+        </ul>
+      </div>
+    </div>
+  );
+}

@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api, type Me } from './api';
-import { onLanguageChange, t, type MessageKey } from './i18n';
-import { LanguageSelect, PageErrorBoundary } from './ui';
+import { onLanguageChange, t } from './i18n';
+import { PageErrorBoundary } from './ui';
+import { Shell } from './shell';
 import { Link, navigate, useLocation } from './router';
 import { useTheme } from './theme';
 import { Login } from './pages/Login';
@@ -17,7 +18,6 @@ import { CreateWizard } from './pages/CreateWizard';
 
 export function App() {
   const [me, setMe] = useState<Me | null | undefined>(undefined);
-  const [menuOpen, setMenuOpen] = useState(false);
   const theme = useTheme();
   const { path, query } = useLocation();
 
@@ -94,64 +94,17 @@ export function App() {
   else page = <Home key={team.id} team={team} />;
 
   return (
-    <div className="app">
-      <header className="topbar">
-        <Link href="/" className="brand" aria-label={t('app.name')}>
-          <span className="brand-mark" aria-hidden="true" />
-          <span>{t('app.name')}</span>
-        </Link>
-        <button
-          type="button"
-          className="btn btn-ghost menu-button"
-          aria-expanded={menuOpen}
-          aria-controls="topbar-actions"
-          onClick={() => setMenuOpen((v) => !v)}
-        >
-          {menuOpen ? t('nav.menuClose') : t('nav.menu')}
-        </button>
-        <div className={`topbar-actions${menuOpen ? ' open' : ''}`} id="topbar-actions" onClick={(e) => (e.target as HTMLElement).closest('a') && setMenuOpen(false)}>
-          {me.teams.length > 0 && (
-            <label className="team-select">
-              <span className="sr-only">{t('nav.team')}</span>
-              <select value={me.active_team ?? ''} onChange={(e) => void switchTeam(e.target.value)}>
-                {me.teams.map((x) => (
-                  <option key={x.id} value={x.id}>
-                    {x.organization} · {x.name}
-                  </option>
-                ))}
-              </select>
-            </label>
-          )}
-          {team && (
-            <Link href="/analysis" className="btn btn-ghost" aria-current={path === '/analysis' ? 'page' : undefined}>
-              {t('nav.analysis')}
-            </Link>
-          )}
-          {team && (
-            <Link href="/connect" className="btn btn-ghost">
-              {t('nav.connect')}
-            </Link>
-          )}
-          {canAdmin && (
-            <Link href="/admin" className="btn btn-ghost" aria-current={parts[0] === 'admin' ? 'page' : undefined}>
-              {t('nav.admin')}
-            </Link>
-          )}
-          <button type="button" className="btn btn-ghost" onClick={theme.cycle}>
-            {t(`nav.theme.${theme.choice}` as MessageKey)}
-          </button>
-          <LanguageSelect />
-          <span className="user" title={me.user.email}>
-            {me.user.name}
-          </span>
-          <button type="button" className="btn btn-ghost" onClick={() => void signOut()}>
-            {t('nav.signOut')}
-          </button>
-        </div>
-      </header>
-      <main className="content">
-        <PageErrorBoundary resetKey={path}>{page}</PageErrorBoundary>
-      </main>
-    </div>
+    <Shell
+      me={me}
+      team={team}
+      canAdmin={canAdmin}
+      path={path}
+      area={path === '/' ? query.get('area') : null}
+      theme={theme}
+      onSwitchTeam={(id) => void switchTeam(id)}
+      onSignOut={() => void signOut()}
+    >
+      <PageErrorBoundary resetKey={path}>{page}</PageErrorBoundary>
+    </Shell>
   );
 }

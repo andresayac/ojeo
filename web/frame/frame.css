@@ -17,8 +17,8 @@
   /* Categorical palette, validated for color vision deficiency; use in order. */
   --s1: #257de0; --s2: #f47230; --s3: #00b894; --s4: #f2a600; --s5: #ee7fac; --s6: #008a17; --s7: #6a4ce2; --s8: #ec4647;
   --neutral: #b9b7af;
-  --font: 'Inter Variable', Inter, system-ui, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif;
-  --display: 'Space Grotesk', 'Inter Variable', Inter, system-ui, sans-serif;
+  --font: 'Geist Variable', Geist, system-ui, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif;
+  --display: 'Space Grotesk', 'Geist Variable', Geist, system-ui, sans-serif;
   color-scheme: light;
 }
 :root[data-theme='dark'] {

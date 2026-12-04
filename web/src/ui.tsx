@@ -1,4 +1,5 @@
-import { Component, useCallback, useEffect, useState, type ErrorInfo, type ReactNode } from 'react';
+import { Component, useCallback, useEffect, useId, useRef, useState, type ErrorInfo, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
+import type { LucideIcon } from 'lucide-react';
 import type { Delivery } from './api';
 import { currentLanguage, LANGUAGES, pickLanguage, t, type Language } from './i18n';
 
@@ -153,4 +154,101 @@ export class PageErrorBoundary extends Component<{ children: ReactNode; resetKey
       </section>
     );
   }
+}
+
+/** A Lucide icon: decorative, so screen readers skip it (the button or link next to it carries the words). */
+export function Icon({ icon: Glyph, className }: { icon: LucideIcon; className?: string }) {
+  return <Glyph aria-hidden="true" focusable="false" {...(className ? { className } : {})} />;
+}
+
+/** Initials for an avatar: first letters of the first two words. */
+export function initials(name: string): string {
+  const words = name.trim().split(/\s+/).filter(Boolean);
+  return ((words[0]?.[0] ?? '') + (words[1]?.[0] ?? '')).toUpperCase() || '?';
+}
+
+/**
+ * A button that opens a floating panel (a menu, a small form). The panel closes with Esc,
+ * a click outside it, or when an item asks to; focus goes back to the button.
+ */
+export function Popover(props: {
+  label: ReactNode;
+  /** Accessible name when the label is only an icon. */
+  title?: string;
+  className?: string;
+  /** Where the panel opens, relative to the button. */
+  align?: 'start' | 'end';
+  side?: 'below' | 'above' | 'right';
+  panelClass?: string;
+  role?: 'menu' | 'dialog';
+  disabled?: boolean;
+  children: (close: () => void) => ReactNode;
+}) {
+  const [open, setOpen] = useState(false);
+  const wrap = useRef<HTMLDivElement>(null);
+  const button = useRef<HTMLButtonElement>(null);
+  const id = useId();
+  const close = useCallback(() => {
+    setOpen(false);
+    button.current?.focus();
+  }, []);
+
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (e: PointerEvent) => {
+      if (wrap.current && !wrap.current.contains(e.target as Node)) setOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        close();
+      }
+    };
+    document.addEventListener('pointerdown', onDown);
+    document.addEventListener('keydown', onKey);
+    // The first item takes the focus, so the keyboard can go on from there.
+    requestAnimationFrame(() => wrap.current?.querySelector<HTMLElement>('.pop-panel [role^="menuitem"], .pop-panel input, .pop-panel button')?.focus());
+    return () => {
+      document.removeEventListener('pointerdown', onDown);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [open, close]);
+
+  const onPanelKey = (e: ReactKeyboardEvent) => {
+    if (props.role !== 'menu' || (e.key !== 'ArrowDown' && e.key !== 'ArrowUp')) return;
+    const items = Array.from(wrap.current?.querySelectorAll<HTMLElement>('.pop-panel [role^="menuitem"]') ?? []);
+    const at = items.indexOf(document.activeElement as HTMLElement);
+    const next = items[(at + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length];
+    next?.focus();
+    e.preventDefault();
+  };
+
+  return (
+    <div className="pop" ref={wrap}>
+      <button
+        ref={button}
+        type="button"
+        className={props.className ?? 'btn'}
+        aria-haspopup={props.role ?? 'menu'}
+        aria-expanded={open}
+        aria-controls={open ? id : undefined}
+        title={props.title}
+        aria-label={props.title}
+        disabled={props.disabled}
+        onClick={() => setOpen((v) => !v)}
+      >
+        {props.label}
+      </button>
+      {open && (
+        <div
+          id={id}
+          className={`pop-panel ${props.panelClass ?? 'menu'} align-${props.align ?? 'end'} side-${props.side ?? 'below'}`}
+          role={props.role ?? 'menu'}
+          onKeyDown={onPanelKey}
+        >
+          {props.children(close)}
+        </div>
+      )}
+    </div>
+  );
 }
