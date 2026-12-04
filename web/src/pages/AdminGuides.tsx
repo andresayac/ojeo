@@ -1,7 +1,7 @@
 import { useRef, useState, type FormEvent } from 'react';
 import { admin, type TeamAdmin } from '../api';
 import { currentLanguage, relativeTime, t } from '../i18n';
-import { ErrorText, useAction } from '../ui';
+import { confirmAction, ErrorText, Notice, useAction } from '../ui';
 import { GUIDE_LIMITS, parseSkillFile, skillFile, type GuideText } from '../../../src/shared/skill';
 
 /**
@@ -74,8 +74,8 @@ export function Guides({ team, data, reload }: { team: string; data: TeamAdmin; 
                 type="button"
                 className="btn btn-small btn-ghost"
                 disabled={action.busy}
-                onClick={() => {
-                  if (!confirm(t('team.guides.confirmDelete', { name: g.name }))) return;
+                onClick={async () => {
+                  if (!(await confirmAction(t('team.guides.confirmDelete', { name: g.name }), { danger: true, confirm: t('common.delete') }))) return;
                   void action.run(async () => {
                     await admin.deleteGuide(team, g.name);
                     await reload();
@@ -167,9 +167,9 @@ function GuideForm({ team, name, onDone, onCancel }: { team: string; name: strin
         </span>
       </div>
       {note && (
-        <p className="notice" role="status">
-          {note}
-        </p>
+        <Notice>
+          <p>{note}</p>
+        </Notice>
       )}
       <label className="field">
         <span>{t('team.guides.name')}</span>

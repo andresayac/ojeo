@@ -1,4 +1,4 @@
-import { translateError } from './i18n';
+import { t, translateError } from './i18n';
 import type { Look } from '../../src/shared/template';
 export type { Look };
 
@@ -8,30 +8,144 @@ export class ApiError extends Error {
   constructor(
     readonly status: number,
     message: string,
+    /** The server's error code (dashboard.stale, team.changed…), when it gave one. */
+    readonly code?: string,
+    readonly params?: Record<string, unknown>,
   ) {
     super(message);
   }
 }
 
-async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+/** Whether an error is the server's answer with this status (and code, if given). */
+export const isApiError = (err: unknown, status: number, code?: string): err is ApiError =>
+  err instanceof ApiError && err.status === status && (code === undefined || err.code === code);
+
+/** The message of any error, or the general one when it has none (a proxy's 502 comes without words). */
+export const errorText = (err: unknown, fallback: string): string => (err instanceof Error && err.message.trim() ? err.message : fallback);
+
+/*
+ * The session as the app knows it. Every call names the team the window works
+ * in, so a window left behind after another one switched team is told so
+ * instead of mixing the two. A call the server answers as signed out means the
+ * session ended: the app shows the sign-in page where the person is.
+ */
+
+let activeTeam: string | null = null;
+const sessionListeners = new Set<() => void>();
+const teamListeners = new Set<() => void>();
+
+/** The team this window works in (me.active_team), sent with every call. */
+export function setActiveTeam(team: string | null) {
+  activeTeam = team;
+}
+
+/** Called when a call finds the session ended (401). */
+export function onSessionEnded(listener: () => void): () => void {
+  sessionListeners.add(listener);
+  return () => sessionListeners.delete(listener);
+}
+
+/** Called when the server says another window switched the session to another team. */
+export function onTeamChanged(listener: () => void): () => void {
+  teamListeners.add(listener);
+  return () => teamListeners.delete(listener);
+}
+
+/** Calls that work signed out, or for someone outside the team: they say nothing about the session. */
+const outsideSession = (path: string) => path.startsWith('/api/auth/') || path.startsWith('/api/shared/');
+/** Reading who is signed in, and switching team, are how a window learns its team: they do not name one. */
+const learnsTeam = (path: string) => path === '/api/me' || path.startsWith('/api/me/');
+
+interface CallOptions {
+  /** JSON to send, or a file sent as it is (its type in headers). */
+  body?: unknown;
+  headers?: Record<string, string>;
+  signal?: AbortSignal | undefined;
+  /** The key of an unlocked share link. */
+  shareKey?: string | undefined;
+}
+
+/** Turns a failed response into an ApiError, in the person's language, and tells the app when the session or the team changed. */
+async function failure(res: Response, path: string): Promise<ApiError> {
+  const data = (await res.json().catch(() => ({}))) as { error?: string; code?: string; params?: Record<string, unknown> };
+  if (!outsideSession(path)) {
+    if (res.status === 401) for (const l of [...sessionListeners]) l();
+    if (res.status === 409 && data.code === 'team.changed') for (const l of [...teamListeners]) l();
+  }
+  // Errors come in English with a code; people read them in their language.
+  return new ApiError(res.status, translateError(data.error ?? res.statusText, data.code, data.params), data.code, data.params);
+}
+
+/** One call to the API; the response once it is known to be good. Every failure goes through failure(). */
+async function call(method: string, path: string, options: CallOptions = {}): Promise<Response> {
+  const headers: Record<string, string> = { ...(options.headers ?? {}) };
+  let body: BodyInit | undefined;
+  if (options.body instanceof Blob) body = options.body;
+  else if (options.body !== undefined) {
+    body = JSON.stringify(options.body);
+    headers['content-type'] = 'application/json';
+  }
+  if (options.shareKey) headers['x-share-key'] = options.shareKey;
+  if (activeTeam && !outsideSession(path) && !learnsTeam(path)) headers['x-team'] = activeTeam;
   const res = await fetch(path, {
     method,
     credentials: 'same-origin',
-    headers: body === undefined ? {} : { 'content-type': 'application/json' },
-    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    headers,
+    ...(body === undefined ? {} : { body }),
+    ...(options.signal ? { signal: options.signal } : {}),
   });
-  const data = (await res.json().catch(() => ({}))) as { error?: string; code?: string; params?: Record<string, unknown> };
-  // Errors come in English with a code; people read them in their language.
-  if (!res.ok) throw new ApiError(res.status, translateError(data.error ?? res.statusText, data.code, data.params));
-  return data as T;
+  if (!res.ok) throw await failure(res, path);
+  return res;
+}
+
+async function request<T>(method: string, path: string, body?: unknown, options: Omit<CallOptions, 'body'> = {}): Promise<T> {
+  const res = await call(method, path, { ...options, ...(body === undefined ? {} : { body }) });
+  return (await res.json().catch(() => ({}))) as T;
 }
 
 /** A GET that may carry the key of an unlocked share link. */
-export async function getJson<T>(path: string, shareKey?: string): Promise<T> {
-  const res = await fetch(path, { credentials: 'same-origin', headers: shareKey ? { 'x-share-key': shareKey } : {} });
-  const data = (await res.json().catch(() => ({}))) as { error?: string; code?: string; params?: Record<string, unknown> };
-  if (!res.ok) throw new ApiError(res.status, translateError(data.error ?? res.statusText, data.code, data.params));
-  return data as T;
+export function getJson<T>(path: string, shareKey?: string, signal?: AbortSignal): Promise<T> {
+  return request<T>('GET', path, undefined, { shareKey, signal });
+}
+
+/** The file name a download response suggests, else the one given. */
+function fileName(res: Response, fallback: string): string {
+  const header = res.headers.get('content-disposition') ?? '';
+  const star = /filename\*=UTF-8''([^;]+)/i.exec(header)?.[1];
+  if (star) {
+    try {
+      return decodeURIComponent(star);
+    } catch {
+      // A malformed name: the plain one below, or the fallback.
+    }
+  }
+  return /filename="([^"]+)"/i.exec(header)?.[1] ?? fallback;
+}
+
+/**
+ * Downloads a file the API makes (a CSV). With a share key it is fetched with the
+ * key in a header and saved from memory, so the key never goes in an address;
+ * otherwise the browser downloads it from a link, as it comes.
+ */
+export async function downloadFile(path: string, fallbackName: string, shareKey?: string): Promise<void> {
+  if (!shareKey) {
+    const a = document.createElement('a');
+    a.href = path;
+    a.download = '';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    return;
+  }
+  const res = await call('GET', path, { shareKey });
+  const url = URL.createObjectURL(await res.blob());
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = fileName(res, fallbackName);
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 30_000);
 }
 
 export type Role = 'lead' | 'editor' | 'viewer';
@@ -102,17 +216,9 @@ export interface FilesState {
 export const files = {
   list: () => request<FilesState>('GET', '/api/files'),
   /** Imports a file as a table of the team; replace overwrites a table of that name. */
-  async upload(file: File, table: string, replace: boolean): Promise<ImportedTable & { connection: string }> {
+  upload(file: File, table: string, replace: boolean): Promise<ImportedTable & { connection: string }> {
     const q = new URLSearchParams({ name: file.name, ...(table ? { table } : {}), ...(replace ? { replace: '1' } : {}) });
-    const res = await fetch(`/api/files?${q.toString()}`, {
-      method: 'POST',
-      credentials: 'same-origin',
-      headers: { 'content-type': 'application/octet-stream' },
-      body: file,
-    });
-    const data = (await res.json().catch(() => ({}))) as ImportedTable & { connection: string; error?: string; code?: string; params?: Record<string, unknown> };
-    if (!res.ok) throw new ApiError(res.status, translateError(data.error ?? res.statusText, data.code, data.params));
-    return data;
+    return request('POST', `/api/files?${q.toString()}`, file, { headers: { 'content-type': 'application/octet-stream' } });
   },
   remove: (table: string) => request<{ ok: true }>('DELETE', `/api/files/${enc(table)}`),
   /** Sample tables, their datasets and a dashboard on them. */
@@ -126,7 +232,8 @@ export const sharing = {
   revoke: (name: string, prefix: string) => request<{ ok: true }>('DELETE', `/api/dashboards/${enc(name)}/links/${enc(prefix)}`),
   open: (token: string, key?: string) => getJson<SharedDashboard>(`/api/shared/${enc(token)}`, key),
   unlock: (token: string, password: string) => request<{ key: string }>('POST', `/api/shared/${enc(token)}/unlock`, { password }),
-  data: (token: string, params: URLSearchParams, key?: string) => getJson<DashboardData>(`/api/shared/${enc(token)}/data?${params.toString()}`, key),
+  data: (token: string, params: URLSearchParams, key?: string, signal?: AbortSignal) =>
+    getJson<DashboardData>(`/api/shared/${enc(token)}/data?${params.toString()}`, key, signal),
 };
 
 export interface Me {
@@ -634,26 +741,45 @@ export const admin = {
     request<{ ok: true }>('PUT', `/api/admin/orgs/${enc(org)}/teams/${enc(team)}/ai`, { limit_usd: limit }),
 };
 
-/** Reads a server-sent event stream from a POST response, one event at a time. */
+/** The stream of an answer ended before the server said it was done: what arrived is only part of it. */
+export class StreamInterrupted extends Error {}
+
+/**
+ * Reads a server-sent event stream from a POST response, one event at a time,
+ * until the server says the turn is done (or failed). A stream that ends before
+ * that was cut off, and says so. Whatever happens, the response is closed when
+ * this returns, so the server stops a turn nobody reads any more.
+ */
 async function readEvents(res: Response, onEvent: (e: ChatEvent) => void) {
-  const reader = res.body!.pipeThrough(new TextDecoderStream()).getReader();
+  if (!res.body) throw new StreamInterrupted(t('chat.interrupted'));
+  const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
   let buffer = '';
-  for (;;) {
-    const { value, done } = await reader.read();
-    if (done) break;
-    buffer += value;
-    let end: number;
-    while ((end = buffer.indexOf('\n\n')) >= 0) {
-      const chunk = buffer.slice(0, end);
-      buffer = buffer.slice(end + 2);
-      const data = chunk
-        .split('\n')
-        .filter((line) => line.startsWith('data:'))
-        .map((line) => line.slice(5).trimStart())
-        .join('\n');
-      if (data) onEvent(JSON.parse(data) as ChatEvent);
+  let finished = false;
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += value.replace(/\r\n?/g, '\n');
+      let end: number;
+      while ((end = buffer.indexOf('\n\n')) >= 0) {
+        const chunk = buffer.slice(0, end);
+        buffer = buffer.slice(end + 2);
+        // Lines starting with ":" are comments the server sends to keep the connection open.
+        const data = chunk
+          .split('\n')
+          .filter((line) => line.startsWith('data:'))
+          .map((line) => line.slice(5).trimStart())
+          .join('\n');
+        if (!data) continue;
+        const event = JSON.parse(data) as ChatEvent;
+        if (event.type === 'done' || event.type === 'error') finished = true;
+        onEvent(event);
+      }
     }
+  } finally {
+    reader.cancel().catch(() => undefined);
   }
+  if (!finished) throw new StreamInterrupted(t('chat.interrupted'));
 }
 
 export const chat = {
@@ -671,32 +797,13 @@ export const chat = {
   get: (id: string) => request<Conversation>('GET', `/api/chat/${enc(id)}`),
   createOptions: () => request<CreateOptions>('GET', '/api/create/options'),
   /** Uploads a file for the assistant to read with the next message. */
-  async upload(id: string, file: File): Promise<UploadedFile> {
-    const res = await fetch(`/api/chat/${enc(id)}/files?name=${enc(file.name)}`, {
-      method: 'POST',
-      credentials: 'same-origin',
-      headers: { 'content-type': file.type || 'application/octet-stream' },
-      body: file,
-    });
-    const data = (await res.json().catch(() => ({}))) as UploadedFile & { error?: string; code?: string; params?: Record<string, unknown> };
-    if (!res.ok) throw new ApiError(res.status, translateError(data.error ?? res.statusText, data.code, data.params));
-    return data;
-  },
+  upload: (id: string, file: File) =>
+    request<UploadedFile>('POST', `/api/chat/${enc(id)}/files?name=${enc(file.name)}`, file, { headers: { 'content-type': file.type || 'application/octet-stream' } }),
   remove: (id: string) => request<{ ok: true }>('DELETE', `/api/chat/${enc(id)}`),
   undo: (id: string, turn: number, dashboard: string) => request<{ dashboard: string; version: number }>('POST', `/api/chat/${enc(id)}/undo`, { turn, dashboard }),
   /** Sends a message; the answer arrives as events until the turn is done. */
   async send(id: string, text: string, context: ChatContext, onEvent: (e: ChatEvent) => void, signal: AbortSignal, files: string[] = []) {
-    const res = await fetch(`/api/chat/${enc(id)}/messages`, {
-      method: 'POST',
-      credentials: 'same-origin',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ text, context, ...(files.length ? { files } : {}) }),
-      signal,
-    });
-    if (!res.ok || !res.body) {
-      const data = (await res.json().catch(() => ({}))) as { error?: string; code?: string; params?: Record<string, unknown> };
-      throw new ApiError(res.status, translateError(data.error ?? res.statusText, data.code, data.params));
-    }
+    const res = await call('POST', `/api/chat/${enc(id)}/messages`, { body: { text, context, ...(files.length ? { files } : {}) }, signal });
     await readEvents(res, onEvent);
   },
 };
@@ -720,10 +827,8 @@ export const api = {
     request<{ dashboards: DashboardSummary[] }>('GET', `/api/dashboards?scope=${encodeURIComponent(scope)}&q=${encodeURIComponent(query)}`),
   dashboard: (name: string, version?: string) =>
     request<Dashboard>('GET', `/api/dashboards/${encodeURIComponent(name)}${version ? `?version=${version}` : ''}`),
-  data: (name: string, params: URLSearchParams) =>
-    request<DashboardData>('GET', `/api/dashboards/${encodeURIComponent(name)}/data?${params.toString()}`),
-  drill: (name: string, drill: string, params: URLSearchParams) =>
-    request<DrillRows>('GET', `/api/dashboards/${encodeURIComponent(name)}/drill/${encodeURIComponent(drill)}?${params.toString()}`),
+  data: (name: string, params: URLSearchParams, signal?: AbortSignal) =>
+    request<DashboardData>('GET', `/api/dashboards/${encodeURIComponent(name)}/data?${params.toString()}`, undefined, { signal }),
   /** A change made by touching the draft; base is the draft version it was made on. */
   edit: (name: string, edit: TouchEdit, base: number, copyLabel: string) =>
     request<{ version: number }>('POST', `/api/dashboards/${encodeURIComponent(name)}/edit`, { edit, base_version: base, copy_label: copyLabel }),
@@ -742,8 +847,9 @@ export const api = {
   restore: (name: string) => request<{ name: string }>('POST', `/api/dashboards/${encodeURIComponent(name)}/restore`, {}),
   /** Deletes an archived dashboard and its versions for good. */
   deleteDashboard: (name: string) => request<{ name: string }>('DELETE', `/api/dashboards/${encodeURIComponent(name)}`),
-  publish: (name: string, visibility: 'private' | 'team') =>
-    request<{ ok: true }>('POST', `/api/dashboards/${encodeURIComponent(name)}/publish`, { visibility }),
+  /** Publishes the draft the person reviewed: version is its number, so a draft that moved since is refused (dashboard.stale). */
+  publish: (name: string, visibility: 'private' | 'team', version: number) =>
+    request<{ ok: true }>('POST', `/api/dashboards/${encodeURIComponent(name)}/publish`, { visibility, version }),
   tokens: () =>
     request<{ tokens: { prefix: string; name: string; created_at: string; last_used_at: string | null }[] }>('GET', '/api/tokens'),
   createToken: (name: string) => request<{ token: string; prefix: string; mcp_url: string }>('POST', '/api/tokens', { name }),

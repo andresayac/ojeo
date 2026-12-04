@@ -1,8 +1,8 @@
 import { useCallback, useState, type FormEvent } from 'react';
 import { admin, type Delivery } from '../api';
-import { t } from '../i18n';
+import { plural, t } from '../i18n';
 import { Link } from '../router';
-import { DeliveryNote, ErrorText, useAction, useLoad } from '../ui';
+import { DeliveryNote, ErrorText, useAction, useLoad, confirmAction } from '../ui';
 import { PendingInvitations } from './AdminTeam';
 import { AssistantSettings } from './AdminAssistant';
 import { AuditLog } from './AdminAudit';
@@ -10,8 +10,8 @@ import { AuditLog } from './AdminAudit';
 /** Share links on or off for every team of the organization; while off, the links that exist stop working. */
 function ShareLinksSetting({ org, enabled, active, reload }: { org: string; enabled: boolean; active: number; reload: () => Promise<void> | void }) {
   const action = useAction();
-  const toggle = () => {
-    if (enabled && !confirm(t('org.share.confirmOff', { n: active }))) return;
+  const toggle = async () => {
+    if (enabled && !(await confirmAction(t('org.share.confirmOff', { n: active }), { danger: true, confirm: t('org.share.turnOff') }))) return;
     void action.run(async () => {
       await admin.setShareLinks(org, !enabled);
       await reload();
@@ -23,7 +23,7 @@ function ShareLinksSetting({ org, enabled, active, reload }: { org: string; enab
       <p className="muted">{t('org.share.intro')}</p>
       <div className="row">
         <span className={`tag${enabled ? ' good' : ''}`}>{enabled ? t('org.share.on') : t('org.share.off')}</span>
-        <span className="muted small">{t('org.share.active', { n: active })}</span>
+        <span className="muted small">{plural(active, 'org.share.active.one', 'org.share.active.other')}</span>
         <button type="button" className="btn btn-small" disabled={action.busy} onClick={toggle}>
           {enabled ? t('org.share.turnOff') : t('org.share.turnOn')}
         </button>
@@ -162,8 +162,8 @@ export function AdminOrganization({ org, onChanged }: { org: string; onChanged: 
                 type="button"
                 className="btn btn-small btn-ghost"
                 disabled={action.busy}
-                onClick={() => {
-                  if (!confirm(t('org.confirmRemoveAdmin', { name: a.name, organization: data.name }))) return;
+                onClick={async () => {
+                  if (!(await confirmAction(t('org.confirmRemoveAdmin', { name: a.name, organization: data.name }), { danger: true, confirm: t('common.remove') }))) return;
                   void action.run(async () => {
                     await admin.removeAdmin(org, a.email);
                     await reload();

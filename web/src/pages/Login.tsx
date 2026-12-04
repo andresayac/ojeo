@@ -1,7 +1,8 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { account, api } from '../api';
+import { account, api, errorText, isApiError } from '../api';
 import { t } from '../i18n';
 import { Link } from '../router';
+import { ErrorText } from '../ui';
 import { AuthFrame } from './AuthFrame';
 
 export function Login({ onSignedIn }: { onSignedIn: () => Promise<void> }) {
@@ -22,8 +23,10 @@ export function Login({ onSignedIn }: { onSignedIn: () => Promise<void> }) {
     try {
       await api.login(email, password);
       await onSignedIn();
-    } catch {
-      setError(t('login.failed'));
+    } catch (err) {
+      // Only a 401 means the email or the password is wrong; anything else (offline, the server, a wrong
+      // PUBLIC_URL that refuses the request) says what happened, so nobody types their password again for nothing.
+      setError(isApiError(err, 401) ? t('login.failed') : errorText(err, t('app.error')));
     } finally {
       setBusy(false);
     }
@@ -42,11 +45,7 @@ export function Login({ onSignedIn }: { onSignedIn: () => Promise<void> }) {
           <span>{t('login.password')}</span>
           <input type="password" autoComplete="current-password" required value={password} onChange={(e) => setPassword(e.target.value)} />
         </label>
-        {error && (
-          <p className="form-error" role="alert">
-            {error}
-          </p>
-        )}
+        <ErrorText>{error}</ErrorText>
         <button type="submit" className="btn btn-primary" disabled={busy}>
           {busy ? t('login.submitting') : t('login.submit')}
         </button>

@@ -18,8 +18,34 @@ export interface MdItem {
 }
 
 const ITEM = /^(\s*)([-*+]|\d+[.)])\s+(.*)$/;
-const TABLE_RULE = /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/;
-const HEADING = /^\s{0,3}#{1,6}\s+(.*?)\s*#*\s*$/;
+/*
+ * Every pattern here runs on text the model wrote, line by line, so each one is
+ * linear in the length of the line: no two quantifiers can match the same
+ * characters. Whatever would need that is done with a loop instead.
+ */
+const HEADING_START = /^\s{0,3}#{1,6}[ \t]+(.*)$/;
+const RULE_CELL = /^:?-{2,}:?$/;
+
+/** The text of a heading line ("## Title ##" gives "Title"), or null when the line is not a heading. */
+function headingText(line: string): string | null {
+  const m = HEADING_START.exec(line);
+  if (!m) return null;
+  let text = m[1]!.trimEnd();
+  // A closing run of # goes when a space comes before it (or it is all there is).
+  let end = text.length;
+  while (end > 0 && text[end - 1] === '#') end--;
+  if (end < text.length && (end === 0 || text[end - 1] === ' ' || text[end - 1] === '\t')) text = text.slice(0, end).trimEnd();
+  return text;
+}
+
+/** The line under a table's head: cells of dashes, each maybe with a colon at either end. */
+function isTableRule(line: string): boolean {
+  let s = line.trim();
+  if (s.startsWith('|')) s = s.slice(1);
+  if (s.endsWith('|')) s = s.slice(0, -1);
+  if (!s) return false;
+  return s.split('|').every((cell) => RULE_CELL.test(cell.trim()));
+}
 
 function cells(line: string): string[] {
   let s = line.trim();
@@ -36,15 +62,25 @@ function alignOf(rule: string): Align {
   return null;
 }
 
+/** The core of a number cell once the emphasis and spaces around it are gone: signed, maybe with % or a currency. */
+const NUMBER = /^[-+−]?[$€£]?\s?\d[\d.,\s]*(?:%|€|\$|US\$|£|[kKMB])?$/;
+const EDGE = /[*_\s]/;
+
 /** A cell with only a number, maybe bold, signed, or with % or a currency. */
-const NUMBER = /^[*_\s]*[-+−]?[$€£]?\s?\d[\d.,\s]*\s?(%|€|\$|US\$|£|[kKMB])?[*_\s]*$/;
+function isNumber(cell: string): boolean {
+  let start = 0;
+  let end = cell.length;
+  while (start < end && EDGE.test(cell[start]!)) start++;
+  while (end > start && EDGE.test(cell[end - 1]!)) end--;
+  return NUMBER.test(cell.slice(start, end));
+}
 
 /** Columns without an alignment whose cells are all numbers are aligned right. */
 function numericAlign(align: Align[], rows: string[][]): Align[] {
   return align.map((a, j) => {
     if (a) return a;
     const values = rows.map((r) => (r[j] ?? '').trim()).filter(Boolean);
-    return values.length > 0 && values.every((v) => NUMBER.test(v)) ? 'right' : null;
+    return values.length > 0 && values.every(isNumber) ? 'right' : null;
   });
 }
 
@@ -99,13 +135,13 @@ export function parseMarkdown(text: string): MdBlock[] {
       i++;
       continue;
     }
-    const heading = HEADING.exec(line);
-    if (heading) {
-      blocks.push({ kind: 'heading', text: heading[1]! });
+    const heading = headingText(line);
+    if (heading !== null) {
+      blocks.push({ kind: 'heading', text: heading });
       i++;
       continue;
     }
-    if (line.trim().startsWith('|') && TABLE_RULE.test(lines[i + 1] ?? '')) {
+    if (line.trim().startsWith('|') && isTableRule(lines[i + 1] ?? '')) {
       const head = cells(line);
       const align = cells(lines[i + 1]!).map(alignOf);
       const rows: string[][] = [];
@@ -119,7 +155,7 @@ export function parseMarkdown(text: string): MdBlock[] {
       continue;
     }
     const para: string[] = [];
-    while (i < lines.length && lines[i]!.trim() && !ITEM.exec(lines[i]!) && !HEADING.exec(lines[i]!) && !lines[i]!.trim().startsWith('|')) {
+    while (i < lines.length && lines[i]!.trim() && !ITEM.exec(lines[i]!) && headingText(lines[i]!) === null && !lines[i]!.trim().startsWith('|')) {
       para.push(lines[i]!.trim());
       i++;
     }

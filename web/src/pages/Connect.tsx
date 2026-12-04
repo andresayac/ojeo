@@ -1,39 +1,34 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useState, type FormEvent } from 'react';
+import { TriangleAlert } from 'lucide-react';
 import { api, type Me } from '../api';
 import { relativeTime, t } from '../i18n';
-import { CopyButton } from '../ui';
-
-type TokenRow = { prefix: string; name: string; created_at: string; last_used_at: string | null };
+import { confirmAction, CopyButton, ErrorText, Icon, useAction, useLoad } from '../ui';
 
 export function Connect({ team }: { team: Me['teams'][number] }) {
   const [name, setName] = useState('Claude Code');
-  const [busy, setBusy] = useState(false);
   const [created, setCreated] = useState<{ token: string; mcp_url: string } | null>(null);
-  const [tokens, setTokens] = useState<TokenRow[]>([]);
   const [notice, setNotice] = useState('');
+  const tokens = useLoad(() => api.tokens().then((r) => r.tokens), []);
+  const creating = useAction();
+  const revoking = useAction();
 
-  const load = () => api.tokens().then((r) => setTokens(r.tokens)).catch(() => undefined);
-  useEffect(() => {
-    void load();
-  }, []);
-
-  const create = async (e: FormEvent) => {
+  const create = (e: FormEvent) => {
     e.preventDefault();
-    setBusy(true);
-    try {
+    void creating.run(async () => {
       const r = await api.createToken(name);
       setCreated({ token: r.token, mcp_url: r.mcp_url });
-      await load();
-    } finally {
-      setBusy(false);
-    }
+      await tokens.reload();
+    });
   };
 
   const revoke = async (prefix: string) => {
-    if (!confirm(t('connect.confirmRevoke', { prefix }))) return;
-    await api.revokeToken(prefix);
-    setNotice(t('connect.revoked'));
-    await load();
+    if (!(await confirmAction(t('connect.confirmRevoke', { prefix }), { danger: true, confirm: t('connect.revoke') }))) return;
+    setNotice('');
+    void revoking.run(async () => {
+      await api.revokeToken(prefix);
+      setNotice(t('connect.revoked'));
+      await tokens.reload();
+    });
   };
 
   const command = created
@@ -53,13 +48,13 @@ export function Connect({ team }: { team: Me['teams'][number] }) {
         <li className="panel">
           <h2>{t('connect.step1', { team: team.name })}</h2>
           {!created ? (
-            <form className="row" onSubmit={(e) => void create(e)}>
+            <form className="row" onSubmit={create}>
               <label className="field grow">
                 <span>{t('connect.tokenName')}</span>
                 <input value={name} onChange={(e) => setName(e.target.value)} maxLength={80} required />
               </label>
-              <button type="submit" className="btn btn-primary" disabled={busy}>
-                {busy ? t('connect.creating') : t('connect.create')}
+              <button type="submit" className="btn btn-primary field-button" disabled={creating.busy}>
+                {creating.busy ? t('connect.creating') : t('connect.create')}
               </button>
             </form>
           ) : (
@@ -68,9 +63,13 @@ export function Connect({ team }: { team: Me['teams'][number] }) {
                 <code>{created.token}</code>
                 <CopyButton text={created.token} />
               </div>
-              <p className="warn-text">{t('connect.copyNow')}</p>
+              <p className="warn-text">
+                <Icon icon={TriangleAlert} />
+                {t('connect.copyNow')}
+              </p>
             </div>
           )}
+          <ErrorText>{creating.error}</ErrorText>
         </li>
         <li className="panel">
           <h2>{t('connect.step2')}</h2>
@@ -91,20 +90,35 @@ export function Connect({ team }: { team: Me['teams'][number] }) {
 
       <div className="panel">
         <h2>{t('connect.tokens', { team: team.name })}</h2>
-        {notice && <p className="muted" role="status">{notice}</p>}
-        {tokens.length === 0 ? (
+        {notice && (
+          <p className="muted" role="status">
+            {notice}
+          </p>
+        )}
+        <ErrorText>{revoking.error}</ErrorText>
+        {tokens.error ? (
+          <ErrorText
+            action={
+              <button type="button" className="btn btn-small" onClick={() => void tokens.reload()}>
+                {t('common.retry')}
+              </button>
+            }
+          >
+            {tokens.error}
+          </ErrorText>
+        ) : tokens.data === null ? (
+          <p className="muted">{t('app.loading')}</p>
+        ) : tokens.data.length === 0 ? (
           <p className="muted">{t('connect.noTokens')}</p>
         ) : (
           <ul className="token-list">
-            {tokens.map((tk) => (
+            {tokens.data.map((tk) => (
               <li key={tk.prefix}>
                 <span>
                   <strong>{tk.name}</strong> <span className="muted small">{tk.prefix}…</span>
                 </span>
-                <span className="muted small">
-                  {tk.last_used_at ? t('connect.lastUsed', { when: relativeTime(tk.last_used_at) }) : t('connect.neverUsed')}
-                </span>
-                <button type="button" className="btn btn-small" onClick={() => void revoke(tk.prefix)}>
+                <span className="muted small">{tk.last_used_at ? t('connect.lastUsed', { when: relativeTime(tk.last_used_at) }) : t('connect.neverUsed')}</span>
+                <button type="button" className="btn btn-small" onClick={() => void revoke(tk.prefix)} disabled={revoking.busy}>
                   {t('connect.revoke')}
                 </button>
               </li>

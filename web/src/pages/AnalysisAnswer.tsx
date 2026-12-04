@@ -1,10 +1,11 @@
-import { useEffect, useRef, useState } from 'react';
-import { api, chat, type AnalysisAnswer as Answer, type ChatChange, type DashboardSummary, type Evidence } from '../api';
+import { memo, useEffect, useRef, useState } from 'react';
+import { CircleAlert, CircleCheck, CircleHelp, type LucideIcon } from 'lucide-react';
+import { api, chat, errorText, type AnalysisAnswer as Answer, type ChatChange, type DashboardSummary, type Evidence } from '../api';
 import { useNavigate } from '../router';
 import { useTabActive } from '../tabs';
 import { currentLanguage, t, type MessageKey } from '../i18n';
 import { compare, parseCondition } from '../../../src/shared/template';
-import { CopyButton } from '../ui';
+import { CopyButton, ErrorText, Icon, useDialogFocus } from '../ui';
 
 /**
  * An analysis answer: the conclusion, findings with how sure they are and the
@@ -86,7 +87,7 @@ function VisualFrame({
     let live = true;
     loadEvidence(conversation, visual.evidence).then(
       (e) => live && setEvidence(e),
-      (err: Error) => live && setError(err.message),
+      (err: unknown) => live && setError(errorText(err, t('app.error'))),
     );
     return () => {
       live = false;
@@ -127,8 +128,9 @@ function VisualFrame({
     );
   }, [ready, evidence, visual, locale, wide]);
 
-  if (error) return <p className="form-error small">{error}</p>;
-  return <iframe ref={ref} className="ana-frame" title={visual.title} sandbox="allow-scripts" src="/frame?plugins=core" style={{ height }} />;
+  if (error) return <ErrorText small>{error}</ErrorText>;
+  // Far down a long conversation, a frame loads when it comes near the screen.
+  return <iframe ref={ref} className="ana-frame" title={visual.title} sandbox="allow-scripts" loading="lazy" src="/frame?plugins=core" style={{ height }} />;
 }
 
 export function EvidenceChip({ id, onOpen }: { id: string; onOpen: (id: string) => void }) {
@@ -149,7 +151,7 @@ export function EvidenceBody({ conversation, id }: { conversation: string; id: s
     setError('');
     loadEvidence(conversation, id).then(
       (e) => live && setEvidence(e),
-      (err: Error) => live && setError(err.message),
+      (err: unknown) => live && setError(errorText(err, t('app.error'))),
     );
     return () => {
       live = false;
@@ -160,7 +162,7 @@ export function EvidenceBody({ conversation, id }: { conversation: string; id: s
   const dataset = typeof input['name'] === 'string' ? input['name'] : null;
   const params = input['params'] && typeof input['params'] === 'object' ? (input['params'] as Record<string, unknown>) : null;
   const rows = evidence?.rows.slice(0, 100) ?? [];
-  if (error) return <p className="form-error">{error}</p>;
+  if (error) return <ErrorText>{error}</ErrorText>;
   if (!evidence) return <p className="muted">{t('app.loading')}</p>;
   return (
     <div className="evidence stack">
@@ -208,6 +210,8 @@ export function EvidenceBody({ conversation, id }: { conversation: string; id: s
 /** A piece of evidence over the page, where there is no side panel for it. */
 export function EvidenceDialog({ conversation, id, onClose }: { conversation: string; id: string; onClose: () => void }) {
   const active = useTabActive();
+  const box = useRef<HTMLDivElement>(null);
+  useDialogFocus(box, active);
   useEffect(() => {
     if (!active) return;
     const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
@@ -216,10 +220,10 @@ export function EvidenceDialog({ conversation, id, onClose }: { conversation: st
   }, [onClose, active]);
   return (
     <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal" role="dialog" aria-modal="true" aria-labelledby="evidence-title" onClick={(e) => e.stopPropagation()}>
+      <div className="modal" role="dialog" aria-modal="true" aria-labelledby="evidence-title" onClick={(e) => e.stopPropagation()} ref={box}>
         <div className="modal-head">
           <h2 id="evidence-title">{t('ana.evidence.title', { id })}</h2>
-          <button type="button" className="btn" onClick={onClose}>
+          <button type="button" className="btn" onClick={onClose} data-autofocus>
             {t('ana.evidence.close')}
           </button>
         </div>
@@ -263,7 +267,7 @@ function PinMenu({
         setDashboards(editable);
         if (!editable.some((d) => d.name === name)) setName(editable[0]?.name ?? '');
       },
-      (err: Error) => setError(err.message),
+      (err: unknown) => setError(errorText(err, t('app.error'))),
     );
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -294,7 +298,7 @@ function PinMenu({
       setDone({ dashboard: name, title, version: r.version });
       onPinned?.({ dashboard: name, title, from: r.from, to: r.version, blocks: { added: [r.block], changed: [], removed: [], settings: true } });
     } catch (err) {
-      setError(err instanceof Error ? err.message : t('app.error'));
+      setError(errorText(err, t('app.error')));
     } finally {
       setBusy(false);
     }
@@ -344,7 +348,7 @@ function PinMenu({
             </label>
           )}
           <p className="muted small">{t('ana.pin.hint')}</p>
-          {error && <p className="form-error small">{error}</p>}
+          <ErrorText small>{error}</ErrorText>
           <div className="row end">
             <button type="button" className="btn btn-small" onClick={onClose}>
               {t('common.cancel')}
@@ -359,13 +363,26 @@ function PinMenu({
   );
 }
 
-const CONFIDENCE: Record<string, MessageKey> = {
-  confirmed: 'ana.confidence.confirmed',
-  likely: 'ana.confidence.likely',
-  inconclusive: 'ana.confidence.inconclusive',
+function Confidence({ level }: { level: string }) {
+  const c = (Object.hasOwn(CONFIDENCE, level) ? CONFIDENCE[level] : undefined) ?? CONFIDENCE['inconclusive']!;
+  const kind = Object.hasOwn(CONFIDENCE, level) ? level : 'inconclusive';
+  return (
+    <span className={`ana-confidence ${kind}`}>
+      <Icon icon={c.icon} />
+      {t(c.label)}
+    </span>
+  );
+}
+
+/** How sure a finding is: a word and a mark, not a colour alone. */
+const CONFIDENCE: Record<string, { label: MessageKey; icon: LucideIcon }> = {
+  confirmed: { label: 'ana.confidence.confirmed', icon: CircleCheck },
+  likely: { label: 'ana.confidence.likely', icon: CircleAlert },
+  inconclusive: { label: 'ana.confidence.inconclusive', icon: CircleHelp },
 };
 
-export function AnalysisAnswer({
+/** An answer draws again only when it, or what it is shown with, changes: not with every word streamed after it. */
+export const AnalysisAnswer = memo(function AnalysisAnswer({
   answer,
   conversation,
   locale,
@@ -393,6 +410,8 @@ export function AnalysisAnswer({
     return () => window.removeEventListener('keydown', onKey);
   }, [expanded, active]);
   const shown = expanded === null ? null : answer.visuals[expanded];
+  const dialog = useRef<HTMLDivElement>(null);
+  useDialogFocus(dialog, active && shown !== null && shown !== undefined);
   const chips = (ids: string[]) =>
     ids.length > 0 && (
       <span className="ana-chips">
@@ -427,12 +446,12 @@ export function AnalysisAnswer({
       ))}
       {shown && (
         <div className="modal-backdrop" onClick={() => setExpanded(null)}>
-          <div className="modal" role="dialog" aria-modal="true" aria-label={shown.title} onClick={(e) => e.stopPropagation()}>
+          <div className="modal" role="dialog" aria-modal="true" aria-label={shown.title} onClick={(e) => e.stopPropagation()} ref={dialog}>
             <div className="modal-head">
               <h2>
                 {shown.title} {chips([shown.evidence])}
               </h2>
-              <button type="button" className="btn" onClick={() => setExpanded(null)}>
+              <button type="button" className="btn" onClick={() => setExpanded(null)} data-autofocus>
                 {t('ana.evidence.close')}
               </button>
             </div>
@@ -448,7 +467,7 @@ export function AnalysisAnswer({
           <ul className="ana-list">
             {answer.findings.map((f, i) => (
               <li key={i}>
-                <span className={`ana-confidence ${f.confidence}`}>{t(CONFIDENCE[f.confidence] ?? 'ana.confidence.inconclusive')}</span> {f.text} {chips(f.evidence)}
+                <Confidence level={f.confidence} /> {f.text} {chips(f.evidence)}
               </li>
             ))}
           </ul>
@@ -484,4 +503,4 @@ export function AnalysisAnswer({
       )}
     </article>
   );
-}
+});

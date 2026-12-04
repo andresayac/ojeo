@@ -31,13 +31,17 @@ import {
   Send,
   Share2,
   Sparkles,
+  TriangleAlert,
   Undo2,
   X,
 } from 'lucide-react';
 import {
   api,
   chat,
+  downloadFile,
+  errorText,
   getJson,
+  isApiError,
   type AiUsage,
   type ChatChange,
   type ChatContext,
@@ -57,11 +61,11 @@ import { downloadDataUrl, ExportMenu, exportName } from './exportPage';
 import { LookPicker } from './LookPicker';
 import { kindOf, SelectionCard, selectionLabel } from './SelectionCard';
 import { HistoryPanel } from './HistoryPanel';
-import { relativeTime, t, type MessageKey } from '../i18n';
+import { plural, relativeTime, t, type MessageKey } from '../i18n';
 import { Link, useLocation, useNavigate } from '../router';
 import { useTab, useTabActive, useTabTitle } from '../tabs';
 import { rememberDashboard, useShell } from '../shell';
-import { Icon, Popover, scrollToPoint } from '../ui';
+import { confirmAction, copyText, ErrorText, Icon, Popover, scrollToPoint, useDialogFocus } from '../ui';
 
 const PRESETS = ['today', 'yesterday', 'last_7_days', 'last_30_days', 'this_month', 'last_month', 'this_year', 'custom'] as const;
 
@@ -80,14 +84,23 @@ export interface FramePayload {
   currency?: string;
   /** The data is on its way: the frame draws the blocks with placeholders. */
   skeleton?: boolean;
+  /** The version drawn: the frame names it in every edit, so a text edit applies to the page it was typed on. */
+  rev?: number;
 }
 
+/** What a page needs to be drawn: a dashboard, or what a share link shows of one. */
+export interface FramePage {
+  frame_html: string;
+  locale: string;
+  currency: string;
+  doc: { look?: Look };
+}
+
+/** Data for the page, with the tab and the version it was read for. */
+export type PageData = DashboardData & { tab?: string | undefined; version?: string | undefined };
+
 /** What the frame draws while a dashboard's first data loads: its blocks, without numbers. */
-export function skeletonPayload(
-  dash: { frame_html: string; locale: string; currency: string; doc: { look?: Look } },
-  theme: 'light' | 'dark',
-  tab?: string,
-): FramePayload {
+export function skeletonPayload(dash: FramePage, theme: 'light' | 'dark', tab?: string): FramePayload {
   return {
     html: dash.frame_html,
     data: {},
@@ -99,6 +112,59 @@ export function skeletonPayload(
     currency: dash.currency,
     skeleton: true,
   };
+}
+
+/**
+ * What the frame is asked to draw. Each new payload rebuilds the page and every
+ * chart in the frame (and forgets how a table was sorted), so a new one is made
+ * only when what is drawn changes: the page, its data, the theme, the marked
+ * blocks. Waiting for data, or a reload that brings the same page, sends nothing.
+ * Data read for another version than the page on screen is not drawn with it:
+ * the frame keeps what it has until the matching data comes.
+ */
+export function useFramePayload(
+  page: FramePage | null,
+  data: PageData | null,
+  o: { theme: 'light' | 'dark'; loading: boolean; tab?: string | undefined; version?: string | undefined; rev?: number | undefined; highlight?: string[] | undefined },
+): FramePayload | null {
+  const html = page?.frame_html ?? '';
+  const locale = page?.locale ?? '';
+  const currency = page?.currency ?? '';
+  const lookKey = page?.doc.look ? JSON.stringify(page.doc.look) : '';
+  const current = data && (o.version === undefined || data.version === o.version) ? data : null;
+  const highlightKey = (o.highlight ?? []).join('\n');
+  const drawn = useMemo<FramePayload | null>(() => {
+    if (!page || !current) return null;
+    const look = lookKey ? (JSON.parse(lookKey) as Look) : undefined;
+    const highlight = highlightKey ? highlightKey.split('\n') : [];
+    return {
+      html,
+      data: current.data,
+      filters: current.filters,
+      theme: o.theme,
+      locale,
+      ...(current.tab ? { tab: current.tab } : {}),
+      ...(highlight.length ? { highlight } : {}),
+      ...(look ? { look } : {}),
+      currency,
+      ...(o.rev !== undefined ? { rev: o.rev } : {}),
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [html, locale, currency, lookKey, current, o.theme, highlightKey, o.rev]);
+  const waiting = !data && o.loading;
+  const skeleton = useMemo<FramePayload | null>(
+    () => (page && waiting ? skeletonPayload(page, o.theme, o.tab) : null),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [html, locale, currency, lookKey, o.theme, o.tab, waiting],
+  );
+  const last = useRef<FramePayload | null>(null);
+  if (drawn) last.current = drawn;
+  return drawn ?? (data ? last.current : skeleton);
+}
+
+/** An entry of a record the page wrote (its data sources, its detail lists), by its own name only. */
+export function own<T>(record: Record<string, T> | undefined, key: string): T | undefined {
+  return record && Object.hasOwn(record, key) ? record[key] : undefined;
 }
 
 /** The frame's wrapper: placeholders while the first data loads, the page softened while new data comes. */
@@ -188,45 +254,69 @@ function frameRequest(msg: unknown): FrameRequest | null {
   return null;
 }
 
-/** The sandboxed frame the page is drawn in. It only receives the page and its data. */
+/** What the drawn page reports while the person selects or edits. */
 interface SelectionEvents {
   select(selection: FrameSelection): void;
   cleared(): void;
   /** The person left selection mode from inside the frame (Esc). */
   stopped(): void;
-  /** An edit made by touching the page, in edit mode. */
-  edit(edit: TouchEdit): void;
+  /** An edit made by touching the page, in edit mode; rev is the version the frame had drawn. */
+  edit(edit: TouchEdit, rev: number | undefined): void;
   /** Ctrl+Z or Ctrl+Y pressed inside the frame. */
   key(key: 'undo' | 'redo'): void;
   /** A block picked by clicking it, in edit mode. */
   pick(block: string): void;
 }
 
+/** A command for the frame (clear the selection, widen it, draw a picture of the page). */
+export type FrameCommand = { seq: number; msg: Record<string, unknown> };
+
+/** How long the frame may take to draw the page as an image before it counts as failed. */
+const SNAPSHOT_TIMEOUT = 30_000;
+
+/**
+ * Whether the person just clicked or typed. Activation inside the frame counts for this page too; a
+ * browser without the API is trusted, as before it existed.
+ */
+const userActed = () => (navigator as Navigator & { userActivation?: { isActive: boolean } }).userActivation?.isActive ?? true;
+
+/**
+ * The sandboxed frame the page is drawn in. It only receives the page and its data.
+ * The page in it runs code the assistant wrote, so what it sends back is only taken
+ * when it makes sense now: a selection while selecting, an edit while editing, a
+ * picture when one was asked for, a download or a detail list right after a click.
+ */
 export function DashboardFrame({
   plugins,
   payload,
   onRequest,
   onFocus,
   selecting,
+  selected = false,
   editing,
   command,
   selection,
   onSnapshot,
+  onError,
 }: {
   plugins: string[];
   payload: FramePayload | null;
-  /** The frame drew the page as a PNG (a data URL), or could not. */
+  /** The frame drew the page as a PNG (a data URL), or could not (null). */
   onSnapshot?: ((url: string | null) => void) | undefined;
   onRequest: (r: FrameRequest) => void;
   /** The frame drew a marked block this far from the top of the window; frame is the iframe. */
   onFocus?: (viewportTop: number, frame: HTMLElement) => void;
   /** Selection mode: a click selects instead of acting. */
   selecting: boolean;
+  /** Something is selected: the frame may report it again, wider or narrower. */
+  selected?: boolean;
   /** Edit mode: texts can be typed over and blocks arranged. */
   editing: boolean;
-  /** A message for the frame (clear the selection, widen it); sent once per seq. */
-  command: { seq: number; msg: Record<string, unknown> } | null;
+  /** A message for the frame; each seq is sent once, and only to the frame that was there when it was given. */
+  command: FrameCommand | null;
   selection?: SelectionEvents | undefined;
+  /** The page could not be drawn (its message), or it was drawn again (null). */
+  onError?: ((message: string | null) => void) | undefined;
 }) {
   const ref = useRef<HTMLIFrameElement>(null);
   const [ready, setReady] = useState(false);
@@ -239,44 +329,69 @@ export function DashboardFrame({
   events.current = selection;
   const snap = useRef(onSnapshot);
   snap.current = onSnapshot;
+  const failed = useRef(onError);
+  failed.current = onError;
+  const modes = useRef({ selecting, selected, editing });
+  modes.current = { selecting, selected, editing };
+  // Commands given before this frame existed are not for it (a picture asked of the frame before it).
+  const sent = useRef(command?.seq ?? 0);
+  /** A picture was asked for and not answered yet: its timer. */
+  const snapshotTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const snapshotDone = (url: string | null) => {
+    if (!snapshotTimer.current) return;
+    clearTimeout(snapshotTimer.current);
+    snapshotTimer.current = null;
+    snap.current?.(url);
+  };
 
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {
       if (!ref.current || event.source !== ref.current.contentWindow) return;
-      const msg = event.data as { type?: string; height?: unknown } | null;
-      if (msg?.type === 'ready') setReady(true);
-      if (msg?.type === 'height' && typeof msg.height === 'number') setHeight(Math.min(Math.max(msg.height, 120), 30_000));
-      const top = (msg as { top?: unknown } | null)?.top;
-      if (msg?.type === 'focus' && typeof top === 'number' && Number.isFinite(top)) {
-        focus.current?.(ref.current.getBoundingClientRect().top + top, ref.current);
-      }
-      if (msg?.type === 'select') {
-        const s = frameSelection((msg as { selection?: unknown }).selection);
+      const msg = event.data as Record<string, unknown> | null;
+      if (!msg || typeof msg !== 'object') return;
+      const type = msg['type'];
+      const mode = modes.current;
+      if (type === 'ready') setReady(true);
+      else if (type === 'height' && typeof msg['height'] === 'number') setHeight(Math.min(Math.max(msg['height'], 120), 30_000));
+      else if (type === 'focus' && typeof msg['top'] === 'number' && Number.isFinite(msg['top'])) {
+        focus.current?.(ref.current.getBoundingClientRect().top + msg['top'], ref.current);
+      } else if (type === 'select') {
+        if (!mode.selecting && !mode.selected) return;
+        const s = frameSelection(msg['selection']);
         if (s) events.current?.select(s);
-      }
-      if (msg?.type === 'select-cleared') events.current?.cleared();
-      if (msg?.type === 'snapshot') {
-        const url = (msg as { url?: unknown }).url;
-        snap.current?.(typeof url === 'string' && url.startsWith('data:image/png;base64,') && url.length < 80_000_000 ? url : null);
-      }
-      if (msg?.type === 'edit') {
-        const edit = frameEdit((msg as { edit?: unknown }).edit);
-        if (edit) events.current?.edit(edit);
-      }
-      if (msg?.type === 'edit-pick') {
-        const block = clip((msg as { block?: unknown }).block, 60);
+      } else if (type === 'select-cleared') events.current?.cleared();
+      else if (type === 'snapshot') {
+        const url = msg['url'];
+        snapshotDone(typeof url === 'string' && url.startsWith('data:image/png;base64,') && url.length < 80_000_000 ? url : null);
+      } else if (type === 'edit') {
+        if (!mode.editing) return;
+        const edit = frameEdit(msg['edit']);
+        const rev = typeof msg['rev'] === 'number' && Number.isInteger(msg['rev']) && msg['rev'] > 0 ? msg['rev'] : undefined;
+        if (edit) events.current?.edit(edit, rev);
+      } else if (type === 'edit-pick') {
+        if (!mode.editing) return;
+        const block = clip(msg['block'], 60);
         if (block) events.current?.pick(block);
-      }
-      if (msg?.type === 'edit-key') {
-        const key = (msg as { key?: unknown }).key;
+      } else if (type === 'edit-key') {
+        if (!mode.editing) return;
+        const key = msg['key'];
         if (key === 'undo' || key === 'redo') events.current?.key(key);
+      } else if (type === 'select-mode') {
+        if (msg['on'] === false) events.current?.stopped();
+      } else if (type === 'error') failed.current?.(clip(msg['message'], 300) || t('dash.frameError.unknown'));
+      else if (type === 'rendered') failed.current?.(null);
+      else {
+        // A download or a detail list: only right after the person clicked something in the page.
+        const request = frameRequest(msg);
+        if (request && userActed()) handler.current(request);
       }
-      if (msg?.type === 'select-mode' && (msg as { on?: unknown }).on === false) events.current?.stopped();
-      const request = frameRequest(msg);
-      if (request) handler.current(request);
     };
     window.addEventListener('message', onMessage);
-    return () => window.removeEventListener('message', onMessage);
+    return () => {
+      window.removeEventListener('message', onMessage);
+      if (snapshotTimer.current) clearTimeout(snapshotTimer.current);
+    };
   }, []);
 
   useEffect(() => {
@@ -294,9 +409,18 @@ export function DashboardFrame({
   }, [ready, editing]);
 
   useEffect(() => {
-    if (ready && command) ref.current?.contentWindow?.postMessage(command.msg, '*');
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ready, command?.seq]);
+    if (!ready || !command || command.seq <= sent.current) return;
+    sent.current = command.seq;
+    if (command.msg['type'] === 'snapshot') {
+      if (snapshotTimer.current) clearTimeout(snapshotTimer.current);
+      // A page that never answers does not leave the download button spinning.
+      snapshotTimer.current = setTimeout(() => {
+        snapshotTimer.current = null;
+        snap.current?.(null);
+      }, SNAPSHOT_TIMEOUT);
+    }
+    ref.current?.contentWindow?.postMessage(command.msg, '*');
+  }, [ready, command]);
 
   return (
     <iframe
@@ -326,10 +450,12 @@ export function ListFilter(props: {
 }) {
   const { filter, values, data, locale, onChange } = props;
   const selected = many(values[filter.name]);
-  // Choices seen while nothing was selected, so they stay visible after choosing one.
+  // Choices seen while nothing was selected, so they stay visible after choosing one
+  // (the source may be filtered by this same filter, and then shows only what is chosen).
   const remembered = useRef<{ value: string; count?: number }[]>([]);
-  const source = data?.data[filter.options.data];
-  if (source && !('error' in source) && selected.length === 0) {
+  const source = own(data?.data, filter.options.data);
+  let read: { value: string; count?: number }[] = [];
+  if (source && !('error' in source)) {
     const vi = source.columns.findIndex((c) => c.name === filter.options.column);
     const ci = filter.options.count ? source.columns.findIndex((c) => c.name === filter.options.count) : -1;
     const seen = new Map<string, number | undefined>();
@@ -340,8 +466,13 @@ export function ListFilter(props: {
       const n = ci >= 0 ? Number(row[ci]) : undefined;
       seen.set(key, n === undefined || Number.isNaN(n) ? seen.get(key) : (seen.get(key) ?? 0) + n);
     }
-    remembered.current = [...seen.entries()].map(([value, count]) => (count === undefined ? { value } : { value, count }));
+    read = [...seen.entries()].map(([value, count]) => (count === undefined ? { value } : { value, count }));
+    if (selected.length === 0) remembered.current = read;
   }
+  // A page opened with a choice made (from a link, a restored tab) has not seen the whole list yet: it shows what
+  // the data has now, and whatever is chosen is always there to be unchosen.
+  const known = remembered.current.length ? remembered.current : read;
+  const choices = [...known, ...selected.filter((v) => !known.some((o) => o.value === v)).map((value) => ({ value }))];
   const fmt = new Intl.NumberFormat(locale);
   const toggle = (value: string) => {
     const next = selected.includes(value) ? selected.filter((v) => v !== value) : [...selected, value];
@@ -366,7 +497,7 @@ export function ListFilter(props: {
         >
           {t('filter.all')}
         </button>
-        {remembered.current.map((o) => (
+        {choices.map((o: { value: string; count?: number }) => (
           <button
             key={o.value}
             type="button"
@@ -519,6 +650,15 @@ const ELEMENTS: { id: string; icon: LucideIcon; label: MessageKey; prompt: Messa
   { id: 'text', icon: Type, label: 'studio.el.text', prompt: 'studio.el.text.prompt' },
 ];
 
+/** A change on the undo or redo stack: the draft went from one version to another. */
+interface Step {
+  from: number;
+  to: number;
+}
+
+/** How long a filter waits for the next one before asking for data: picking several chips asks once. */
+const DATA_DEBOUNCE = 250;
+
 export function DashboardView(props: { name: string; me: Me; team: Me['teams'][number]; theme: 'light' | 'dark' }) {
   const { name, team, theme } = props;
   const { query } = useLocation();
@@ -531,9 +671,13 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
   const asked = query.get('version');
   const version = asked === 'draft' ? 'draft' : asked && /^\d{1,6}$/.test(asked) ? asked : undefined;
   const [dash, setDash] = useState<Dashboard | null | 'missing'>(null);
+  /** The page is being read again (another version, a new draft): what is on screen stays, softened. */
+  const [docLoading, setDocLoading] = useState(false);
+  /** Reading the page failed for a reason other than it not existing: said, with a way to try again. */
+  const [docError, setDocError] = useState('');
   const [values, setValues] = useState<FilterValues>(() => filterValuesFrom(query));
   const fresh = useRef(false);
-  const [data, setData] = useState<(DashboardData & { tab?: string | undefined }) | null>(null);
+  const [data, setData] = useState<PageData | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [reload, setReload] = useState(0);
@@ -542,7 +686,8 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
   const prefetched = useRef(new Set<string>());
   const [publishBusy, setPublishBusy] = useState(false);
   const [publishError, setPublishError] = useState('');
-  const [visibility, setVisibility] = useState<'private' | 'team'>('team');
+  /** The visibility the person picked in the publish dialog; until then, the dashboard's own. */
+  const [visibility, setVisibility] = useState<'private' | 'team' | null>(null);
   const [notice, setNotice] = useState('');
   const [tab, setTab] = useState(() => query.get('tab') ?? '');
   const [drill, setDrill] = useState<Extract<FrameRequest, { type: 'drill' }> | null>(null);
@@ -552,17 +697,36 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
   const [chatAlive, setChatAlive] = useState(() => query.has('chat'));
   const [chatId] = useState(() => query.get('chat'));
   const [aiUsage, setAiUsage] = useState<AiUsage | null>(null);
-  const [highlight, setHighlight] = useState<string[]>([]);
+  /** Blocks the assistant just changed, marked once the version it saved is on screen. */
+  const [highlight, setHighlight] = useState<{ blocks: string[]; version: number } | null>(null);
   // Selecting part of the dashboard: what it is and where it comes from.
   const [selecting, setSelecting] = useState(false);
   const [selection, setSelection] = useState<FrameSelection | null>(null);
-  const [frameCommand, setFrameCommand] = useState<{ seq: number; msg: Record<string, unknown> } | null>(null);
+  const [frameCommand, setFrameCommand] = useState<FrameCommand | null>(null);
   const tellFrame = (msg: Record<string, unknown>) => setFrameCommand((c) => ({ seq: (c?.seq ?? 0) + 1, msg }));
+  /** The page in the frame could not be drawn: what the frame said. */
+  const [frameError, setFrameError] = useState<string | null>(null);
   // Editing by touching, and undo/redo of any change made in this visit (by hand or by the assistant).
   const [editing, setEditing] = useState(false);
-  const [edits, setEdits] = useState<{ undo: { from: number; to: number }[]; redo: { from: number; to: number }[] }>({ undo: [], redo: [] });
   const [editStatus, setEditStatus] = useState<{ kind: 'saving' | 'saved' | 'error'; text: string } | null>(null);
-  const editBusy = useRef(false);
+  /*
+   * Changes run one after another, in the order they were made, each on the draft the one before it
+   * saved: latest is the newest draft version known (from saves and reads), so a change made right
+   * after another is not refused as "someone saved it". The undo stack knows the version it leads to
+   * (stackAt); when the draft moved without it (another person, another window), it is cleared.
+   */
+  const stack = useRef<{ undo: Step[]; redo: Step[] }>({ undo: [], redo: [] });
+  const [, redrawStack] = useState(0);
+  const setStack = (next: { undo: Step[]; redo: Step[] }) => {
+    stack.current = { undo: next.undo.slice(-50), redo: next.redo.slice(-50) };
+    redrawStack((n) => n + 1);
+  };
+  const stackAt = useRef<number | null>(null);
+  const latest = useRef<number | null>(null);
+  const queue = useRef<Promise<void>>(Promise.resolve());
+  const pendingRef = useRef(0);
+  const [pending, setPending] = useState(0);
+  const editBusy = pending > 0;
   const [dashReload, setDashReload] = useState(0);
   const [copied, setCopied] = useState(false);
   // Downloading the page as an image, and the housekeeping of the menu: duplicate, move to an area, archive.
@@ -573,9 +737,10 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
   // The studio: the block picked to change, and a request prepared for the assistant.
   const [picked, setPicked] = useState<string | null>(null);
   const [draft, setDraft] = useState<{ seq: number; text: string } | null>(null);
-  /** Reload the document without clearing the page (after the assistant saved a draft). */
-  const quiet = useRef(false);
+  /** A share link just made: its address is shown once, and kept here until dismissed, wherever the panels go. */
+  const [sharedLink, setSharedLink] = useState<string | null>(null);
   const focusPending = useRef(false);
+  const hasDash = useRef(false);
 
   useEffect(() => {
     chat.status().then(setAiUsage, () => setAiUsage(null));
@@ -622,24 +787,49 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
   const tabs = dash && dash !== 'missing' ? (dash.doc.tabs ?? []) : [];
   const activeTab = tabs.some((x) => x.id === tab) ? tab : tabs[0]?.id;
 
+  /** A page read from the server: the newest draft known, and whether the undo stack still leads to it. */
+  const reconcile = (d: Dashboard) => {
+    const known = latest.current ?? 0;
+    // An older answer (read while a change was saving) says nothing new.
+    if (d.draft_version < known) return;
+    latest.current = d.draft_version;
+    if (pendingRef.current === 0 && stackAt.current !== null && d.draft_version !== stackAt.current) {
+      // The draft moved without this page: undoing now would overwrite someone else's change.
+      stackAt.current = null;
+      setStack({ undo: [], redo: [] });
+    }
+  };
+
+  // The page. Once one is on screen it is never taken away: another version, a new draft or a reload
+  // soften it while the next one comes, so the frame and a running answer of the assistant stay.
   useEffect(() => {
     let live = true;
-    if (!quiet.current) setDash(null);
-    quiet.current = false;
+    setDocLoading(true);
     api
       .dashboard(name, version)
       .then((d) => {
         if (!live) return;
+        hasDash.current = true;
+        reconcile(d);
         setDash(d);
-        setVisibility(d.can_publish_team ? 'team' : 'private');
+        setDocError('');
         rememberDashboard(team.id, name, d.title);
       })
-      .catch(() => live && setDash('missing'));
+      .catch((err: unknown) => {
+        if (!live) return;
+        // Only a first read that the server answers "not found" or "not yours" means there is no such dashboard.
+        if (!hasDash.current && (isApiError(err, 404) || isApiError(err, 403))) setDash('missing');
+        else setDocError(errorText(err, t('app.error')));
+      })
+      .finally(() => live && setDocLoading(false));
     return () => {
       live = false;
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [name, version, dashReload, team.id]);
 
+  /** The version on screen, as data requests name it; its number changes with each new draft. */
+  const shownVersion = dash && dash !== 'missing' ? `${versionQuery(dash)}:${dash.version.number}` : '';
   const valuesKey = JSON.stringify(values);
   useEffect(() => {
     if (!dash || dash === 'missing') return;
@@ -651,22 +841,37 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
     fresh.current = false;
     setLoading(true);
     setError('');
-    api
-      .data(name, params)
-      .then((d) => {
-        // The frame shows the tab its data belongs to, so switching never draws a tab without its data.
-        if (!controller.signal.aborted) setData({ ...d, tab: activeTab });
-      })
-      .catch((err: Error) => !controller.signal.aborted && setError(err.message))
-      .finally(() => !controller.signal.aborted && setLoading(false));
+    const forVersion = shownVersion;
+    const forTab = activeTab;
+    // The first data comes at once; later ones wait a moment for the next filter.
+    const timer = setTimeout(
+      () => {
+        api
+          .data(name, params, controller.signal)
+          .then((d) => {
+            // The frame shows the tab its data belongs to, so switching never draws a tab without its data.
+            if (!controller.signal.aborted) setData({ ...d, tab: forTab, version: forVersion });
+          })
+          .catch((err: unknown) => {
+            if (!controller.signal.aborted) setError(errorText(err, t('app.error')));
+          })
+          .finally(() => {
+            if (!controller.signal.aborted) setLoading(false);
+          });
+      },
+      data ? DATA_DEBOUNCE : 0,
+    );
     const url = toParams(values);
     if (version) url.set('version', version);
     if (activeTab && activeTab !== tabs[0]?.id) url.set('tab', activeTab);
     const qs = url.toString();
     navigate(`/d/${encodeURIComponent(name)}${qs ? `?${qs}` : ''}`, { silent: true });
-    return () => controller.abort();
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [dash, valuesKey, reload, activeTab]);
+  }, [shownVersion, valuesKey, reload, activeTab]);
 
   useEffect(() => {
     if (!loading) {
@@ -698,36 +903,47 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loading, data]);
 
-  const payload = useMemo<FramePayload | null>(() => {
-    if (!dash || dash === 'missing') return null;
-    if (!data) return loading ? skeletonPayload(dash, theme, activeTab) : null;
-    return {
-      html: dash.frame_html,
-      data: data.data,
-      filters: data.filters,
-      theme,
-      locale: dash.locale,
-      ...(data.tab ? { tab: data.tab } : {}),
-      ...(highlight.length ? { highlight } : {}),
-      ...(dash.doc.look ? { look: dash.doc.look } : {}),
-      currency: dash.currency,
-    };
-  }, [dash, data, theme, highlight, loading, activeTab]);
+  const page = dash && dash !== 'missing' ? dash : null;
+  const payload = useFramePayload(page, data, {
+    theme,
+    loading,
+    tab: activeTab,
+    version: shownVersion,
+    rev: page?.version.number,
+    highlight: highlight && page && highlight.version === page.version.number ? highlight.blocks : undefined,
+  });
 
-  /** Shows the draft with the changed blocks marked, scrolling to the first one. */
-  const showChange = (change: ChatChange & { undone?: boolean }) => {
-    if (change.dashboard !== name) return;
-    // The page changed: element numbers may point elsewhere now.
-    setSelection(null);
-    if (!change.undone && change.from >= 1) setEdits((h) => ({ undo: [...h.undo, { from: change.from, to: change.to }].slice(-50), redo: [] }));
-    setHighlight(change.undone ? [] : [...change.blocks.added, ...change.blocks.changed]);
-    focusPending.current = !change.undone;
-    quiet.current = true;
+  /** Goes to the latest draft, or reads it again when it is on screen. */
+  const reloadDraft = () => {
     if (version !== 'draft') {
       const url = toParams(values);
       url.set('version', 'draft');
       navigate(`/d/${encodeURIComponent(name)}?${url.toString()}`);
     } else setDashReload((n) => n + 1);
+  };
+
+  /** Shows a change of the assistant: the draft, with the blocks it changed marked, scrolled to the first one. */
+  const reveal = (change: ChatChange & { undone?: boolean }) => {
+    if (change.dashboard !== name) return;
+    // The page changed: element numbers may point elsewhere now.
+    setSelection(null);
+    // Marked on the draft as it is now: for an earlier change, the blocks it touched in today's draft.
+    setHighlight(change.undone ? null : { blocks: [...change.blocks.added, ...change.blocks.changed], version: Math.max(change.to, latest.current ?? 0) });
+    focusPending.current = !change.undone;
+    reloadDraft();
+  };
+
+  /** A change the assistant just saved (or pinned): it goes on the undo stack, then shows. */
+  const record = (change: ChatChange & { undone?: boolean }) => {
+    if (change.dashboard !== name) return;
+    if (!change.undone) {
+      latest.current = Math.max(latest.current ?? 0, change.to);
+      if (change.from >= 1) {
+        setStack({ undo: [...stack.current.undo, { from: change.from, to: change.to }], redo: [] });
+        stackAt.current = change.to;
+      }
+    }
+    reveal(change);
   };
 
   const scrollToChange = (viewportTop: number, frame: HTMLElement) => {
@@ -754,64 +970,83 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
     setSelecting(true);
   };
 
-  /** Reloads the draft after a change, without clearing the page. */
-  const reloadDraft = () => {
-    quiet.current = true;
-    if (version !== 'draft') {
-      const url = toParams(values);
-      url.set('version', 'draft');
-      navigate(`/d/${encodeURIComponent(name)}?${url.toString()}`);
-    } else setDashReload((n) => n + 1);
-  };
-
-  /** Runs one change against the draft on screen, one at a time. */
-  const change = async (run: (base: number) => Promise<{ version: number }>, record: (base: number, saved: number) => void) => {
-    if (!dash || dash === 'missing' || editBusy.current) return;
-    editBusy.current = true;
-    // Changes always apply to the latest draft, even when an earlier version is on screen.
-    const base = dash.draft_version;
+  /**
+   * Runs one change against the latest draft, after the ones before it. base is the draft
+   * version it applies to: the one the frame drew for a text typed over it, else the newest known.
+   */
+  const change = (
+    run: (base: number) => Promise<{ version: number }>,
+    on: { saved?: (base: number, saved: number) => void; failed?: (stale: boolean) => void },
+    drawnOn?: number,
+  ) => {
+    if (!dash || dash === 'missing') return;
+    const fallback = dash.draft_version;
+    pendingRef.current += 1;
+    setPending(pendingRef.current);
     setEditStatus({ kind: 'saving', text: t('edit.saving') });
-    try {
-      const saved = await run(base);
-      if (saved.version === base) {
-        setEditStatus({ kind: 'saved', text: t('edit.unchanged') });
-      } else {
-        record(base, saved.version);
-        setEditStatus({ kind: 'saved', text: t('edit.saved', { n: saved.version }) });
+    queue.current = queue.current.then(async () => {
+      // Changes always apply to the latest draft, even when an earlier version is on screen.
+      const base = drawnOn ?? latest.current ?? fallback;
+      try {
+        const saved = await run(base);
+        latest.current = Math.max(latest.current ?? 0, saved.version);
+        if (saved.version === base) {
+          stackAt.current = base;
+          setEditStatus({ kind: 'saved', text: t('edit.unchanged') });
+        } else {
+          stackAt.current = saved.version;
+          on.saved?.(base, saved.version);
+          setEditStatus({ kind: 'saved', text: t('edit.saved', { n: saved.version }) });
+        }
+      } catch (err) {
+        const stale = isApiError(err, 400, 'dashboard.stale') || isApiError(err, 409, 'dashboard.stale');
+        if (stale) {
+          // Someone else saved the draft: the stack would undo their change, so it goes.
+          stackAt.current = null;
+          setStack({ undo: [], redo: [] });
+        }
+        on.failed?.(stale);
+        setEditStatus({ kind: 'error', text: errorText(err, t('app.error')) });
+      } finally {
+        pendingRef.current -= 1;
+        setPending(pendingRef.current);
+        setSelection(null);
+        reloadDraft();
       }
-    } catch (err) {
-      setEditStatus({ kind: 'error', text: err instanceof Error ? err.message : t('app.error') });
-    } finally {
-      editBusy.current = false;
-      setSelection(null);
-      reloadDraft();
-    }
+    });
   };
 
-  const applyEdit = (edit: TouchEdit) =>
-    void change(
-      (base) => api.edit(name, edit, base, t('edit.copyLabel')),
-      (base, saved) => setEdits((h) => ({ undo: [...h.undo, { from: base, to: saved }].slice(-50), redo: [] })),
-    );
+  const applyEdit = (edit: TouchEdit, drawnOn?: number) =>
+    change((base) => api.edit(name, edit, base, t('edit.copyLabel')), {
+      saved: (base, saved) => setStack({ undo: [...stack.current.undo, { from: base, to: saved }], redo: [] }),
+    }, edit.op === 'text' ? drawnOn : undefined);
 
   const undo = () => {
-    const last = edits.undo.at(-1);
+    const last = stack.current.undo.at(-1);
     if (!last) return;
-    void change(
-      (base) => api.revert(name, last.from, base),
-      (_base, saved) => setEdits((h) => ({ undo: h.undo.slice(0, -1), redo: [...h.redo, { from: saved, to: last.to }] })),
-    );
+    // Off the stack now, so a second undo goes one further back instead of repeating this one.
+    setStack({ undo: stack.current.undo.slice(0, -1), redo: stack.current.redo });
+    change((base) => api.revert(name, last.from, base), {
+      saved: (_base, saved) => setStack({ undo: stack.current.undo, redo: [...stack.current.redo, { from: saved, to: last.to }] }),
+      failed: (stale) => {
+        if (!stale) setStack({ undo: [...stack.current.undo, last], redo: stack.current.redo });
+      },
+    });
   };
 
   const redo = () => {
-    const next = edits.redo.at(-1);
+    const next = stack.current.redo.at(-1);
     if (!next) return;
-    void change(
-      (base) => api.revert(name, next.to, base),
-      (base, saved) => setEdits((h) => ({ undo: [...h.undo, { from: base, to: saved }], redo: h.redo.slice(0, -1) })),
-    );
+    setStack({ undo: stack.current.undo, redo: stack.current.redo.slice(0, -1) });
+    change((base) => api.revert(name, next.to, base), {
+      saved: (base, saved) => setStack({ undo: [...stack.current.undo, { from: base, to: saved }], redo: stack.current.redo }),
+      failed: (stale) => {
+        if (!stale) setStack({ undo: stack.current.undo, redo: [...stack.current.redo, next] });
+      },
+    });
   };
 
+  const edits = stack.current;
   keys.current = { undo, redo, active: active && (editing || edits.undo.length > 0 || edits.redo.length > 0) };
 
   const toggleEditing = () => {
@@ -850,7 +1085,25 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
     setDraft((d) => ({ seq: (d?.seq ?? 0) + 1, text }));
   };
 
-  if (dash === null) return <p className="muted page">{t('app.loading')}</p>;
+  if (dash === null) {
+    if (!docError) return <p className="muted page">{t('app.loading')}</p>;
+    return (
+      <div className="empty">
+        <ErrorText
+          action={
+            <button type="button" className="btn btn-small" onClick={() => setDashReload((n) => n + 1)} disabled={docLoading}>
+              {t('common.retry')}
+            </button>
+          }
+        >
+          {docError}
+        </ErrorText>
+        <Link href="/" className="btn">
+          {t('dash.back')}
+        </Link>
+      </div>
+    );
+  }
   if (dash === 'missing') {
     return (
       <div className="empty">
@@ -887,13 +1140,12 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
   const move = (area: string | null) =>
     void housekeeping(async () => {
       await api.moveDashboard(name, area);
-      quiet.current = true;
       setDashReload((n) => n + 1);
       shell.refreshLibrary();
     });
 
-  const archive = () => {
-    if (!confirm(t('dash.archive.confirm', { title: dash.doc.title }))) return;
+  const archive = async () => {
+    if (!(await confirmAction(t('dash.archive.confirm', { title: dash.doc.title }), { confirm: t('dash.archive') }))) return;
     void housekeeping(async () => {
       await api.archive(name);
       setEditing(false);
@@ -911,8 +1163,8 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
       shell.refreshLibrary();
     });
 
-  const deleteForGood = () => {
-    if (!confirm(t('dash.delete.confirm', { title: dash.doc.title }))) return;
+  const deleteForGood = async () => {
+    if (!(await confirmAction(t('dash.delete.confirm', { title: dash.doc.title }), { danger: true, confirm: t('dash.delete') }))) return;
     void housekeeping(async () => {
       await api.deleteDashboard(name);
       shell.refreshLibrary();
@@ -945,46 +1197,51 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
 
   /** Brings an earlier version back as the new draft; the history keeps everything. */
   const restore = (n: number) =>
-    void change(
-      (base) => api.revert(name, n, base),
-      (base, saved) => setEdits((h) => ({ undo: [...h.undo, { from: base, to: saved }].slice(-50), redo: [] })),
-    );
+    change((base) => api.revert(name, n, base), {
+      saved: (base, saved) => setStack({ undo: [...stack.current.undo, { from: base, to: saved }], redo: [] }),
+    });
 
   const download = (source: string) => {
-    if (!dash.doc.data?.[source]) return;
-    const a = document.createElement('a');
-    a.href = `/api/dashboards/${encodeURIComponent(name)}/csv/${encodeURIComponent(source)}?${dataParams().toString()}`;
-    a.download = '';
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
+    if (!own(dash.doc.data, source)) return;
+    void downloadFile(`/api/dashboards/${encodeURIComponent(name)}/csv/${encodeURIComponent(source)}?${dataParams().toString()}`, exportName(source, 'csv')).catch(
+      (err: unknown) => setError(errorText(err, t('app.error'))),
+    );
   };
 
   const onFrameRequest = (r: FrameRequest) => {
     if (r.type === 'download') download(r.source);
-    else if (dash.doc.drill?.[r.name]) setDrill(r);
+    else if (own(dash.doc.drill, r.name)) setDrill(r);
   };
 
   const loadedSources = Object.keys(data?.data ?? {}).filter((s) => !('error' in (data?.data[s] ?? {})));
+
+  // The person's pick, or the dashboard's own visibility once published, else the widest it may have.
+  const allowed = (v: 'private' | 'team') => (v === 'team' ? dash.can_publish_team : dash.can_publish_private);
+  const wanted = visibility ?? (dash.published ? dash.visibility : dash.can_publish_team ? 'team' : 'private');
+  const publishAs: 'private' | 'team' = allowed(wanted) ? wanted : wanted === 'team' ? 'private' : 'team';
 
   const publish = async (close: () => void) => {
     setPublishBusy(true);
     setPublishError('');
     try {
-      await api.publish(name, visibility);
+      // The draft the person reviewed: if it moved since, nothing is published and they see the new one first.
+      await api.publish(name, publishAs, dash.draft_version);
       close();
+      setVisibility(null);
       setNotice(t('dash.publish.done'));
       shell.refreshLibrary();
       go('published');
     } catch (err) {
-      setPublishError(err instanceof Error ? err.message : t('app.error'));
+      setPublishError(errorText(err, t('app.error')));
+      if (isApiError(err, 400, 'dashboard.stale') || isApiError(err, 409, 'dashboard.stale')) reloadDraft();
     } finally {
       setPublishBusy(false);
     }
   };
 
   const copyLink = () => {
-    void navigator.clipboard?.writeText(location.href).then(() => {
+    void copyText(location.href).then((ok) => {
+      if (!ok) return;
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
     });
@@ -1023,7 +1280,7 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
             {t('dash.restore')}
           </button>
           {dash.can_delete && (
-            <button type="button" className="btn btn-danger" onClick={deleteForGood} disabled={moreBusy}>
+            <button type="button" className="btn btn-danger" onClick={() => void deleteForGood()} disabled={moreBusy}>
               {t('dash.delete')}
             </button>
           )}
@@ -1050,7 +1307,12 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
       <div className="strip accent" role="status">
         <Icon icon={Pencil} />
         <span className="strip-text">{t('edit.notice')}</span>
-        {editStatus && <strong className={`edit-status ${editStatus.kind}`}>{editStatus.text}</strong>}
+        {editStatus && (
+          <strong className={`edit-status ${editStatus.kind}`}>
+            {editStatus.kind === 'error' && <Icon icon={TriangleAlert} />}
+            {editStatus.text}
+          </strong>
+        )}
       </div>
     );
   } else if (selecting) {
@@ -1304,7 +1566,7 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
                             disabled={moreBusy}
                             onClick={() => {
                               close();
-                              archive();
+                              void archive();
                             }}
                           >
                             <Icon icon={Archive} />
@@ -1334,18 +1596,18 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
                     <strong>{t('dash.publish.title')}</strong>
                     {dash.can_publish_private && (
                       <label className="radio">
-                        <input type="radio" name="vis" checked={visibility === 'private'} onChange={() => setVisibility('private')} />
+                        <input type="radio" name="vis" checked={publishAs === 'private'} onChange={() => setVisibility('private')} />
                         {t('dash.publish.private')}
                       </label>
                     )}
                     {dash.can_publish_team && (
                       <label className="radio">
-                        <input type="radio" name="vis" checked={visibility === 'team'} onChange={() => setVisibility('team')} />
+                        <input type="radio" name="vis" checked={publishAs === 'team'} onChange={() => setVisibility('team')} />
                         {t('dash.publish.team', { team: team.name })}
                       </label>
                     )}
                     {assumptions.length > 0 && <p className="small muted">{t('dash.publish.assumptions', { n: assumptions.length })}</p>}
-                    {publishError && <p className="form-error small">{publishError}</p>}
+                    <ErrorText small>{publishError}</ErrorText>
                     <div className="row end">
                       <button type="button" className="btn" onClick={close}>
                         {t('dash.publish.cancel')}
@@ -1380,15 +1642,18 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
           </div>
 
           {strip}
-          {moreError && (
-            <p className="form-error" role="alert">
-              {moreError}
-            </p>
-          )}
-          {!editing && editStatus?.kind === 'error' && (
-            <p className="form-error" role="alert">
-              {editStatus.text}
-            </p>
+          <ErrorText>{moreError}</ErrorText>
+          {!editing && editStatus?.kind === 'error' && <ErrorText>{editStatus.text}</ErrorText>}
+          {docError && (
+            <ErrorText
+              action={
+                <button type="button" className="btn btn-small" onClick={() => setDashReload((n) => n + 1)} disabled={docLoading}>
+                  {t('common.retry')}
+                </button>
+              }
+            >
+              {docError}
+            </ErrorText>
           )}
 
           {tabs.length > 0 && (
@@ -1446,7 +1711,7 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
                 <Icon icon={RefreshCw} {...(loading ? { className: 'spin' } : {})} />
               </button>
               <ExportMenu
-                sources={loadedSources.map((s) => ({ id: s, label: dash.doc.data?.[s]?.label ?? s }))}
+                sources={loadedSources.map((s) => ({ id: s, label: own(dash.doc.data, s)?.label ?? s }))}
                 onCsv={download}
                 onImage={() => {
                   setSnapshotting(true);
@@ -1458,10 +1723,11 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
             </div>
           </div>
 
-          {error && <p className="form-error">{error}</p>}
-          <div className={frameWrapClass(loading, Boolean(data))} aria-busy={loading}>
+          <ErrorText>{error}</ErrorText>
+          {frameError && <ErrorText>{t('dash.frameError', { message: frameError })}</ErrorText>}
+          <div className={frameWrapClass(loading || docLoading, Boolean(data))} aria-busy={loading || docLoading}>
             {/* New data over the old: a line moves along the top (the bar above says it in words). */}
-            {loading && data && (
+            {(loading || docLoading) && data && (
               <div className="frame-progress" aria-hidden="true">
                 <span />
               </div>
@@ -1473,8 +1739,10 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
               onRequest={onFrameRequest}
               onFocus={scrollToChange}
               selecting={selecting}
+              selected={selection !== null}
               editing={editing && dash.version.kind === 'draft'}
               command={frameCommand}
+              onError={setFrameError}
               selection={{
                 select: (s) => {
                   setSelection(s);
@@ -1484,8 +1752,8 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
                 cleared: () => setSelection(null),
                 stopped: () => setSelecting(false),
                 // Only while the person edits the draft: the frame cannot start edits on its own.
-                edit: (e) => {
-                  if (editing && dash.version.kind === 'draft' && dash.can_edit) applyEdit(e);
+                edit: (e, rev) => {
+                  if (editing && dash.version.kind === 'draft' && dash.can_edit) applyEdit(e, rev);
                 },
                 key: (k) => {
                   if (dash.can_edit && keys.current.active) (k === 'undo' ? undo : redo)();
@@ -1505,7 +1773,7 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
             <DrillPanel
               base={`/api/dashboards/${encodeURIComponent(name)}`}
               request={drill}
-              label={dash.doc.drill?.[drill.name]?.label ?? drill.name}
+              label={own(dash.doc.drill, drill.name)?.label ?? drill.name}
               params={dataParams()}
               locale={dash.locale}
               onClose={() => setDrill(null)}
@@ -1559,8 +1827,8 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
                 locale={dash.locale}
                 selection={selection ? selectionLabel(selection) : null}
                 onClearSelection={clearSelection}
-                onChange={showChange}
-                onShow={showChange}
+                onChange={record}
+                onShow={reveal}
               />
             </div>
           )}
@@ -1591,12 +1859,12 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
           )}
           {shown === 'share' && (
             <div className="inspector-body" role="tabpanel" id="insp-share" aria-labelledby="insp-tab-share">
-              <SharePanel name={name} published={dash.published} />
+              <SharePanel name={name} published={dash.published} created={sharedLink} onCreated={setSharedLink} onDismiss={() => setSharedLink(null)} />
             </div>
           )}
           {shown === 'versions' && (
             <div className="inspector-body" role="tabpanel" id="insp-versions" aria-labelledby="insp-tab-versions">
-              <HistoryPanel name={name} shown={dash.version.number} reloadKey={dash.draft_version} busy={editBusy.current} onView={viewVersion} onRestore={restore} />
+              <HistoryPanel name={name} shown={dash.version.number} reloadKey={dash.draft_version} busy={editBusy} onView={viewVersion} onRestore={restore} />
             </div>
           )}
           {shown === 'block' && (
@@ -1606,7 +1874,7 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
                   block={pickedBlock}
                   index={pageBlocks.indexOf(pickedBlock)}
                   blocks={pageBlocks}
-                  busy={editBusy.current}
+                  busy={editBusy}
                   canAsk={Boolean(aiUsage?.enabled)}
                   onEdit={applyEdit}
                   onAsk={() => prepare(t('studio.askPrefix', { block: pickedBlock.label }))}
@@ -1623,7 +1891,7 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
           {shown === 'look' && (
             <div className="inspector-body" role="tabpanel" id="insp-look" aria-labelledby="insp-tab-look">
               <p className="muted small">{t('look.title')}</p>
-              <LookPicker look={dash.doc.look ?? {}} onChange={(look) => applyEdit({ op: 'look', look })} theme={theme} preview={false} disabled={editBusy.current} />
+              <LookPicker look={dash.doc.look ?? {}} onChange={(look) => applyEdit({ op: 'look', look })} theme={theme} preview={false} disabled={editBusy} />
             </div>
           )}
           {shown === 'assumptions' && (
@@ -1636,7 +1904,7 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
                     <button
                       type="button"
                       className="btn btn-small"
-                      disabled={editBusy.current}
+                      disabled={editBusy}
                       onClick={() => applyEdit({ op: 'assumptions', keep: assumptions.filter((x) => x !== a) })}
                     >
                       <Icon icon={Check} />
@@ -1752,68 +2020,69 @@ export function DrillPanel(props: {
   const { base, request, onClose, shareKey } = props;
   const [rows, setRows] = useState<DrillRows | null>(null);
   const [error, setError] = useState('');
-  const closeRef = useRef<HTMLButtonElement>(null);
+  const box = useRef<HTMLDivElement>(null);
   const active = useTabActive();
   const params = new URLSearchParams(props.params);
   for (const [k, v] of Object.entries(request.inputs)) params.set(`in.${k}`, v);
   const qs = params.toString();
-  const csvParams = new URLSearchParams(qs);
-  if (shareKey) csvParams.set('key', shareKey);
 
   useEffect(() => {
     const controller = new AbortController();
     setRows(null);
     setError('');
-    getJson<DrillRows>(`${base}/drill/${encodeURIComponent(request.name)}?${qs}`, shareKey).then(
+    getJson<DrillRows>(`${base}/drill/${encodeURIComponent(request.name)}?${qs}`, shareKey, controller.signal).then(
       (r) => !controller.signal.aborted && setRows(r),
-      (err: Error) => !controller.signal.aborted && setError(err.message),
+      (err: unknown) => !controller.signal.aborted && setError(errorText(err, t('app.error'))),
     );
     return () => controller.abort();
   }, [base, request.name, qs, shareKey]);
 
+  useDialogFocus(box, active);
   useEffect(() => {
     if (!active) return;
-    const previous = document.activeElement as HTMLElement | null;
-    closeRef.current?.focus();
     const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
     document.addEventListener('keydown', onKey);
-    return () => {
-      document.removeEventListener('keydown', onKey);
-      previous?.focus?.();
-    };
+    return () => document.removeEventListener('keydown', onKey);
   }, [onClose, active]);
 
   const number = new Intl.NumberFormat(props.locale, { maximumFractionDigits: 2 });
   const cell = (v: unknown) => (v === null || v === undefined ? '' : typeof v === 'number' ? number.format(v) : String(v));
   // Columns empty in every row (e.g. order fields in a list of leads) are left out.
   const shown = rows ? rows.columns.map((_c, j) => j).filter((j) => rows.rows.some((r) => cell(r[j]) !== '')) : [];
-  const csv = `${base}/drill/${encodeURIComponent(request.name)}/csv?${csvParams.toString()}`;
+  // The key of a shared page with a password goes in a header, never in the file's address.
+  const csv = `${base}/drill/${encodeURIComponent(request.name)}/csv?${qs}`;
 
   return (
     <div className="modal-backdrop" onClick={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="modal" role="dialog" aria-modal="true" aria-labelledby="drill-title">
+      <div className="modal" role="dialog" aria-modal="true" aria-labelledby="drill-title" ref={box}>
         <div className="modal-head">
           <div className="stack-tight">
             <h2 id="drill-title">{request.title || props.label}</h2>
             <span className="muted small">
               {request.title ? `${props.label} · ` : ''}
               {rows
-                ? t(rows.truncated ? 'drill.truncated' : 'drill.rows', { n: new Intl.NumberFormat(props.locale).format(rows.rows.length) })
+                ? rows.truncated
+                  ? t('drill.truncated', { n: new Intl.NumberFormat(props.locale).format(rows.rows.length) })
+                  : plural(rows.rows.length, 'drill.rows.one', 'drill.rows.other', { n: new Intl.NumberFormat(props.locale).format(rows.rows.length) })
                 : t('app.loading')}
             </span>
           </div>
           <div className="row">
             {rows && rows.rows.length > 0 && (
-              <a className="btn btn-small" href={csv} download>
+              <button
+                type="button"
+                className="btn btn-small"
+                onClick={() => void downloadFile(csv, exportName(request.name, 'csv'), shareKey).catch((err: unknown) => setError(errorText(err, t('app.error'))))}
+              >
                 {t('drill.csv')}
-              </a>
+              </button>
             )}
-            <button ref={closeRef} type="button" className="btn btn-small btn-ghost" onClick={onClose}>
+            <button data-autofocus type="button" className="btn btn-small btn-ghost" onClick={onClose}>
               {t('drill.close')}
             </button>
           </div>
         </div>
-        {error && <p className="form-error">{error}</p>}
+        <ErrorText>{error}</ErrorText>
         {rows && rows.rows.length === 0 && <p className="muted">{t('drill.empty')}</p>}
         {rows && rows.rows.length > 0 && (
           <div className="modal-body">

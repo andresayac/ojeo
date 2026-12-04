@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useState, type FormEvent, type KeyboardEvent } from 'react';
 import { AppWindow, ArrowRight, Eye, LayoutDashboard, LayoutGrid, LayoutList, Plus, Search, Sparkles, X } from 'lucide-react';
-import { api, chat, type DashboardSummary, type Me } from '../api';
-import { currentLanguage, relativeTime, t, type MessageKey } from '../i18n';
+import { api, chat, errorText, type DashboardSummary, type Me } from '../api';
+import { currentLanguage, plural, relativeTime, t, type MessageKey } from '../i18n';
 import { Link, useLocation, useNavigate } from '../router';
 import { areaColor, areasOf, recentDashboards } from '../shell';
-import { Icon, initials } from '../ui';
+import { ErrorText, Icon, initials } from '../ui';
+import { useTabReturns } from '../tabs';
 import { GettingStarted } from './GettingStarted';
 
 /**
@@ -23,9 +24,6 @@ interface Entry extends DashboardSummary {
 
 /** Lower case without accents, so «campaña» matches «campana». */
 const fold = (s: string) => s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
-
-/** The singular or plural message for a count. */
-const plural = (n: number, one: MessageKey, other: MessageKey) => t(new Intl.PluralRules(currentLanguage()).select(n) === 'one' ? one : other, { n });
 
 const hasDraft = (d: DashboardSummary) => d.can_edit && (!d.published || d.unpublished_changes);
 const href = (d: DashboardSummary) => `/d/${encodeURIComponent(d.name)}${d.published && !d.archived ? '' : '?version=draft'}`;
@@ -124,9 +122,11 @@ export function Home({ team }: { team: Me['teams'][number] }) {
     );
   }, []);
 
+  // Read again each time the tab comes back in front: dashboards made, deleted or published meanwhile show.
+  // What was listed stays on screen until the new list comes.
+  const returns = useTabReturns();
   useEffect(() => {
     let live = true;
-    setItems(null);
     setError('');
     Promise.all((['mine', 'team', 'shared', 'archived'] as const).map((s) => api.dashboards(s, '').then((r) => [s, r.dashboards] as const)))
       .then((lists) => {
@@ -141,11 +141,11 @@ export function Home({ team }: { team: Me['teams'][number] }) {
         }
         setItems([...all.values()].sort((a, b) => b.updated_at.localeCompare(a.updated_at)));
       })
-      .catch((e: Error) => live && setError(e.message));
+      .catch((e: unknown) => live && setError(errorText(e, t('app.error'))));
     return () => {
       live = false;
     };
-  }, [team.id]);
+  }, [team.id, returns]);
 
   const changeView = (v: View) => {
     setView(v);
@@ -275,7 +275,7 @@ export function Home({ team }: { team: Me['teams'][number] }) {
         )}
       </div>
 
-      {error && <p className="form-error">{error}</p>}
+      <ErrorText>{error}</ErrorText>
       {items === null && !error && <p className="muted">{t('app.loading')}</p>}
 
       {showRecent && (

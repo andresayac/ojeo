@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from 'react';
 import { admin, type AiUsage } from '../api';
 import { t } from '../i18n';
-import { ErrorText, formatDate, formatUsd, useAction, useLoad } from '../ui';
+import { confirmAction, ErrorText, formatDate, formatUsd, Notice, useAction, useLoad } from '../ui';
 
 /**
  * The organization's assistant: its API key (stored encrypted, never shown
@@ -55,8 +55,8 @@ export function AssistantSettings({ org }: { org: string }) {
     });
   };
 
-  const remove = () => {
-    if (!confirm(t('ai.confirmRemove'))) return;
+  const remove = async () => {
+    if (!(await confirmAction(t('ai.confirmRemove'), { danger: true, confirm: t('common.remove') }))) return;
     setNotice('');
     void action.run(async () => {
       await admin.removeOrganizationAi(org);
@@ -139,9 +139,9 @@ export function AssistantSettings({ org }: { org: string }) {
         </div>
       </form>
       {notice && (
-        <p className="notice good" role="status">
-          {notice}
-        </p>
+        <Notice tone="good">
+          <p>{notice}</p>
+        </Notice>
       )}
       <ErrorText>{action.error}</ErrorText>
       <p className="muted small">{t('ai.fallbackNote')}</p>

@@ -1,8 +1,8 @@
 import { useRef, useState, type FormEvent } from 'react';
 import { files as filesApi, type FilesState, type ImportedTable } from '../api';
-import { currentLanguage, t } from '../i18n';
+import { currentLanguage, plural, t } from '../i18n';
 import { Link } from '../router';
-import { ErrorText, formatDate, useAction, useLoad } from '../ui';
+import { confirmAction, ErrorText, formatDate, Notice, useAction, useLoad } from '../ui';
 
 const ACCEPT = '.csv,.tsv,.txt,.xlsx,.json';
 
@@ -105,12 +105,18 @@ function ImportForm({ state, reload, onImported }: { state: FilesState; reload: 
           <span>{t('files.replace', { name: table })}</span>
         </label>
       )}
-      {tooLarge && <p className="form-error">{t('files.tooLarge', { mb: Math.round(state.limits.bytes / 1024 / 1024) })}</p>}
+      {tooLarge && <ErrorText>{t('files.tooLarge', { mb: Math.round(state.limits.bytes / 1024 / 1024) })}</ErrorText>}
       <ErrorText>{action.error}</ErrorText>
       {done && (
-        <p className="notice good" role="status">
-          {t('files.imported', { name: done.name, rows: number(done.rows), columns: done.columns.length })}
-        </p>
+        <Notice tone="good">
+          <p>
+          {t('files.imported', {
+            name: done.name,
+            rows: plural(done.rows, 'count.rows.one', 'count.rows.other', { n: number(done.rows) }),
+            columns: plural(done.columns.length, 'count.columns.one', 'count.columns.other'),
+          })}
+          </p>
+        </Notice>
       )}
       {file && (
         <div className="row">
@@ -151,9 +157,11 @@ function SampleData({ reload, onSample }: { reload: () => Promise<void>; onSampl
       </div>
       <ErrorText>{action.error}</ErrorText>
       {done && (
-        <p className="notice good" role="status">
-          {t('files.sample.done')} <Link href={`/d/${encodeURIComponent(done)}`}>{t('files.sample.open')}</Link>
-        </p>
+        <Notice tone="good">
+          <p>
+            {t('files.sample.done')} <Link href={`/d/${encodeURIComponent(done)}`}>{t('files.sample.open')}</Link>
+          </p>
+        </Notice>
       )}
     </div>
   );
@@ -182,7 +190,10 @@ function TableList({ state, reload }: { state: FilesState; reload: () => Promise
                 <td>
                   <strong>{x.name}</strong>
                   <div className="muted small" title={x.columns.map((c) => `${c.name} ${c.type}`).join('\n')}>
-                    {t('files.columns', { n: x.columns.length, names: x.columns.slice(0, 4).map((c) => c.name).join(', ') + (x.columns.length > 4 ? '…' : '') })}
+                    {t('files.columns', {
+                      columns: plural(x.columns.length, 'count.columns.one', 'count.columns.other'),
+                      names: x.columns.slice(0, 4).map((c) => c.name).join(', ') + (x.columns.length > 4 ? '…' : ''),
+                    })}
                   </div>
                 </td>
                 <td>{x.file_name}</td>
@@ -197,8 +208,8 @@ function TableList({ state, reload }: { state: FilesState; reload: () => Promise
                       type="button"
                       className="btn btn-small btn-ghost"
                       disabled={action.busy}
-                      onClick={() => {
-                        if (!confirm(t('files.confirmDelete', { name: x.name }))) return;
+                      onClick={async () => {
+                        if (!(await confirmAction(t('files.confirmDelete', { name: x.name }), { danger: true, confirm: t('common.delete') }))) return;
                         void action.run(async () => {
                           await filesApi.remove(x.name);
                           await reload();

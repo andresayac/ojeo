@@ -23,6 +23,15 @@ export interface NavigateOptions {
 
 export type Navigate = (to: string, options?: NavigateOptions) => void;
 
+/** A part of an address, decoded; as it is when it is not valid encoding (/d/100%), instead of throwing. */
+export function safeDecode(part: string): string {
+  try {
+    return decodeURIComponent(part);
+  } catch {
+    return part;
+  }
+}
+
 const listeners = new Set<() => void>();
 
 /** The tabs, while there are: they decide where a navigation from outside any tab goes. */

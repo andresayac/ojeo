@@ -1,7 +1,8 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useState } from 'react';
 
 export type ThemeChoice = 'system' | 'light' | 'dark';
 const KEY = 'theme';
+const DARK = '(prefers-color-scheme: dark)';
 
 function readChoice(): ThemeChoice {
   try {
@@ -12,21 +13,29 @@ function readChoice(): ThemeChoice {
   }
 }
 
+const resolve = (choice: ThemeChoice, systemDark: boolean): 'light' | 'dark' => (choice === 'system' ? (systemDark ? 'dark' : 'light') : choice);
+
+/** Puts the theme on the page before anything is drawn, so a dark page never flashes white first. */
+export function applyStoredTheme() {
+  document.documentElement.dataset['theme'] = resolve(readChoice(), matchMedia(DARK).matches);
+}
+
 /** The chosen theme (system, light or dark) and the one actually shown. */
 export function useTheme() {
   const [choice, setChoice] = useState<ThemeChoice>(readChoice);
-  const [systemDark, setSystemDark] = useState(() => matchMedia('(prefers-color-scheme: dark)').matches);
+  const [systemDark, setSystemDark] = useState(() => matchMedia(DARK).matches);
 
   useEffect(() => {
-    const mq = matchMedia('(prefers-color-scheme: dark)');
+    const mq = matchMedia(DARK);
     const update = () => setSystemDark(mq.matches);
     mq.addEventListener('change', update);
     return () => mq.removeEventListener('change', update);
   }, []);
 
-  const resolved: 'light' | 'dark' = choice === 'system' ? (systemDark ? 'dark' : 'light') : choice;
+  const resolved = resolve(choice, systemDark);
 
-  useEffect(() => {
+  // Before the browser paints the change.
+  useLayoutEffect(() => {
     document.documentElement.dataset['theme'] = resolved;
   }, [resolved]);
 

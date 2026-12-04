@@ -1,14 +1,14 @@
-import { Fragment, useCallback, useEffect, useRef, useState, type KeyboardEvent } from 'react';
-import { ApiError, chat, type AiUsage, type ChatChange, type ChatContext, type ChatEvent, type ChatItem, type ConversationMode } from '../api';
+import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { chat, errorText, type AiUsage, type ChatChange, type ChatContext, type ChatEvent, type ChatItem, type ConversationMode } from '../api';
 import { AnalysisAnswer, EvidenceBody, EvidenceChip, EvidenceDialog } from './AnalysisAnswer';
 import { PlanCard, ProposalList } from './PlanCard';
-import { currentLanguage, relativeTime, t, translateError, type MessageKey } from '../i18n';
+import { currentLanguage, plural, relativeTime, t, translateError, type MessageKey } from '../i18n';
 import { Link, useNavigate } from '../router';
 import { hueStyle } from '../shell';
 import { useTabActive, useTabBusy, useTabTitle } from '../tabs';
 import { parseInline, parseMarkdown, type MdBlock } from '../markdown';
-import { ArrowUp, ChevronRight, Eye, History, Plus, ScanSearch, Sparkles, Square, X } from 'lucide-react';
-import { formatUsd, Icon, Popover } from '../ui';
+import { ArrowUp, Check, ChevronRight, Eye, History, Plus, ScanSearch, Sparkles, Square, TriangleAlert, X } from 'lucide-react';
+import { ErrorText, formatUsd, Icon, Popover } from '../ui';
 
 /**
  * The assistant: a conversation next to a dashboard (or on its own page, to
@@ -190,14 +190,15 @@ function Blocks({ blocks }: { blocks: MdBlock[] }) {
   );
 }
 
-/** The assistant's text, drawn as elements, never as HTML. */
-function Prose({ text }: { text: string }) {
+/** The assistant's text, drawn as elements, never as HTML; read again only when the text changes. */
+const Prose = memo(function Prose({ text }: { text: string }) {
+  const blocks = useMemo(() => parseMarkdown(text), [text]);
   return (
     <div className="chat-text">
-      <Blocks blocks={parseMarkdown(text)} />
+      <Blocks blocks={blocks} />
     </div>
   );
-}
+});
 
 function BlockChips({ change }: { change: ChatChange }) {
   const chips = [
@@ -217,6 +218,203 @@ function BlockChips({ change }: { change: ChatChange }) {
     </div>
   );
 }
+
+/** A step's state: a pulse while it runs, a mark once it is done; never colour alone. */
+export function StepMark({ ok, running }: { ok: boolean | null; running: boolean }) {
+  if (ok === true) return <Icon icon={Check} className="chat-mark ok" />;
+  if (ok === false) return <Icon icon={X} className="chat-mark bad" />;
+  return <span className={`chat-dot${running ? ' running' : ''}`} aria-hidden="true" />;
+}
+
+/** How close to the end of the log (px) still counts as reading the end: new text then keeps it in view. */
+const STICK = 48;
+
+interface LogProps {
+  items: LiveItem[];
+  loading: boolean;
+  running: boolean;
+  conv: string | null;
+  abouts: Record<number, string>;
+  analysis: boolean;
+  dashboard: string | undefined;
+  locale: string | undefined;
+  tab: string | undefined;
+  suggestions: MessageKey[];
+  hasShow: boolean;
+  onSuggest: (text: string) => void;
+  onEvidence: (id: string) => void;
+  onUndo: (item: Extract<ChatItem, { kind: 'change' }>) => void;
+  onShow: (change: ChatChange) => void;
+  onPinned: (change: ChatChange) => void;
+  onOpen: (url: string) => void;
+}
+
+/**
+ * The conversation so far. Apart from the box where the person types, so typing
+ * does not draw the log again; each message draws again only when it changes.
+ */
+const ChatLog = memo(function ChatLog(props: LogProps) {
+  const { items, running, conv, analysis } = props;
+  return (
+    <>
+      {props.loading && <p className="muted small">{t('app.loading')}</p>}
+      {!props.loading && items.length === 0 && (
+        <div className="chat-empty">
+          {analysis && (
+            <>
+              <span className="chat-empty-ico" style={hueStyle('var(--hue-analysis)')} aria-hidden="true">
+                <Icon icon={ScanSearch} />
+              </span>
+              <h2 className="chat-empty-title">{t('ana.empty.title')}</h2>
+            </>
+          )}
+          <p>{t(analysis ? 'ana.empty' : props.dashboard ? 'chat.empty.dashboard' : 'chat.empty.new')}</p>
+          <div className="stack">
+            {props.suggestions.map((key) => (
+              <button key={key} type="button" className="chat-suggest" onClick={() => props.onSuggest(t(key))}>
+                <Icon icon={Sparkles} />
+                <span>{t(key)}</span>
+              </button>
+            ))}
+          </div>
+          <p className="small">{t(analysis ? 'ana.readOnly' : 'chat.drafts')}</p>
+        </div>
+      )}
+      {unitsOf(items).map((unit, u, units) => {
+        if (unit.kind === 'steps') {
+          const live = running && u === units.length - 1;
+          const tools = unit.entries.filter((e): e is ToolItem => e.kind === 'tool');
+          const failed = tools.some((e) => e.ok === false);
+          const n = tools.length;
+          return (
+            <details key={unit.key} className="chat-steps" open={live}>
+              <summary>
+                {live ? <StepMark ok={null} running /> : <StepMark ok={!failed} running={false} />}
+                <span>{live ? t('chat.thinking') : n === 0 ? t('chat.steps.notes') : plural(n, 'chat.steps.one', 'chat.steps.other')}</span>
+                {!live && failed && <span className="sr-only">{t('chat.tool.failed')}</span>}
+              </summary>
+              <ol className="chat-step-list">
+                {unit.entries.map((e, j) =>
+                  e.kind === 'progress' ? (
+                    <li key={j} className="chat-progress">
+                      {e.text}
+                    </li>
+                  ) : (
+                    <li key={j} className="chat-tool">
+                      <StepMark ok={e.ok} running={running && e.ok === null} />
+                      <span>{toolLabel(e.name)}</span>
+                      {e.evidence && conv && <EvidenceChip id={e.evidence} onOpen={props.onEvidence} />}
+                      {e.ok === false && <span className="sr-only">{t('chat.tool.failed')}</span>}
+                    </li>
+                  ),
+                )}
+              </ol>
+            </details>
+          );
+        }
+        const { item, key: i } = unit;
+        switch (item.kind) {
+          case 'user':
+            return (
+              <div key={i} className="chat-user">
+                {props.abouts[item.turn] && <span className="chat-about">{t('chat.about', { what: props.abouts[item.turn]! })}</span>}
+                {item.text}
+              </div>
+            );
+          case 'text':
+            return <Prose key={i} text={item.text} />;
+          case 'file':
+            return (
+              <div key={i} className="chat-file">
+                <span className="tag">{t(`chat.file.${item.file_kind}` as MessageKey)}</span>
+                <span>{item.name}</span>
+              </div>
+            );
+          case 'plan':
+            return <PlanCard key={i} plan={item.plan} compact />;
+          case 'proposals':
+            return <ProposalList key={i} proposals={item.proposals} />;
+          case 'progress':
+          case 'tool':
+            return null;
+          case 'analysis':
+            return conv ? (
+              <AnalysisAnswer
+                key={i}
+                answer={item.answer}
+                conversation={conv}
+                locale={props.locale}
+                onEvidence={props.onEvidence}
+                dashboard={props.dashboard}
+                tab={props.tab}
+                onPinned={props.onPinned}
+              />
+            ) : null;
+          case 'change':
+            return <ChangeCard key={i} item={item} here={props.dashboard === item.dashboard && props.hasShow} conv={conv} running={running} onShow={props.onShow} onUndo={props.onUndo} onOpen={props.onOpen} />;
+          case 'notice':
+            return (
+              <p key={i} className="chat-notice" role="status">
+                <Icon icon={TriangleAlert} />
+                <span>{item.message}</span>
+              </p>
+            );
+          case 'error':
+            return (
+              <ErrorText key={i} small>
+                {item.message}
+              </ErrorText>
+            );
+        }
+      })}
+      {running && items.at(-1)?.kind === 'user' && <p className="chat-progress">{t('chat.thinking')}</p>}
+    </>
+  );
+});
+
+/** A draft the assistant saved: the blocks it touched, a way to see it and to undo it. */
+const ChangeCard = memo(function ChangeCard(props: {
+  item: Extract<ChatItem, { kind: 'change' }>;
+  here: boolean;
+  conv: string | null;
+  running: boolean;
+  onShow: (change: ChatChange) => void;
+  onUndo: (item: Extract<ChatItem, { kind: 'change' }>) => void;
+  onOpen: (url: string) => void;
+}) {
+  const { item, conv } = props;
+  return (
+    <div className={`chat-change${item.undone ? ' undone' : ''}`}>
+      <div>
+        <strong>{item.undone ? t('chat.change.undoneTitle', { title: item.title }) : t('chat.change.title', { title: item.title })}</strong>
+        <div className="muted small">{item.from >= 1 ? t('chat.change.versions', { from: item.from, to: item.to }) : t('chat.change.created', { to: item.to })}</div>
+      </div>
+      {!item.undone && <BlockChips change={item} />}
+      {!item.undone && (
+        <div className="row">
+          {props.here ? (
+            <button type="button" className="btn btn-small" onClick={() => props.onShow(item)}>
+              {t('chat.change.show')}
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="btn btn-small btn-primary"
+              onClick={() => props.onOpen(`/d/${encodeURIComponent(item.dashboard)}?version=draft${conv ? `&chat=${encodeURIComponent(conv)}` : ''}`)}
+            >
+              {t('chat.change.open')}
+            </button>
+          )}
+          {item.undoable && (
+            <button type="button" className="btn btn-small btn-ghost" onClick={() => props.onUndo(item)} disabled={props.running}>
+              {t('chat.change.undo')}
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+});
 
 export function ChatPanel(props: ChatPanelProps) {
   const navigate = useNavigate();
@@ -242,37 +440,51 @@ export function ChatPanel(props: ChatPanelProps) {
   const newBlock = useRef(true);
   const log = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLTextAreaElement>(null);
-  const { onChange } = props;
-  const openEvidence = (id: string) => (props.onEvidence && conv ? props.onEvidence(conv, id) : setEvidence(id));
+  /**
+   * Which load of a conversation is the current one. Opening another conversation, starting a new one
+   * or sending a message makes any answer still on its way for an earlier one count for nothing.
+   */
+  const loadSeq = useRef(0);
+  /** The person reads the end of the log: new text keeps it in view. Scrolled up to read, it stays put. */
+  const stick = useRef(true);
+  // What the page gives changes with every draw of it; the log keeps stable callbacks that call the latest.
+  const latest = useRef(props);
+  latest.current = props;
+  const convRef = useRef(conv);
+  convRef.current = conv;
 
   const refreshList = useCallback(async () => {
     const r = await chat.list(props.dashboard).catch(() => null);
     const list = (r?.conversations ?? []).filter((c) => props.mode !== 'analysis' || c.mode === 'analysis');
     if (r) setConversations(list);
     return list;
-  }, [props.dashboard]);
+  }, [props.dashboard, props.mode]);
 
   const open = useCallback(async (id: string) => {
+    const mine = ++loadSeq.current;
     setConv(id);
     setLoading(true);
     setError('');
+    stick.current = true;
     try {
       const c = await chat.get(id);
+      if (mine !== loadSeq.current) return;
       setConvMode(c.mode);
       setItems(c.items);
       turn.current = c.items.reduce((m, i) => Math.max(m, i.turn), 0);
     } catch (err) {
-      setError(err instanceof Error ? err.message : t('app.error'));
+      if (mine === loadSeq.current) setError(errorText(err, t('app.error')));
     } finally {
-      setLoading(false);
+      if (mine === loadSeq.current) setLoading(false);
     }
   }, []);
 
-  // The latest conversation about this dashboard opens by default.
+  // The latest conversation about this dashboard opens by default, unless the person started something meanwhile.
   useEffect(() => {
     let live = true;
+    const at = loadSeq.current;
     void refreshList().then((list) => {
-      if (!live) return;
+      if (!live || loadSeq.current !== at) return;
       const first = props.conversation ?? (props.dashboard ? list[0]?.id : undefined);
       if (first) void open(first);
     });
@@ -305,16 +517,24 @@ export function ChatPanel(props: ChatPanelProps) {
   /** What each message of this session was about, by turn. */
   const [abouts, setAbouts] = useState<Record<number, string>>({});
 
-  useEffect(() => {
+  // Before the browser paints: the end stays in view while the person reads it, not while they read further up.
+  useLayoutEffect(() => {
     const el = log.current;
-    if (el) el.scrollTop = el.scrollHeight;
-  }, [items]);
+    if (el && stick.current) el.scrollTop = el.scrollHeight;
+  }, [items, loading]);
+
+  const onLogScroll = () => {
+    const el = log.current;
+    if (el) stick.current = el.scrollHeight - el.scrollTop - el.clientHeight <= STICK;
+  };
 
   const startNew = () => {
     if (running) return;
+    loadSeq.current++;
     setConv(null);
     setItems([]);
     setError('');
+    setLoading(false);
     turn.current = 0;
     input.current?.focus();
   };
@@ -370,7 +590,7 @@ export function ChatPanel(props: ChatPanelProps) {
             .map((i) => (i.kind === 'change' && i.dashboard === change.dashboard ? { ...i, undoable: false } : i)),
           { kind: 'change', turn: now, ...change, undoable: change.from >= 1, undone: false },
         ]);
-        onChange?.(change);
+        latest.current.onChange?.(change);
         return;
       }
       case 'usage':
@@ -393,12 +613,17 @@ export function ChatPanel(props: ChatPanelProps) {
     const body = message.trim();
     // While the conversation loads, a message would be drawn and then lost.
     if (!body || running || loading) return;
+    // Whatever was still loading is for an earlier view: this message is what the log shows now.
+    loadSeq.current++;
+    stick.current = true;
     setError('');
     setRunning(true);
     setText('');
     const controller = new AbortController();
     abort.current = controller;
     let id = conv;
+    const bubble: LiveItem = { kind: 'user', turn: turn.current + 1, text: body };
+    let heard = false;
     try {
       if (!id) {
         id = (await chat.create(props.dashboard, mode)).id;
@@ -407,17 +632,30 @@ export function ChatPanel(props: ChatPanelProps) {
         // On the assistant's own page, a reload comes back to this conversation.
         if (!props.dashboard) navigate(`/${props.mode === 'analysis' ? 'analysis' : 'assistant'}?chat=${encodeURIComponent(id)}`, { silent: true });
       }
-      setItems((prev) => [...prev, { kind: 'user', turn: turn.current + 1, text: body }]);
+      setItems((prev) => [...prev, bubble]);
       const about = props.selection;
-      if (about) setAbouts((a) => ({ ...a, [turn.current + 1]: about }));
+      if (about) setAbouts((a) => ({ ...a, [bubble.turn]: about }));
       newBlock.current = true;
-      await chat.send(id, body, { ...props.context(), language: currentLanguage() }, onEvent, controller.signal);
+      await chat.send(
+        id,
+        body,
+        { ...props.context(), language: currentLanguage() },
+        (e) => {
+          heard = true;
+          onEvent(e);
+        },
+        controller.signal,
+      );
     } catch (err) {
       if (controller.signal.aborted) {
         setItems((prev) => [...prev, { kind: 'notice', turn: turn.current, code: 'stopped', message: t('chat.notice.stopped') }]);
       } else {
-        setError(err instanceof ApiError || err instanceof Error ? err.message : t('app.error'));
-        if (!id) setText(body);
+        // Nothing came back: the message was not taken. It goes back in the box, to send again.
+        if (!heard) {
+          setItems((prev) => prev.filter((i) => i !== bubble));
+          setText((now) => (now ? now : body));
+        }
+        setError(errorText(err, t('app.error')));
       }
     } finally {
       setRunning(false);
@@ -427,17 +665,32 @@ export function ChatPanel(props: ChatPanelProps) {
     }
   };
 
-  const undo = async (item: Extract<ChatItem, { kind: 'change' }>) => {
-    if (!conv) return;
+  const undo = useCallback(async (item: Extract<ChatItem, { kind: 'change' }>) => {
+    const id = convRef.current;
+    if (!id) return;
     setError('');
     try {
-      const r = await chat.undo(conv, item.turn, item.dashboard);
+      const r = await chat.undo(id, item.turn, item.dashboard);
       setItems((prev) => prev.map((i) => (i === item ? { ...i, undoable: false, undone: true } : i)));
-      onChange?.({ dashboard: item.dashboard, title: item.title, from: item.from, to: r.version, blocks: item.blocks, undone: true });
+      latest.current.onChange?.({ dashboard: item.dashboard, title: item.title, from: item.from, to: r.version, blocks: item.blocks, undone: true });
     } catch (err) {
-      setError(err instanceof Error ? err.message : t('app.error'));
+      setError(errorText(err, t('app.error')));
     }
-  };
+  }, []);
+
+  const openEvidence = useCallback((id: string) => {
+    const c = convRef.current;
+    const onEvidence = latest.current.onEvidence;
+    if (onEvidence && c) onEvidence(c, id);
+    else setEvidence(id);
+  }, []);
+  const show = useCallback((change: ChatChange) => latest.current.onShow?.(change), []);
+  const pinned = useCallback((change: ChatChange) => latest.current.onChange?.(change), []);
+  const suggest = useCallback((value: string) => {
+    setText(value);
+    input.current?.focus();
+  }, []);
+  const closeEvidence = useCallback(() => setEvidence(null), []);
 
   const onKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
@@ -448,14 +701,19 @@ export function ChatPanel(props: ChatPanelProps) {
 
   const overLimit = usage ? usage.used_usd >= usage.limit_usd : false;
   const analysis = mode === 'analysis';
-  const suggestions: MessageKey[] = analysis
-    ? props.dashboard
-      ? ['ana.suggest.why', 'ana.suggest.compare']
-      : ['ana.suggest.drop', 'ana.suggest.waste']
-    : props.dashboard
-      ? ['chat.suggest.explain', 'chat.suggest.chart', 'chat.suggest.compare']
-      : ['chat.suggest.newFunnel', 'chat.suggest.newExplore'];
+  const suggestions = useMemo<MessageKey[]>(
+    () =>
+      analysis
+        ? props.dashboard
+          ? ['ana.suggest.why', 'ana.suggest.compare']
+          : ['ana.suggest.drop', 'ana.suggest.waste']
+        : props.dashboard
+          ? ['chat.suggest.explain', 'chat.suggest.chart', 'chat.suggest.compare']
+          : ['chat.suggest.newFunnel', 'chat.suggest.newExplore'],
+    [analysis, props.dashboard],
+  );
   const title = analysis ? t('ana.title') : t('chat.title');
+  const tab = props.context().tab;
 
   return (
     <aside className={`chat${props.embedded ? ' embedded' : ''}`} aria-label={title}>
@@ -464,11 +722,7 @@ export function ChatPanel(props: ChatPanelProps) {
         {conversations.length > 0 && (
           <label>
             <span className="sr-only">{t('chat.history')}</span>
-            <select
-              value={conv ?? ''}
-              disabled={running}
-              onChange={(e) => (e.target.value ? void open(e.target.value) : startNew())}
-            >
+            <select value={conv ?? ''} disabled={running} onChange={(e) => (e.target.value ? void open(e.target.value) : startNew())}>
               <option value="">{t('chat.new')}</option>
               {conversations.map((c) => (
                 <option key={c.id} value={c.id}>
@@ -491,164 +745,26 @@ export function ChatPanel(props: ChatPanelProps) {
         )}
       </header>
 
-      <div className="chat-log" ref={log} role="log" aria-live="polite" aria-busy={running}>
-        {loading && <p className="muted small">{t('app.loading')}</p>}
-        {!loading && items.length === 0 && (
-          <div className="chat-empty">
-            {analysis && (
-              <>
-                <span className="chat-empty-ico" style={hueStyle('var(--hue-analysis)')} aria-hidden="true">
-                  <Icon icon={ScanSearch} />
-                </span>
-                <h2 className="chat-empty-title">{t('ana.empty.title')}</h2>
-              </>
-            )}
-            <p>{t(analysis ? 'ana.empty' : props.dashboard ? 'chat.empty.dashboard' : 'chat.empty.new')}</p>
-            <div className="stack">
-              {suggestions.map((key) => (
-                <button
-                  key={key}
-                  type="button"
-                  className="chat-suggest"
-                  onClick={() => {
-                    setText(t(key));
-                    input.current?.focus();
-                  }}
-                >
-                  <Icon icon={Sparkles} />
-                  <span>{t(key)}</span>
-                </button>
-              ))}
-            </div>
-            <p className="small">{t(analysis ? 'ana.readOnly' : 'chat.drafts')}</p>
-          </div>
-        )}
-        {unitsOf(items).map((unit, u, units) => {
-          if (unit.kind === 'steps') {
-            const live = running && u === units.length - 1;
-            const tools = unit.entries.filter((e): e is ToolItem => e.kind === 'tool');
-            const failed = tools.some((e) => e.ok === false);
-            const n = tools.length;
-            return (
-              <details key={unit.key} className="chat-steps" open={live}>
-                <summary>
-                  <span className={`chat-dot ${live ? 'running' : failed ? 'bad' : 'ok'}`} aria-hidden="true" />
-                  <span>
-                    {live
-                      ? t('chat.thinking')
-                      : n === 0
-                        ? t('chat.steps.notes')
-                        : t(new Intl.PluralRules(currentLanguage()).select(n) === 'one' ? 'chat.steps.one' : 'chat.steps.other', { n })}
-                  </span>
-                </summary>
-                <ol className="chat-step-list">
-                  {unit.entries.map((e, j) =>
-                    e.kind === 'progress' ? (
-                      <li key={j} className="chat-progress">
-                        {e.text}
-                      </li>
-                    ) : (
-                      <li key={j} className="chat-tool">
-                        <span className={`chat-dot ${e.ok === null ? (running ? 'running' : '') : e.ok ? 'ok' : 'bad'}`} aria-hidden="true" />
-                        <span>{toolLabel(e.name)}</span>
-                        {e.evidence && conv && <EvidenceChip id={e.evidence} onOpen={openEvidence} />}
-                        {e.ok === false && <span className="sr-only">{t('chat.tool.failed')}</span>}
-                      </li>
-                    ),
-                  )}
-                </ol>
-              </details>
-            );
-          }
-          const { item, key: i } = unit;
-          switch (item.kind) {
-            case 'user':
-              return (
-                <div key={i} className="chat-user">
-                  {abouts[item.turn] && <span className="chat-about">{t('chat.about', { what: abouts[item.turn]! })}</span>}
-                  {item.text}
-                </div>
-              );
-            case 'text':
-              return <Prose key={i} text={item.text} />;
-            case 'file':
-              return (
-                <div key={i} className="chat-file">
-                  <span className="tag">{t(`chat.file.${item.file_kind}` as MessageKey)}</span>
-                  <span>{item.name}</span>
-                </div>
-              );
-            case 'plan':
-              return <PlanCard key={i} plan={item.plan} compact />;
-            case 'proposals':
-              return <ProposalList key={i} proposals={item.proposals} />;
-            case 'progress':
-            case 'tool':
-              return null;
-            case 'analysis':
-              return conv ? (
-                <AnalysisAnswer
-                  key={i}
-                  answer={item.answer}
-                  conversation={conv}
-                  locale={props.locale}
-                  onEvidence={openEvidence}
-                  dashboard={props.dashboard}
-                  tab={props.context().tab}
-                  onPinned={onChange}
-                />
-              ) : null;
-            case 'change': {
-              const here = props.dashboard === item.dashboard;
-              return (
-                <div key={i} className={`chat-change${item.undone ? ' undone' : ''}`}>
-                  <div>
-                    <strong>{item.undone ? t('chat.change.undoneTitle', { title: item.title }) : t('chat.change.title', { title: item.title })}</strong>
-                    <div className="muted small">
-                      {item.from >= 1 ? t('chat.change.versions', { from: item.from, to: item.to }) : t('chat.change.created', { to: item.to })}
-                    </div>
-                  </div>
-                  {!item.undone && <BlockChips change={item} />}
-                  {!item.undone && (
-                    <div className="row">
-                      {here && props.onShow ? (
-                        <button type="button" className="btn btn-small" onClick={() => props.onShow?.(item)}>
-                          {t('chat.change.show')}
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          className="btn btn-small btn-primary"
-                          onClick={() => navigate(`/d/${encodeURIComponent(item.dashboard)}?version=draft${conv ? `&chat=${encodeURIComponent(conv)}` : ''}`)}
-                        >
-                          {t('chat.change.open')}
-                        </button>
-                      )}
-                      {item.undoable && (
-                        <button type="button" className="btn btn-small btn-ghost" onClick={() => void undo(item)} disabled={running}>
-                          {t('chat.change.undo')}
-                        </button>
-                      )}
-                    </div>
-                  )}
-                </div>
-              );
-            }
-            case 'notice':
-              return (
-                <p key={i} className="chat-notice" role="status">
-                  {item.message}
-                </p>
-              );
-            case 'error':
-              return (
-                <p key={i} className="form-error small">
-                  {item.message}
-                </p>
-              );
-          }
-        })}
-        {running && items.at(-1)?.kind === 'user' && <p className="chat-progress">{t('chat.thinking')}</p>}
+      <div className="chat-log" ref={log} role="log" aria-live="polite" aria-busy={running} onScroll={onLogScroll}>
+        <ChatLog
+          items={items}
+          loading={loading}
+          running={running}
+          conv={conv}
+          abouts={abouts}
+          analysis={analysis}
+          dashboard={props.dashboard}
+          locale={props.locale}
+          tab={tab}
+          suggestions={suggestions}
+          hasShow={Boolean(props.onShow)}
+          onSuggest={suggest}
+          onEvidence={openEvidence}
+          onUndo={undo}
+          onShow={show}
+          onPinned={pinned}
+          onOpen={navigate}
+        />
       </div>
 
       <form
@@ -658,8 +774,13 @@ export function ChatPanel(props: ChatPanelProps) {
           void send(text);
         }}
       >
-        {error && <p className="form-error small">{error}</p>}
-        {overLimit && <p className="chat-notice">{t('chat.notice.limit')}</p>}
+        <ErrorText small>{error}</ErrorText>
+        {overLimit && (
+          <p className="chat-notice">
+            <Icon icon={TriangleAlert} />
+            <span>{t('chat.notice.limit')}</span>
+          </p>
+        )}
         {props.selection && (
           <div className="chat-selection">
             <span>{t('chat.about', { what: props.selection })}</span>
@@ -678,9 +799,7 @@ export function ChatPanel(props: ChatPanelProps) {
           ref={input}
           rows={3}
           value={text}
-          placeholder={t(
-            props.selection ? 'chat.placeholderSelection' : analysis ? 'ana.placeholder' : props.dashboard ? 'chat.placeholder' : 'chat.placeholderNew',
-          )}
+          placeholder={t(props.selection ? 'chat.placeholderSelection' : analysis ? 'ana.placeholder' : props.dashboard ? 'chat.placeholder' : 'chat.placeholderNew')}
           onChange={(e) => setText(e.target.value)}
           onKeyDown={onKey}
           disabled={overLimit}
@@ -720,7 +839,7 @@ export function ChatPanel(props: ChatPanelProps) {
           </p>
         )}
       </form>
-      {evidence && conv && <EvidenceDialog conversation={conv} id={evidence} onClose={() => setEvidence(null)} />}
+      {evidence && conv && <EvidenceDialog conversation={conv} id={evidence} onClose={closeEvidence} />}
     </aside>
   );
 }

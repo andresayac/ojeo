@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
-import { api, type DashboardVersions } from '../api';
+import { api, errorText, type DashboardVersions } from '../api';
 import { relativeTime, t, type MessageKey } from '../i18n';
+import { ErrorText } from '../ui';
 
 /**
  * A dashboard's versions, newest first: who saved each, how (by hand, with
@@ -29,7 +30,7 @@ export function HistoryPanel(props: {
     let live = true;
     api.versions(props.name).then(
       (d) => live && setData(d),
-      (err: Error) => live && setError(err.message),
+      (err: unknown) => live && setError(errorText(err, t('app.error'))),
     );
     return () => {
       live = false;
@@ -46,7 +47,7 @@ export function HistoryPanel(props: {
           </button>
         </header>
       )}
-      {error && <p className="form-error small">{error}</p>}
+      <ErrorText small>{error}</ErrorText>
       {!data && !error && <p className="muted small">{t('app.loading')}</p>}
       {data && (
         <ol className="hist-list">

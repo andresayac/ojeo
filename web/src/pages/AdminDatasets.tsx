@@ -1,8 +1,8 @@
-import { useState } from 'react';
+import { useRef, useState, type FormEvent } from 'react';
 import { admin, type TeamAdmin, type TeamDatasetDetail } from '../api';
-import { relativeTime, t } from '../i18n';
+import { plural, relativeTime, t } from '../i18n';
 import { Link } from '../router';
-import { ErrorText, useAction } from '../ui';
+import { confirmAction, ErrorText, useAction } from '../ui';
 
 /**
  * The team's datasets as its leads review them: where each one is used, who
@@ -11,40 +11,61 @@ import { ErrorText, useAction } from '../ui';
  */
 export function Datasets({ team, data, reload }: { team: string; data: TeamAdmin; reload: () => Promise<void> }) {
   const [open, setOpen] = useState<string | null>(null);
+  /** The query of the dataset open for review: shown only under the dataset it is for. */
   const [detail, setDetail] = useState<TeamDatasetDetail | null>(null);
+  const asked = useRef(0);
+  /** A dataset being renamed, in its own row. */
+  const [renaming, setRenaming] = useState<{ name: string; next: string } | null>(null);
   const action = useAction();
+
+  /** Reads a dataset's detail; an answer for one asked before another is dropped. */
+  const readDetail = (name: string) => {
+    const mine = ++asked.current;
+    return action.run(async () => {
+      const d = await admin.dataset(team, name);
+      if (mine === asked.current) setDetail(d);
+    });
+  };
 
   const toggle = (name: string) => {
     if (open === name) {
+      asked.current++;
       setOpen(null);
       return;
     }
     setOpen(name);
     setDetail(null);
-    void action.run(async () => setDetail(await admin.dataset(team, name)));
+    void readDetail(name);
   };
 
-  const certify = (name: string, on: boolean) => {
-    if (on && !confirm(t('team.datasets.confirmCertify', { name }))) return;
+  const certify = async (name: string, on: boolean) => {
+    if (on && !(await confirmAction(t('team.datasets.confirmCertify', { name }), { confirm: t('team.datasets.certify') }))) return;
     void action.run(async () => {
       await admin.certifyDataset(team, name, on);
       await reload();
-      if (open === name) setDetail(await admin.dataset(team, name));
+      if (open === name) await readDetail(name);
     });
   };
 
-  const rename = (name: string) => {
-    const next = prompt(t('team.datasets.renamePrompt', { name }), name)?.trim();
-    if (!next || next === name) return;
+  const rename = (e: FormEvent) => {
+    e.preventDefault();
+    if (!renaming) return;
+    const { name } = renaming;
+    const next = renaming.next.trim();
+    if (!next || next === name) {
+      setRenaming(null);
+      return;
+    }
     void action.run(async () => {
       await admin.renameDataset(team, name, next);
+      setRenaming(null);
       if (open === name) setOpen(null);
       await reload();
     });
   };
 
-  const remove = (name: string) => {
-    if (!confirm(t('team.datasets.confirmDelete', { name }))) return;
+  const remove = async (name: string) => {
+    if (!(await confirmAction(t('team.datasets.confirmDelete', { name }), { danger: true, confirm: t('common.delete') }))) return;
     void action.run(async () => {
       await admin.deleteDataset(team, name);
       if (open === name) setOpen(null);
@@ -57,7 +78,14 @@ export function Datasets({ team, data, reload }: { team: string; data: TeamAdmin
     <div className="panel">
       <h2>{t('team.tab.datasets')}</h2>
       <p className="muted">{t('team.datasets.intro')}</p>
-      {data.datasets.length > 0 && <p className="small">{t('team.datasets.count', { n: data.datasets.length, certified })}</p>}
+      {data.datasets.length > 0 && (
+        <p className="small">
+          {t('team.datasets.count', {
+            datasets: plural(data.datasets.length, 'team.datasets.total.one', 'team.datasets.total.other'),
+            certified: plural(certified, 'team.datasets.certifiedCount.one', 'team.datasets.certifiedCount.other'),
+          })}
+        </p>
+      )}
       <ErrorText>{action.error}</ErrorText>
       {data.datasets.length === 0 && <p className="muted">{t('team.datasets.empty')}</p>}
       <ul className="link-list">
@@ -76,12 +104,18 @@ export function Datasets({ team, data, reload }: { team: string; data: TeamAdmin
               </span>
               {d.description && <span className="small">{d.description}</span>}
               <span className="muted small">
-                {t('team.datasets.meta', { connection: d.connection, params: d.parameters, columns: d.columns, who: d.updated_by ?? '–', when: relativeTime(d.updated_at) })}
+                {t('team.datasets.meta', {
+                  connection: d.connection,
+                  params: plural(d.parameters, 'count.parameters.one', 'count.parameters.other'),
+                  columns: plural(d.columns, 'count.columns.one', 'count.columns.other'),
+                  who: d.updated_by ?? '–',
+                  when: relativeTime(d.updated_at),
+                })}
               </span>
               <span className="muted small">
                 {d.used_by.length === 0
                   ? t('team.datasets.unused')
-                  : t('team.datasets.usedBy', { n: d.used_by.length })}{' '}
+                  : plural(d.used_by.length, 'team.datasets.usedBy.one', 'team.datasets.usedBy.other')}{' '}
                 {d.used_by.map((b, i) => (
                   <span key={b.name}>
                     {i > 0 ? ', ' : ''}
@@ -94,24 +128,45 @@ export function Datasets({ team, data, reload }: { team: string; data: TeamAdmin
               <button type="button" className="btn btn-small btn-ghost" aria-expanded={open === d.name} onClick={() => toggle(d.name)}>
                 {open === d.name ? t('team.datasets.hide') : t('team.datasets.review')}
               </button>
-              <button type="button" className={`btn btn-small${d.certified ? ' btn-ghost' : ''}`} disabled={action.busy} onClick={() => certify(d.name, !d.certified)}>
+              <button type="button" className={`btn btn-small${d.certified ? ' btn-ghost' : ''}`} disabled={action.busy} onClick={() => void certify(d.name, !d.certified)}>
                 {d.certified ? t('team.datasets.uncertify') : t('team.datasets.certify')}
               </button>
               {d.used_by.length === 0 && (
                 <>
-                  <button type="button" className="btn btn-small btn-ghost" disabled={action.busy} onClick={() => rename(d.name)}>
+                  <button type="button" className="btn btn-small btn-ghost" disabled={action.busy} onClick={() => setRenaming({ name: d.name, next: d.name })}>
                     {t('team.datasets.rename')}
                   </button>
-                  <button type="button" className="btn btn-small btn-danger" disabled={action.busy} onClick={() => remove(d.name)}>
+                  <button type="button" className="btn btn-small btn-danger" disabled={action.busy} onClick={() => void remove(d.name)}>
                     {t('team.datasets.delete')}
                   </button>
                 </>
               )}
             </span>
+            {renaming?.name === d.name && (
+              <form className="row dataset-detail" onSubmit={rename}>
+                <label className="field grow">
+                  <span>{t('team.datasets.renameLabel', { name: d.name })}</span>
+                  <input
+                    autoFocus
+                    required
+                    pattern="[a-z][a-z0-9_]*"
+                    value={renaming.next}
+                    onChange={(e) => setRenaming({ name: d.name, next: e.target.value })}
+                    onKeyDown={(e) => e.key === 'Escape' && setRenaming(null)}
+                  />
+                </label>
+                <button type="submit" className="btn btn-primary field-button" disabled={action.busy}>
+                  {t('team.datasets.rename')}
+                </button>
+                <button type="button" className="btn btn-ghost field-button" onClick={() => setRenaming(null)}>
+                  {t('common.cancel')}
+                </button>
+              </form>
+            )}
             {open === d.name && (
               <div className="dataset-detail">
-                {!detail && !action.error && <p className="muted small">{t('app.loading')}</p>}
-                {detail && (
+                {detail?.name !== d.name && !action.error && <p className="muted small">{t('app.loading')}</p>}
+                {detail?.name === d.name && (
                   <>
                     {detail.parameters.length > 0 && (
                       <p className="small">

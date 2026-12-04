@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { ApiError, gettingStarted, type GettingStartedStatus } from '../api';
 import { t, type MessageKey } from '../i18n';
 import { Link, useNavigate } from '../router';
+import { useTabReturns } from '../tabs';
 import { ErrorText } from '../ui';
 import { AssistantSettings } from './AdminAssistant';
 import { NewConnection } from './AdminTeam';
@@ -69,9 +70,12 @@ export function GettingStarted() {
   const [open, setOpen] = useState<'connection' | 'files' | 'ai' | null>(null);
 
   const load = () => gettingStarted.status().then(setStatus, () => setStatus(null));
+  // Read again when the home tab comes back in front: what was done in another tab (a connection, the
+  // sample data, a first dashboard) shows here too.
+  const returns = useTabReturns();
   useEffect(() => {
     void load();
-  }, []);
+  }, [returns]);
 
   if (!status || (status.connection && status.ai && status.dashboard)) return null;
   if (!status.can_connect && !status.can_set_ai && status.connection && status.ai) return null;
@@ -133,7 +137,16 @@ export function GettingStarted() {
             )}
             {open === 'files' && s.key === 'connection' && (
               <div className="stack files-choice">
-                <FilesPanel compact sample onImported={() => load()} onSample={(r) => navigate(`/d/${encodeURIComponent(r.dashboard)}`)} />
+                <FilesPanel
+                  compact
+                  sample
+                  onImported={() => load()}
+                  onSample={async (r) => {
+                    // The steps say the data is there before the sample dashboard opens.
+                    await load();
+                    navigate(`/d/${encodeURIComponent(r.dashboard)}`);
+                  }}
+                />
                 <div className="row">
                   <button type="button" className="btn btn-small" onClick={() => setOpen(null)}>
                     {t('start.ai.close')}
