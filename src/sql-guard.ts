@@ -85,14 +85,53 @@ function quotedEnd(sql: string, i: number, quote: string, backslash: boolean): n
   return -1;
 }
 
-/** End of a $tag$...$tag$ string starting at `i` (ClickHouse's heredoc, DuckDB's dollar quoting), or -1. */
-function heredocEnd(sql: string, i: number): number {
-  let k = i + 1;
+/** The $tag$ that starts at `p` ($$, $a$, $x_1$), if one does. */
+function tagAt(sql: string, p: number): string | undefined {
+  let k = p + 1;
   while (k < sql.length && /[A-Za-z0-9_]/.test(sql[k]!)) k += 1;
-  if (sql[k] !== '$') return -1;
-  const tag = sql.slice(i, k + 1);
-  const close = sql.indexOf(tag, k + 1);
-  return close < 0 ? -1 : close + tag.length;
+  return sql[k] === '$' ? sql.slice(p, k + 1) : undefined;
+}
+
+/**
+ * $tag$...$tag$ strings (ClickHouse's heredocs, DuckDB's dollar quoting): a
+ * tag opens one when the same tag appears again anywhere after it. Where each
+ * tag appears is indexed once, so a query full of unclosed tags is still read
+ * in time that grows with its length.
+ */
+class Heredocs {
+  readonly #sql: string;
+  #where: Map<string, number[]> | undefined;
+
+  constructor(sql: string) {
+    this.#sql = sql;
+  }
+
+  /** End of the string that starts at `i`, or -1. */
+  end(i: number): number {
+    const tag = tagAt(this.#sql, i);
+    if (!tag) return -1;
+    if (!this.#where) {
+      this.#where = new Map();
+      for (let p = this.#sql.indexOf('$'); p >= 0; p = this.#sql.indexOf('$', p + 1)) {
+        const found = tagAt(this.#sql, p);
+        if (found) {
+          const list = this.#where.get(found);
+          if (list) list.push(p);
+          else this.#where.set(found, [p]);
+        }
+      }
+    }
+    const list = this.#where.get(tag)!;
+    // The first appearance that starts after the opening tag ends.
+    let lo = 0;
+    let hi = list.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (list[mid]! < i + tag.length) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo < list.length ? list[lo]! + tag.length : -1;
+  }
 }
 
 function numberEnd(sql: string, i: number): number {
@@ -159,6 +198,7 @@ function lex(sql: string, dialect: SqlDialect): Token[] {
   const ch = dialect === 'clickhouse';
   const tokens: Token[] = [];
   const n = sql.length;
+  const heredocs = new Heredocs(sql);
   let i = 0;
   const push = (kind: TokenKind, end: number, value?: string) => {
     const text = sql.slice(i, end);
@@ -176,8 +216,8 @@ function lex(sql: string, dialect: SqlDialect): Token[] {
     if ((c === '-' && d === '-') || (ch && c === '#') || (ch && c === '/' && d === '/')) {
       let j = sql.indexOf('\n', i);
       if (j < 0) j = n;
-      const cr = sql.indexOf('\r', i);
-      if (cr >= 0 && cr < j - 1) {
+      const cr = sql.slice(i, j).indexOf('\r');
+      if (cr >= 0 && i + cr < j - 1) {
         throw refuse('A comment in the SQL contains a carriage return (\\r) that does not end the line. Use \\n or \\r\\n line breaks.');
       }
       i = j;
@@ -229,7 +269,7 @@ function lex(sql: string, dialect: SqlDialect): Token[] {
       continue;
     }
     if (c === '$') {
-      const j = heredocEnd(sql, i);
+      const j = heredocs.end(i);
       if (j >= 0) {
         const tag = sql.indexOf('$', i + 1) - i + 1;
         push('string', j, sql.slice(i + tag, j - tag));
@@ -765,9 +805,10 @@ class ClickHouseCheck {
     }
     if (!NAMED_OBJECT_FN.test(lower)) return;
     // The first argument: everything up to the first comma or the closing parenthesis.
+    // A name is at most three tokens: a longer argument is an expression, refused below.
     const arg: Token[] = [];
     let depth = 0;
-    for (let k = i + 2; k < t.length; k++) {
+    for (let k = i + 2; k < t.length && arg.length <= 3; k++) {
       const a = t[k]!;
       if (depth === 0 && (isSymbol(a, ',') || isSymbol(a, ')'))) break;
       if (isSymbol(a, '(')) depth += 1;

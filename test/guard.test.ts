@@ -197,6 +197,25 @@ describe('tables only from the team databases', () => {
     'SELECT * FROM orders AS from_date',
   ])('accepts %s', ok);
 
+  it('checks long and hostile queries in time that grows with their length', () => {
+    const started = Date.now();
+    for (const sql of [
+      `SELECT 1 ${'$a$ '.repeat(100_000)}`,
+      `SELECT 1 ${Array.from({ length: 100_000 }, (_, i) => `$t${i}$`).join(' ')}`,
+      `SELECT 1 ${'-- note\n'.repeat(100_000)}`,
+      `SELECT ${'dictGet('.repeat(20_000)}'d'${')'.repeat(20_000)}`,
+      `SELECT ${'{a:'.repeat(50_000)}`,
+      `SELECT 1 WHERE x IN ${'('.repeat(50_000)}1${')'.repeat(50_000)}`,
+    ]) {
+      try {
+        checkReadOnlySql(sql, DBS);
+      } catch {
+        // Refused or not: what matters is how long it took.
+      }
+    }
+    expect(Date.now() - started).toBeLessThan(5_000);
+  });
+
   it('keeps the trailing semicolon out of the SQL it returns', () => {
     expect(checkReadOnlySql('SELECT 1 ; -- end', DBS)).toBe('SELECT 1  -- end');
     expect(() => checkReadOnlySql('SELECT 1; ; ', DBS)).toThrow(/one statement/);
