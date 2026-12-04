@@ -186,6 +186,57 @@ export function apiRoutes(root: Hono, services: McpServices, options: ApiOptions
     return { session: s, dashboards: new Dashboards(services, s.principal) };
   };
 
+  /** The team's areas, to file a dashboard under. */
+  app.get('/api/areas', async (c) => {
+    const ctx = withTeam(c);
+    if (ctx.error) return ctx.error;
+    try {
+      return c.json({ areas: await ctx.dashboards.areas() });
+    } catch (err) {
+      return fail(c, err);
+    }
+  });
+
+  /** Archive, restore, delete for good, duplicate and move: each is recorded in the audit log. */
+  const housekeeping = (
+    path: string,
+    method: 'post' | 'put' | 'delete',
+    action: string,
+    run: (ctx: { dashboards: Dashboards }, name: string, b: Record<string, unknown>) => Promise<{ name: string } & Record<string, unknown>>,
+    details: (result: Record<string, unknown>, name: string) => Record<string, unknown> = () => ({}),
+  ) => {
+    app[method](path, async (c) => {
+      const ctx = withTeam(c);
+      if (ctx.error) return ctx.error;
+      try {
+        const name = c.req.param('name') ?? '';
+        const result = await run(ctx, name, method === 'delete' ? {} : await body(c));
+        const who = ctx.session.principal!;
+        await audit(db, { organizationId: who.organizationId, teamId: who.teamId, actorId: who.userId, action, target: result.name, details: details(result, name) });
+        return c.json(result);
+      } catch (err) {
+        return fail(c, err);
+      }
+    });
+  };
+  housekeeping('/api/dashboards/:name/archive', 'post', 'dashboard.archive', (ctx, name) => ctx.dashboards.archive(name), (r) => ({ title: r['title'] }));
+  housekeeping('/api/dashboards/:name/restore', 'post', 'dashboard.restore', (ctx, name) => ctx.dashboards.restore(name), (r) => ({ title: r['title'] }));
+  housekeeping('/api/dashboards/:name', 'delete', 'dashboard.delete', (ctx, name) => ctx.dashboards.remove(name), (r) => ({ title: r['title'] }));
+  housekeeping(
+    '/api/dashboards/:name/duplicate',
+    'post',
+    'dashboard.duplicate',
+    (ctx, name, b) => ctx.dashboards.duplicate(name, { name: str(b, 'name')?.trim() || undefined, copyLabel: str(b, 'copy_label') ?? 'copy' }),
+    (r) => ({ from: r['from'] }),
+  );
+  housekeeping(
+    '/api/dashboards/:name/area',
+    'put',
+    'dashboard.move',
+    (ctx, name, b) => ctx.dashboards.move(name, typeof b['area'] === 'string' && b['area'] ? b['area'] : null),
+    (r) => ({ area: r['area'] }),
+  );
+
   app.get('/api/dashboards', async (c) => {
     const ctx = withTeam(c);
     if (ctx.error) return ctx.error;
@@ -193,7 +244,7 @@ export function apiRoutes(root: Hono, services: McpServices, options: ApiOptions
     try {
       return c.json(
         await ctx.dashboards.list({
-          scope: scope === 'mine' || scope === 'team' || scope === 'shared' ? scope : 'all',
+          scope: scope === 'mine' || scope === 'team' || scope === 'shared' || scope === 'archived' ? scope : 'all',
           ...(c.req.query('q') ? { query: c.req.query('q')! } : {}),
           ...(c.req.query('area') ? { area: c.req.query('area')! } : {}),
         }),

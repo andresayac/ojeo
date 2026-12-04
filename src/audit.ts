@@ -92,6 +92,8 @@ const ADMIN_ACTIONS: [method: string, pattern: string, action: string][] = [
   ['DELETE', '/api/admin/teams/:org/:team/guides/:name', 'guide.delete'],
   ['PUT', '/api/admin/teams/:org/:team/datasets/:name/certified', 'dataset.certify'],
   ['DELETE', '/api/admin/teams/:org/:team/datasets/:name/certified', 'dataset.uncertify'],
+  ['DELETE', '/api/admin/teams/:org/:team/datasets/:name', 'dataset.delete'],
+  ['PATCH', '/api/admin/teams/:org/:team/datasets/:name', 'dataset.rename'],
 ];
 
 /**

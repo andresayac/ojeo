@@ -416,6 +416,11 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
   const [drill, setDrill] = useState<Extract<FrameRequest, { type: 'drill' }> | null>(null);
   const [downloads, setDownloads] = useState(false);
   const [lookOpen, setLookOpen] = useState(false);
+  // The "More" menu: duplicate, move to an area, archive.
+  const [moreOpen, setMoreOpen] = useState(false);
+  const [areas, setAreas] = useState<{ id: string; name: string }[] | null>(null);
+  const [moreBusy, setMoreBusy] = useState(false);
+  const [moreError, setMoreError] = useState('');
   // The assistant: open when a link names a conversation.
   const [chatOpen, setChatOpen] = useState(() => query.has('chat'));
   const [chatId] = useState(() => query.get('chat'));
@@ -669,7 +674,67 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
     );
   }
 
-  const canPublish = dash.version.kind === 'draft' && (dash.can_publish_team || dash.can_publish_private);
+  const archived = dash.archived;
+  const canPublish = !archived && dash.version.kind === 'draft' && (dash.can_publish_team || dash.can_publish_private);
+
+  /** Runs an action of the "More" menu or of the archived notice, and shows its error next to it. */
+  const housekeeping = async (run: () => Promise<void>) => {
+    setMoreBusy(true);
+    setMoreError('');
+    try {
+      await run();
+    } catch (err) {
+      setMoreError(err instanceof Error ? err.message : t('app.error'));
+    } finally {
+      setMoreBusy(false);
+    }
+  };
+
+  const openMore = () => {
+    setMoreOpen((v) => !v);
+    setMoreError('');
+    if (areas === null && dash.can_edit) api.areas().then((r) => setAreas(r.areas), () => setAreas([]));
+  };
+
+  const duplicate = () =>
+    void housekeeping(async () => {
+      const copy = await api.duplicate(name, t('edit.copyLabel'));
+      setMoreOpen(false);
+      navigate(`/d/${encodeURIComponent(copy.name)}?version=draft`);
+    });
+
+  const move = (area: string | null) =>
+    void housekeeping(async () => {
+      await api.moveDashboard(name, area);
+      quiet.current = true;
+      setDashReload((n) => n + 1);
+    });
+
+  const archive = () => {
+    if (!confirm(t('dash.archive.confirm', { title: dash.doc.title }))) return;
+    void housekeeping(async () => {
+      await api.archive(name);
+      setMoreOpen(false);
+      setEditing(false);
+      setChatOpen(false);
+      reloadDraft();
+    });
+  };
+
+  const restoreArchived = () =>
+    void housekeeping(async () => {
+      await api.restore(name);
+      setNotice(t('dash.restored'));
+      reloadDraft();
+    });
+
+  const deleteForGood = () => {
+    if (!confirm(t('dash.delete.confirm', { title: dash.doc.title }))) return;
+    void housekeeping(async () => {
+      await api.deleteDashboard(name);
+      navigate('/?scope=archived');
+    });
+  };
   const showSwitch = dash.published && dash.can_edit && (dash.unpublished_changes || dash.version.kind === 'history');
   const go = (kind: 'draft' | 'published') => {
     const url = toParams(values);
@@ -751,7 +816,7 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
               {dash.doc.description && <p className="muted">{dash.doc.description}</p>}
             </div>
             <div className="row">
-              {dash.can_edit && (
+              {dash.can_edit && !archived && (
                 <button type="button" className="btn" aria-pressed={editing} title={t('edit.modeHint')} onClick={toggleEditing}>
                   {t('edit.mode')}
                 </button>
@@ -801,10 +866,44 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
                   {t('hist.open')}
                 </button>
               )}
-              {aiUsage?.enabled && (
+              {aiUsage?.enabled && !archived && (
                 <button type="button" className="btn" aria-pressed={chatOpen} onClick={() => setChatOpen((v) => !v)}>
                   {t('chat.open')}
                 </button>
+              )}
+              {!archived && (
+                <div className="popover-anchor">
+                  <button type="button" className="btn" aria-expanded={moreOpen} onClick={openMore}>
+                    {t('dash.more')}
+                  </button>
+                  {moreOpen && (
+                    <div className="popover more-popover" role="dialog" aria-label={t('dash.more')}>
+                      <button type="button" className="btn btn-small" onClick={duplicate} disabled={moreBusy}>
+                        {t('dash.duplicate')}
+                      </button>
+                      <p className="muted small">{t('dash.duplicate.hint')}</p>
+                      {dash.can_edit && (
+                        <label className="field">
+                          <span>{t('dash.move')}</span>
+                          <select value={dash.area?.id ?? ''} disabled={moreBusy || areas === null} onChange={(e) => move(e.target.value || null)}>
+                            <option value="">{t('dash.move.none')}</option>
+                            {(areas ?? []).map((a) => (
+                              <option key={a.id} value={a.id}>
+                                {a.name}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                      )}
+                      {dash.can_edit && (
+                        <button type="button" className="btn btn-small" onClick={archive} disabled={moreBusy}>
+                          {t('dash.archive')}
+                        </button>
+                      )}
+                      {moreError && <p className="form-error small">{moreError}</p>}
+                    </div>
+                  )}
+                </div>
               )}
               {showSwitch && (
                 <div className="seg" role="group">
@@ -852,7 +951,23 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
             </div>
           </div>
 
-          {dash.version.kind === 'draft' && <p className="notice">{t('dash.draftNotice')}</p>}
+          {archived && (
+            <div className="notice hist-notice" role="status">
+              <span>{t('dash.archived.notice', { who: dash.archived_by ?? '–', when: dash.archived_at ? relativeTime(dash.archived_at) : '' })}</span>
+              <span className="row">
+                <button type="button" className="btn btn-small btn-primary" onClick={restoreArchived} disabled={moreBusy}>
+                  {t('dash.restore')}
+                </button>
+                {dash.can_delete && (
+                  <button type="button" className="btn btn-small danger" onClick={deleteForGood} disabled={moreBusy}>
+                    {t('dash.delete')}
+                  </button>
+                )}
+              </span>
+              {moreError && <span className="form-error small">{moreError}</span>}
+            </div>
+          )}
+          {dash.version.kind === 'draft' && !archived && <p className="notice">{t('dash.draftNotice')}</p>}
           {dash.version.kind === 'draft' && dash.can_edit && (dash.doc.assumptions?.length ?? 0) > 0 && (
             <section className="panel assumptions" aria-label={t('assume.title')}>
               <div className="stack-tight">

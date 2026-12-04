@@ -404,6 +404,14 @@ ALTER TABLE teams ADD COLUMN time_zone text;
 ALTER TABLE teams ADD COLUMN locale text;
 `,
   },
+  {
+    version: 15,
+    sql: `
+-- An archived dashboard leaves the lists and cannot change until it is restored; only then can it be deleted.
+ALTER TABLE dashboards ADD COLUMN archived_at timestamptz;
+ALTER TABLE dashboards ADD COLUMN archived_by uuid REFERENCES users(id) ON DELETE SET NULL;
+`,
+  },
 ];
 
 export async function migrate(db: Db): Promise<void> {

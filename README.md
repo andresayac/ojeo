@@ -46,6 +46,7 @@ The middle of the product is built and works: creating a report with the assista
 
 **Share**
 
+- **Keep the list tidy.** From **More** on a dashboard: duplicate it (a private copy of your own), move it to another area, or archive it. An archived dashboard leaves every list and cannot change; **Archived** on the home page lists them, to restore one or delete it for good (its owner, or a team lead). Team leads delete or rename, in **Administration › Datasets**, a dataset no dashboard uses. All of it is recorded in the activity log.
 - Web app: sign-in, active team switch, "Mine / Team / Shared with me" with search and areas, the dashboard viewer with filters, drafts and published versions, publishing for the team, and personal tokens to connect Claude.
 - CSV downloads of every data source with the current filters: semicolon and decimal comma where the locale uses them, so Excel opens them right.
 

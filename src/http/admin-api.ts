@@ -49,7 +49,7 @@ import {
 import type { PlatformServices } from '../dashboards/service.js';
 import { UserError } from '../errors.js';
 import { deleteGuide, listGuidesForAdmin, readGuide, saveGuide } from '../guides.js';
-import { setCertified, teamDataset, teamDatasets } from '../catalog.js';
+import { deleteDataset, renameDataset, setCertified, teamDataset, teamDatasets } from '../catalog.js';
 import { adminAction, audit, listAudit, redact } from '../audit.js';
 import { invitationMail, trySend, type Mailer } from '../mail.js';
 import { body, fail, str, type ApiApp, type Ctx } from './common.js';
@@ -490,6 +490,26 @@ export function adminRoutes(app: ApiApp, services: PlatformServices, options: Ad
       const team = await managedTeam(c, s.userId);
       await setCertified(db, team.id, c.req.param('name') ?? '', null);
       return c.json({ ok: true });
+    }),
+  );
+
+  // A dataset no dashboard reads can be deleted or renamed.
+  app.delete(
+    '/api/admin/teams/:org/:team/datasets/:name',
+    guarded(async (c, s) => {
+      const team = await managedTeam(c, s.userId);
+      await deleteDataset(db, team.id, c.req.param('name') ?? '');
+      return c.json({ ok: true });
+    }),
+  );
+
+  app.patch(
+    '/api/admin/teams/:org/:team/datasets/:name',
+    guarded(async (c, s) => {
+      const team = await managedTeam(c, s.userId);
+      const next = str(await body(c), 'name')?.trim() ?? '';
+      await renameDataset(db, team.id, c.req.param('name') ?? '', next);
+      return c.json({ ok: true, name: next });
     }),
   );
 

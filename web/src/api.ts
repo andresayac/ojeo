@@ -51,9 +51,14 @@ export interface DashboardSummary {
   published: boolean;
   unpublished_changes: boolean;
   can_edit: boolean;
+  /** Its owner, or a team lead for a team dashboard: can delete it once archived. */
+  can_delete: boolean;
   draft_version: number;
   published_version: number | null;
   updated_at: string;
+  archived: boolean;
+  archived_at: string | null;
+  archived_by: string | null;
 }
 
 /** A dashboard's versions, newest first, and what each changed. */
@@ -497,6 +502,9 @@ export const admin = {
   testConnection: (team: string, name: string) =>
     request<{ ok: true; missing: string[]; extra: string[] }>('POST', `${teamPath(team)}/connections/${enc(name)}/test`, {}),
   deleteConnection: (team: string, name: string) => request<{ ok: true }>('DELETE', `${teamPath(team)}/connections/${enc(name)}`),
+  /** Deletes or renames a dataset no dashboard uses. */
+  deleteDataset: (team: string, name: string) => request<{ ok: true }>('DELETE', `${teamPath(team)}/datasets/${enc(name)}`),
+  renameDataset: (team: string, name: string, next: string) => request<{ ok: true }>('PATCH', `${teamPath(team)}/datasets/${enc(name)}`, { name: next }),
   /** Where the team works: currency, time zone and number and date format; empty fields take the installation's. */
   setTeamRegion: (team: string, region: TeamRegion) => request<TeamRegion>('PUT', `${teamPath(team)}/region`, region),
   setPlugin: (team: string, plugin: string, enabled: boolean) =>
@@ -620,6 +628,15 @@ export const api = {
   versions: (name: string) => request<DashboardVersions>('GET', `/api/dashboards/${encodeURIComponent(name)}/versions`),
   source: (name: string, source: string, version: 'draft' | 'published' | number) =>
     request<SourceInfo>('GET', `/api/dashboards/${encodeURIComponent(name)}/sources/${encodeURIComponent(source)}?version=${version}`),
+  areas: () => request<{ areas: { id: string; name: string }[] }>('GET', '/api/areas'),
+  /** A private copy for the caller; the name is chosen by the platform unless given. */
+  duplicate: (name: string, copyLabel: string) =>
+    request<{ name: string; title: string; version: number }>('POST', `/api/dashboards/${encodeURIComponent(name)}/duplicate`, { copy_label: copyLabel }),
+  moveDashboard: (name: string, area: string | null) => request<{ name: string }>('PUT', `/api/dashboards/${encodeURIComponent(name)}/area`, { area }),
+  archive: (name: string) => request<{ name: string }>('POST', `/api/dashboards/${encodeURIComponent(name)}/archive`, {}),
+  restore: (name: string) => request<{ name: string }>('POST', `/api/dashboards/${encodeURIComponent(name)}/restore`, {}),
+  /** Deletes an archived dashboard and its versions for good. */
+  deleteDashboard: (name: string) => request<{ name: string }>('DELETE', `/api/dashboards/${encodeURIComponent(name)}`),
   publish: (name: string, visibility: 'private' | 'team') =>
     request<{ ok: true }>('POST', `/api/dashboards/${encodeURIComponent(name)}/publish`, { visibility }),
   tokens: () =>

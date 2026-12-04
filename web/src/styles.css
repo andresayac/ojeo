@@ -509,3 +509,9 @@ input[type='date'] { padding: 0 8px; }
 .team-region-fields { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px 12px; }
 .team-region-fields .field input { width: 13em; }
 .team-region-fields .field input.code { width: 5.5em; text-transform: uppercase; }
+
+/* The dashboard's "More" menu, and actions that delete */
+.more-popover { width: 260px; }
+.more-popover > .btn { justify-content: flex-start; }
+.btn.danger { color: var(--bad); border-color: color-mix(in srgb, var(--bad) 40%, var(--line)); }
+.btn.danger:hover { border-color: var(--bad); }

@@ -3,8 +3,8 @@ import { api, chat, type DashboardSummary, type Me } from '../api';
 import { relativeTime, t, type MessageKey } from '../i18n';
 import { Link, navigate, useLocation } from '../router';
 
-type Scope = 'mine' | 'team' | 'shared';
-const SCOPES: Scope[] = ['mine', 'team', 'shared'];
+type Scope = 'mine' | 'team' | 'shared' | 'archived';
+const SCOPES: Scope[] = ['mine', 'team', 'shared', 'archived'];
 
 export function Home({ team }: { team: Me['teams'][number] }) {
   const { query } = useLocation();
@@ -99,10 +99,11 @@ export function Home({ team }: { team: Me['teams'][number] }) {
         <ul className="card-grid">
           {shown.map((d) => (
             <li key={d.name}>
-              <Link className="dash-card" href={`/d/${d.name}${d.published ? '' : '?version=draft'}`}>
+              <Link className="dash-card" href={`/d/${d.name}${d.published && !d.archived ? '' : '?version=draft'}`}>
                 <span className="dash-card-title">{d.title}</span>
                 <span className="dash-card-chips">
-                  {!d.published && <span className="tag warn">{t('home.card.draft')}</span>}
+                  {d.archived && <span className="tag">{t('home.card.archived')}</span>}
+                  {!d.published && !d.archived && <span className="tag warn">{t('home.card.draft')}</span>}
                   {d.published && d.unpublished_changes && d.can_edit && <span className="tag accent">{t('home.card.changes')}</span>}
                   <span className="tag">{t(d.visibility === 'team' ? 'home.card.team' : 'home.card.private')}</span>
                   {d.area && <span className="tag">{d.area.name}</span>}

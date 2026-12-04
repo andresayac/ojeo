@@ -62,14 +62,18 @@ interface DashboardRow {
   area_slug: string | null;
   area_name: string | null;
   updated_at: Date | string;
+  archived_at: Date | string | null;
+  archived_by_name: string | null;
 }
 
 const SLUG = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const SELECT = `SELECT d.id, d.team_id, d.slug, d.title, d.owner_id, u.name AS owner_name, d.visibility,
-                       d.draft_version, d.published_version, a.slug AS area_slug, a.name AS area_name, d.updated_at
+                       d.draft_version, d.published_version, a.slug AS area_slug, a.name AS area_name, d.updated_at,
+                       d.archived_at, au.name AS archived_by_name
                   FROM dashboards d
                   JOIN users u ON u.id = d.owner_id
-                  LEFT JOIN areas a ON a.id = d.area_id`;
+                  LEFT JOIN areas a ON a.id = d.area_id
+                  LEFT JOIN users au ON au.id = d.archived_by`;
 
 export class Dashboards {
   readonly #s: PlatformServices;
@@ -93,8 +97,21 @@ export class Dashboards {
   }
 
   canView(d: DashboardRow, kind: VersionKind): boolean {
+    // An archived dashboard is only seen by those who can restore it.
+    if (d.archived_at !== null) return this.canEdit(d);
     if (kind === 'published') return d.published_version !== null && (this.#isOwner(d) || d.visibility === 'team');
     return this.canEdit(d);
+  }
+
+  /** Deleting for good: the owner, or a lead of the team for a team dashboard. */
+  canDelete(d: DashboardRow): boolean {
+    return this.#isOwner(d) || (d.visibility === 'team' && this.#who.role === 'lead');
+  }
+
+  #assertActive(d: DashboardRow) {
+    if (d.archived_at !== null) {
+      throw new UserError(`"${d.slug}" is archived. Restore it in the web app before changing it.`, 'invalid', 'dashboard.archived', { p1: d.slug });
+    }
   }
 
   canPublish(d: DashboardRow, visibility: Visibility): boolean {
@@ -150,18 +167,23 @@ export class Dashboards {
       draft_version: d.draft_version,
       published_version: d.published_version,
       can_edit: this.canEdit(d),
+      can_delete: this.canDelete(d),
       updated_at: new Date(d.updated_at).toISOString(),
+      archived: d.archived_at !== null,
+      archived_at: d.archived_at ? new Date(d.archived_at).toISOString() : null,
+      archived_by: d.archived_by_name,
     };
   }
 
   /**
    * mine: dashboards I own. team: dashboards published for the team.
    * shared: dashboards other teams shared with me (sharing arrives later).
+   * archived: archived dashboards I can restore; every other list leaves them out.
    */
-  async list(input: { scope?: 'mine' | 'team' | 'shared' | 'all'; query?: string; area?: string } = {}) {
+  async list(input: { scope?: 'mine' | 'team' | 'shared' | 'all' | 'archived'; query?: string; area?: string } = {}) {
     const scope = input.scope ?? 'all';
     if (scope === 'shared') return { dashboards: [] };
-    const where = ['d.team_id = $1'];
+    const where = ['d.team_id = $1', scope === 'archived' ? 'd.archived_at IS NOT NULL' : 'd.archived_at IS NULL'];
     const params: unknown[] = [this.#who.teamId];
     if (scope === 'mine') {
       params.push(this.#who.userId);
@@ -260,6 +282,7 @@ export class Dashboards {
     if (existing && !this.canEdit(existing)) {
       throw new UserError(`The name "${input.name}" is already used in this team by a dashboard you cannot edit. Choose another name.`, 'forbidden');
     }
+    if (existing) this.#assertActive(existing);
     if (existing && input.baseVersion !== undefined) this.#checkBase(existing.slug, existing.draft_version, input.baseVersion);
     if (existing) {
       // The same page as the latest draft: no new version, so the history only lists real changes.
@@ -518,9 +541,93 @@ export class Dashboards {
     return doc.currency ? { ...region, currency: doc.currency } : region;
   }
 
+  // ---- keeping the list tidy -------------------------------------------------------
+
+  /** Takes a dashboard out of the lists. It keeps its versions and can be restored. */
+  async archive(slug: string) {
+    const d = await this.#editable(slug);
+    if (d.archived_at === null) {
+      await this.#s.db.query('UPDATE dashboards SET archived_at = now(), archived_by = $2 WHERE id = $1', [d.id, this.#who.userId]);
+    }
+    return { name: d.slug, title: d.title };
+  }
+
+  async restore(slug: string) {
+    const d = await this.#editable(slug);
+    await this.#s.db.query('UPDATE dashboards SET archived_at = NULL, archived_by = NULL, updated_at = now() WHERE id = $1', [d.id]);
+    return { name: d.slug, title: d.title };
+  }
+
+  /** Deletes an archived dashboard and its versions for good. Conversations about it stay, without it. */
+  async remove(slug: string) {
+    const d = await this.#editable(slug);
+    if (d.archived_at === null) {
+      throw new UserError(`Archive "${d.slug}" before deleting it.`, 'invalid', 'dashboard.not_archived', { p1: d.slug });
+    }
+    if (!this.canDelete(d)) {
+      throw new UserError(`Only its owner or a team lead can delete "${d.slug}".`, 'forbidden', 'dashboard.cannot_delete', { p1: d.slug });
+    }
+    await this.#s.db.transaction(async (tx) => {
+      await tx.query('DELETE FROM conversation_changes WHERE dashboard_id = $1', [d.id]);
+      await tx.query('UPDATE conversations SET dashboard_id = NULL WHERE dashboard_id = $1', [d.id]);
+      await tx.query('DELETE FROM dashboard_versions WHERE dashboard_id = $1', [d.id]);
+      await tx.query('DELETE FROM dashboards WHERE id = $1', [d.id]);
+    });
+    return { name: d.slug, title: d.title };
+  }
+
+  /**
+   * A private copy for the caller: of the latest draft when they can edit the
+   * dashboard, else of the published version. Its own history starts at version 1.
+   */
+  async duplicate(slug: string, input: { name?: string | undefined; copyLabel: string }) {
+    const d = await this.#visible(slug);
+    const source = await this.get(slug, this.canEdit(d) ? 'draft' : 'published');
+    const name = input.name ?? (await this.#freeName(`${d.slug}-copy`));
+    if (await this.#find(name)) {
+      throw new UserError(`The name "${name}" is already used in this team. Choose another one.`, 'invalid', 'dashboard.name_taken', { p1: name });
+    }
+    const label = input.copyLabel.trim().slice(0, 20) || 'copy';
+    const title = `${source.doc.title.slice(0, 118 - label.length)} (${label})`;
+    const saved = await this.save({ name, doc: { ...source.doc, title }, area: d.area_slug ?? undefined, source: 'web' });
+    return { name, title, version: saved.version, from: d.slug };
+  }
+
+  /** Files a dashboard under another area of the team, or under none. */
+  async move(slug: string, area: string | null) {
+    const d = await this.#editable(slug);
+    this.#assertActive(d);
+    const areaId = area === null ? null : await this.#areaId(area);
+    await this.#s.db.query('UPDATE dashboards SET area_id = $2, updated_at = now() WHERE id = $1', [d.id, areaId ?? null]);
+    return { name: d.slug, area };
+  }
+
+  /** The team's areas, to file dashboards under. */
+  async areas() {
+    const rows = await this.#s.db.query<{ slug: string; name: string }>('SELECT slug, name FROM areas WHERE team_id = $1 ORDER BY name', [this.#who.teamId]);
+    return rows.map((r) => ({ id: r.slug, name: r.name }));
+  }
+
+  /** A dashboard the caller can edit; one they can only see says so, and one they cannot see looks missing. */
+  async #editable(slug: string): Promise<DashboardRow> {
+    const d = await this.#visible(slug);
+    if (!this.canEdit(d)) throw new UserError(`You cannot edit "${slug}".`, 'forbidden', 'dashboard.cannot_edit', { p1: slug });
+    return d;
+  }
+
+  /** "sales-copy", then "sales-copy-2"…, within the 60 characters a name may have. */
+  async #freeName(base: string): Promise<string> {
+    for (let i = 1; ; i++) {
+      const suffix = i === 1 ? '' : `-${i}`;
+      const name = `${base.slice(0, 60 - suffix.length).replace(/-+$/, '')}${suffix}`;
+      if (!(await this.#find(name))) return name;
+    }
+  }
+
   /** Makes the latest draft the published version, for the owner only or for the whole team. */
   async publish(name: string, visibility: Visibility) {
     const d = await this.#visible(name);
+    this.#assertActive(d);
     if (!this.canPublish(d, visibility)) {
       throw new UserError(
         visibility === 'team'

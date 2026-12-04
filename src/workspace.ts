@@ -54,7 +54,7 @@ export const RENDER_ROW_LIMIT = 5_000;
 const RENDER_CACHE_MS = 5 * 60_000;
 const RENDER_CACHE_SIZE = 300;
 const renderCache = new Map<string, { result: QueryResult; expires: number }>();
-const DATASET_NAME = /^[a-z][a-z0-9_]{0,62}$/;
+export const DATASET_NAME = /^[a-z][a-z0-9_]{0,62}$/;
 const MAX_RESULT_CHARS = 120_000;
 
 interface DatasetRow {
