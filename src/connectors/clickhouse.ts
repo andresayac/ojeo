@@ -186,6 +186,10 @@ export function createClickHouseConnector(settings: ConnectionSettings, password
       let bytes = 0;
       read: for await (const batch of rs.stream()) {
         for (const row of batch as Row[]) {
+          // Before 25.x, a query WITH TOTALS (or with extremes) adds a blank line and then
+          // the totals row. Later versions leave them out of this format: stopping at the
+          // blank line gives the same rows on every version.
+          if (names && types && row.text.trim() === '') break read;
           let values: unknown;
           try {
             values = JSON.parse(row.text);
