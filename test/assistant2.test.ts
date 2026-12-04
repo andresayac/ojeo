@@ -17,14 +17,13 @@ import { buildWorld, zip, type World } from './helpers.js';
 // ---------------------------------------------------------------- workbooks attached for the assistant
 
 /** A workbook with the given sheets; style 1 shows a date. */
-function workbook(sheets: { name: string; xml: string }[], extra: Record<string, string> = {}): Buffer {
+function workbook(sheets: { name: string; xml: string }[]): Buffer {
   const files: Record<string, string> = {
     'xl/workbook.xml': `<workbook><sheets>${sheets.map((s, i) => `<sheet name="${s.name}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`).join('')}</sheets></workbook>`,
     'xl/_rels/workbook.xml.rels': `<Relationships>${sheets
       .map((_, i) => `<Relationship Id="rId${i + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`)
       .join('')}</Relationships>`,
     'xl/styles.xml': '<styleSheet><cellXfs count="2"><xf numFmtId="0"/><xf numFmtId="14"/></cellXfs></styleSheet>',
-    ...extra,
   };
   sheets.forEach((s, i) => (files[`xl/worksheets/sheet${i + 1}.xml`] = s.xml));
   return zip(files);
