@@ -687,6 +687,22 @@ export const en = {
   'palette.pages': 'Go to',
   'palette.ask': 'Ask the data a question',
   'palette.none': 'Nothing matches “{query}”.',
+  'dash.crumbs': 'Where you are',
+  'dash.more': 'More actions',
+  'dash.copyLink': 'Copy link',
+  'dash.linkCopied': 'Link copied',
+  'dash.viewPublished': 'View the published version',
+  'dash.viewDraft': 'View the draft',
+  'dash.unpublished': 'Unpublished changes',
+  'dash.assumptions': 'Check assumptions ({n})',
+  'dash.publish.assumptions': 'The assistant left assumptions to check ({n}). You can publish anyway.',
+  'insp.label': 'Side panel',
+  'insp.assumptions': 'Assumptions',
+  'insp.close': 'Close the panel',
+  'sel.empty': 'Select any part of the dashboard (a block, a figure, a bar or a cell) to see where its data comes from and ask about it.',
+  'sel.start': 'Select a part',
+  'sel.cancel': 'Cancel',
+  'edit.done': 'Done',
 } as const;
 
 export type MessageKey = keyof typeof en;

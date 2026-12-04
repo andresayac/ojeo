@@ -19,7 +19,8 @@ export function HistoryPanel(props: {
   busy: boolean;
   onView: (version: number, latest: boolean) => void;
   onRestore: (version: number) => void;
-  onClose: () => void;
+  /** Absent inside a panel that already names it and closes it. */
+  onClose?: () => void;
 }) {
   const [data, setData] = useState<DashboardVersions | null>(null);
   const [error, setError] = useState('');
@@ -37,12 +38,14 @@ export function HistoryPanel(props: {
 
   return (
     <section className="hist" aria-label={t('hist.title')}>
-      <header className="sel-head">
-        <strong>{t('hist.title')}</strong>
-        <button type="button" className="btn btn-small btn-ghost" onClick={props.onClose} aria-label={t('hist.close')}>
-          ✕
-        </button>
-      </header>
+      {props.onClose && (
+        <header className="sel-head">
+          <strong>{t('hist.title')}</strong>
+          <button type="button" className="btn btn-small btn-ghost" onClick={props.onClose} aria-label={t('hist.close')}>
+            ✕
+          </button>
+        </header>
+      )}
       {error && <p className="form-error small">{error}</p>}
       {!data && !error && <p className="muted small">{t('app.loading')}</p>}
       {data && (

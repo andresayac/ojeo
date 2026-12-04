@@ -143,18 +143,22 @@ export function SelectionCard(props: {
   onPath: (depth: number) => void;
   /** Starts selecting again, from wherever the person is on the page. */
   onSelectAnother: () => void;
+  /** Inside a panel that already names it: no title of its own. */
+  embedded?: boolean;
 }) {
   const { selection: s, dashboard } = props;
   const row = s.point?.row ?? [...s.rows].reverse().find((r): r is Record<string, unknown> => Boolean(r));
   const kind = s.point ? t('sel.kind.point') : kindOf(s.tag);
   return (
-    <section className="sel-card" aria-label={t('sel.title')}>
-      <header className="sel-head">
-        <strong>{t('sel.title')}</strong>
-        <button type="button" className="btn btn-small btn-ghost" onClick={props.onClear} aria-label={t('sel.clear')}>
-          ✕
-        </button>
-      </header>
+    <section className={`sel-card${props.embedded ? ' embedded' : ''}`} aria-label={t('sel.title')}>
+      {!props.embedded && (
+        <header className="sel-head">
+          <strong>{t('sel.title')}</strong>
+          <button type="button" className="btn btn-small btn-ghost" onClick={props.onClear} aria-label={t('sel.clear')}>
+            ✕
+          </button>
+        </header>
+      )}
       {s.path.length > 1 && (
         <nav className="sel-path" aria-label={t('sel.widen')}>
           {s.path.map((p, i) => (
@@ -206,6 +210,11 @@ export function SelectionCard(props: {
         <button type="button" className="btn btn-small" onClick={props.onSelectAnother}>
           {t('sel.another')}
         </button>
+        {props.embedded && (
+          <button type="button" className="btn btn-small btn-ghost" onClick={props.onClear}>
+            {t('sel.clear')}
+          </button>
+        )}
       </div>
     </section>
   );

@@ -689,6 +689,22 @@ export const es: Record<MessageKey, string> = {
   'palette.pages': 'Ir a',
   'palette.ask': 'Preguntar a los datos',
   'palette.none': 'Nada coincide con «{query}».',
+  'dash.crumbs': 'Dónde estás',
+  'dash.more': 'Más acciones',
+  'dash.copyLink': 'Copiar enlace',
+  'dash.linkCopied': 'Enlace copiado',
+  'dash.viewPublished': 'Ver la versión publicada',
+  'dash.viewDraft': 'Ver el borrador',
+  'dash.unpublished': 'Cambios sin publicar',
+  'dash.assumptions': 'Revisar supuestos ({n})',
+  'dash.publish.assumptions': 'El asistente dejó supuestos por revisar ({n}). Puedes publicar igualmente.',
+  'insp.label': 'Panel lateral',
+  'insp.assumptions': 'Supuestos',
+  'insp.close': 'Cerrar el panel',
+  'sel.empty': 'Selecciona cualquier parte del tablero (un bloque, una cifra, una barra o una celda) para ver de dónde salen sus datos y preguntar sobre ella.',
+  'sel.start': 'Seleccionar una parte',
+  'sel.cancel': 'Cancelar',
+  'edit.done': 'Listo',
 };
 
 /**

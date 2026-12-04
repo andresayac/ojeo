@@ -1,4 +1,26 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import {
+  Check,
+  ChevronRight,
+  CircleCheck,
+  Download,
+  Ellipsis,
+  Eye,
+  FilePen,
+  FileSpreadsheet,
+  History,
+  Link as LinkIcon,
+  MousePointerClick,
+  Palette,
+  PanelRightClose,
+  Pencil,
+  Redo2,
+  RefreshCw,
+  Send,
+  Sparkles,
+  Undo2,
+  X,
+} from 'lucide-react';
 import {
   api,
   chat,
@@ -21,6 +43,8 @@ import { SelectionCard, selectionLabel } from './SelectionCard';
 import { HistoryPanel } from './HistoryPanel';
 import { relativeTime, t, type MessageKey } from '../i18n';
 import { Link, navigate, useLocation } from '../router';
+import { rememberDashboard, useShell } from '../shell';
+import { Icon, Popover } from '../ui';
 
 const PRESETS = ['today', 'yesterday', 'last_7_days', 'last_30_days', 'this_month', 'last_month', 'this_year', 'custom'] as const;
 
@@ -391,9 +415,12 @@ function toParams(values: FilterValues): URLSearchParams {
   return params;
 }
 
+type Panel = 'assistant' | 'selection' | 'versions' | 'assumptions';
+
 export function DashboardView(props: { name: string; me: Me; team: Me['teams'][number]; theme: 'light' | 'dark' }) {
   const { name, team, theme } = props;
   const { query } = useLocation();
+  const shell = useShell();
   // draft, an earlier version by number (editors), or by default the published one.
   const asked = query.get('version');
   const version = asked === 'draft' ? 'draft' : asked && /^\d{1,6}$/.test(asked) ? asked : undefined;
@@ -407,19 +434,17 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
   // Seconds spent waiting for the data, shown after a moment.
   const [waited, setWaited] = useState(0);
   const prefetched = useRef(new Set<string>());
-  const [publishing, setPublishing] = useState(false);
   const [publishBusy, setPublishBusy] = useState(false);
   const [publishError, setPublishError] = useState('');
   const [visibility, setVisibility] = useState<'private' | 'team'>('team');
   const [notice, setNotice] = useState('');
   const [tab, setTab] = useState(() => query.get('tab') ?? '');
   const [drill, setDrill] = useState<Extract<FrameRequest, { type: 'drill' }> | null>(null);
-  const [downloads, setDownloads] = useState(false);
-  const [lookOpen, setLookOpen] = useState(false);
-  // The assistant: open when a link names a conversation.
-  const [chatOpen, setChatOpen] = useState(() => query.has('chat'));
+  // The one side panel: the assistant (open when a link names a conversation), the selection, the versions or the assumptions.
+  const [panel, setPanel] = useState<Panel | null>(() => (query.has('chat') ? 'assistant' : null));
+  // Once opened, the assistant stays alive behind the other panels, so a running answer is not cut.
+  const [chatAlive, setChatAlive] = useState(() => query.has('chat'));
   const [chatId] = useState(() => query.get('chat'));
-  const [historyOpen, setHistoryOpen] = useState(false);
   const [aiUsage, setAiUsage] = useState<AiUsage | null>(null);
   const [highlight, setHighlight] = useState<string[]>([]);
   // Selecting part of the dashboard: what it is and where it comes from.
@@ -433,6 +458,7 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
   const [editStatus, setEditStatus] = useState<{ kind: 'saving' | 'saved' | 'error'; text: string } | null>(null);
   const editBusy = useRef(false);
   const [dashReload, setDashReload] = useState(0);
+  const [copied, setCopied] = useState(false);
   /** Reload the document without clearing the page (after the assistant saved a draft). */
   const quiet = useRef(false);
   const focusPending = useRef(false);
@@ -440,6 +466,10 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
   useEffect(() => {
     chat.status().then(setAiUsage, () => setAiUsage(null));
   }, []);
+
+  useEffect(() => {
+    if (panel === 'assistant') setChatAlive(true);
+  }, [panel]);
 
   const keys = useRef<{ undo: () => void; redo: () => void; active: boolean }>({ undo: () => undefined, redo: () => undefined, active: false });
   useEffect(() => {
@@ -471,12 +501,13 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
         setDash(d);
         setVisibility(d.can_publish_team ? 'team' : 'private');
         document.title = `${d.title} · ${t('app.name')}`;
+        rememberDashboard(team.id, name, d.title);
       })
       .catch(() => live && setDash('missing'));
     return () => {
       live = false;
     };
-  }, [name, version, dashReload]);
+  }, [name, version, dashReload, team.id]);
 
   const valuesKey = JSON.stringify(values);
   useEffect(() => {
@@ -573,7 +604,7 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
   const scrollToChange = (pageTop: number) => {
     if (!focusPending.current) return;
     focusPending.current = false;
-    window.scrollTo({ top: Math.max(pageTop - 90, 0), behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+    window.scrollTo({ top: Math.max(pageTop - 110, 0), behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
   };
 
   const chatContext = (): ChatContext => ({
@@ -587,6 +618,11 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
   const clearSelection = () => {
     setSelection(null);
     tellFrame({ type: 'select-clear' });
+  };
+
+  const startSelecting = () => {
+    setEditing(false);
+    setSelecting(true);
   };
 
   /** Reloads the draft after a change, without clearing the page. */
@@ -716,13 +752,14 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
 
   const loadedSources = Object.keys(data?.data ?? {}).filter((s) => !('error' in (data?.data[s] ?? {})));
 
-  const publish = async () => {
+  const publish = async (close: () => void) => {
     setPublishBusy(true);
     setPublishError('');
     try {
       await api.publish(name, visibility);
-      setPublishing(false);
+      close();
       setNotice(t('dash.publish.done'));
+      shell.refreshLibrary();
       go('published');
     } catch (err) {
       setPublishError(err instanceof Error ? err.message : t('app.error'));
@@ -731,172 +768,286 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
     }
   };
 
-  return (
-    <section className={`page wide${chatOpen || selection || historyOpen ? ' with-chat' : ''}`}>
-      <div className={`dash-layout${chatOpen || selection || historyOpen ? ' open' : ''}`}>
-        <div className="dash-main">
-          <nav className="crumbs">
-            <Link href="/">{t('dash.back')}</Link>
-          </nav>
-          <div className="page-head">
-            <div className="stack-tight">
-              <h1>{dash.doc.title}</h1>
-              <div className="row">
-                <span className={`tag ${dash.version.kind === 'published' ? 'good' : 'warn'}`}>{t(`dash.version.${dash.version.kind}` as MessageKey)}</span>
-                <span className="tag">{t(`dash.visibility.${dash.visibility}` as MessageKey)}</span>
-                <span className="muted small">
-                  {t('dash.savedBy', { number: dash.version.number, author: dash.version.author ?? '–', when: relativeTime(dash.version.saved_at) })}
-                </span>
-              </div>
-              {dash.doc.description && <p className="muted">{dash.doc.description}</p>}
-            </div>
-            <div className="row">
-              {dash.can_edit && (
-                <button type="button" className="btn" aria-pressed={editing} title={t('edit.modeHint')} onClick={toggleEditing}>
-                  {t('edit.mode')}
-                </button>
-              )}
-              {editing && dash.version.kind === 'draft' && (
-                <div className="popover-anchor">
-                  <button type="button" className="btn" aria-expanded={lookOpen} onClick={() => setLookOpen((v) => !v)}>
-                    {t('look.button')}
-                  </button>
-                  {lookOpen && (
-                    <div className="popover look-popover" role="dialog" aria-label={t('look.title')}>
-                      <div className="row spread">
-                        <strong>{t('look.title')}</strong>
-                        <button type="button" className="btn btn-small btn-ghost" onClick={() => setLookOpen(false)} aria-label={t('chat.close')}>
-                          ✕
-                        </button>
-                      </div>
-                      <LookPicker look={dash.doc.look ?? {}} onChange={(look) => applyEdit({ op: 'look', look })} theme={theme} preview={false} disabled={editBusy.current} />
-                    </div>
-                  )}
-                </div>
-              )}
-              {(editing || edits.undo.length > 0 || edits.redo.length > 0) && (
-                <div className="seg" role="group" aria-label={t('edit.history')}>
-                  <button type="button" onClick={undo} disabled={!edits.undo.length} title={t('edit.undoHint')}>
-                    {t('edit.undo')}
-                  </button>
-                  <button type="button" onClick={redo} disabled={!edits.redo.length} title={t('edit.redoHint')}>
-                    {t('edit.redo')}
-                  </button>
-                </div>
-              )}
-              <button
-                type="button"
-                className="btn"
-                aria-pressed={selecting}
-                title={t('sel.modeHint')}
-                onClick={() => {
-                  setEditing(false);
-                  setSelecting((v) => !v);
-                }}
-              >
-                {t('sel.mode')}
-              </button>
-              {dash.can_edit && (
-                <button type="button" className="btn" aria-pressed={historyOpen} onClick={() => setHistoryOpen((v) => !v)}>
-                  {t('hist.open')}
-                </button>
-              )}
-              {aiUsage?.enabled && (
-                <button type="button" className="btn" aria-pressed={chatOpen} onClick={() => setChatOpen((v) => !v)}>
-                  {t('chat.open')}
-                </button>
-              )}
-              {showSwitch && (
-                <div className="seg" role="group">
-                  <button type="button" aria-pressed={dash.version.kind === 'published'} onClick={() => go('published')}>
-                    {t('dash.version.published')}
-                  </button>
-                  <button type="button" aria-pressed={dash.version.kind === 'draft'} onClick={() => go('draft')}>
-                    {t('dash.version.draft')}
-                  </button>
-                </div>
-              )}
-              {canPublish && (
-                <div className="popover-anchor">
-                  <button type="button" className="btn btn-primary" onClick={() => setPublishing((v) => !v)} aria-expanded={publishing}>
-                    {t('dash.publish')}
-                  </button>
-                  {publishing && (
-                    <div className="popover" role="dialog" aria-label={t('dash.publish.title')}>
-                      <strong>{t('dash.publish.title')}</strong>
-                      {dash.can_publish_private && (
-                        <label className="radio">
-                          <input type="radio" name="vis" checked={visibility === 'private'} onChange={() => setVisibility('private')} />
-                          {t('dash.publish.private')}
-                        </label>
-                      )}
-                      {dash.can_publish_team && (
-                        <label className="radio">
-                          <input type="radio" name="vis" checked={visibility === 'team'} onChange={() => setVisibility('team')} />
-                          {t('dash.publish.team', { team: team.name })}
-                        </label>
-                      )}
-                      {publishError && <p className="form-error small">{publishError}</p>}
-                      <div className="row end">
-                        <button type="button" className="btn" onClick={() => setPublishing(false)}>
-                          {t('dash.publish.cancel')}
-                        </button>
-                        <button type="button" className="btn btn-primary" onClick={() => void publish()} disabled={publishBusy}>
-                          {publishBusy ? t('dash.publish.busy') : t('dash.publish.confirm')}
-                        </button>
-                      </div>
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
-          </div>
+  const copyLink = () => {
+    void navigator.clipboard?.writeText(location.href).then(() => {
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    });
+  };
 
-          {dash.version.kind === 'draft' && <p className="notice">{t('dash.draftNotice')}</p>}
-          {dash.version.kind === 'draft' && dash.can_edit && (dash.doc.assumptions?.length ?? 0) > 0 && (
-            <section className="panel assumptions" aria-label={t('assume.title')}>
-              <div className="stack-tight">
-                <h2>{t('assume.title')}</h2>
-                <p className="muted small">{t('assume.intro')}</p>
+  const assumptions = dash.version.kind === 'draft' && dash.can_edit ? (dash.doc.assumptions ?? []) : [];
+  const panels: { id: Panel; label: string; count?: number }[] = [
+    ...(aiUsage?.enabled ? [{ id: 'assistant' as const, label: t('chat.title') }] : []),
+    { id: 'selection', label: t('sel.title') },
+    ...(dash.can_edit ? [{ id: 'versions' as const, label: t('hist.title') }] : []),
+    ...(assumptions.length ? [{ id: 'assumptions' as const, label: t('insp.assumptions'), count: assumptions.length }] : []),
+  ];
+  const shown = panel && panels.some((p) => p.id === panel) ? panel : null;
+  const toggle = (p: Panel) => setPanel((now) => (now === p ? null : p));
+
+  // One line says what state the page is in, the most important first.
+  let strip: ReactNode = null;
+  if (dash.version.kind === 'history') {
+    strip = (
+      <div className="strip neutral" role="status">
+        <Icon icon={History} />
+        <span className="strip-text">{t('hist.notice', { n: dash.version.number, when: relativeTime(dash.version.saved_at), draft: dash.draft_version })}</span>
+        <span className="strip-actions">
+          <button type="button" className="btn btn-primary" onClick={() => restore(dash.version.number)}>
+            {t('hist.restore')}
+          </button>
+          <button type="button" className="btn" onClick={() => go('draft')}>
+            {t('hist.toDraft')}
+          </button>
+        </span>
+      </div>
+    );
+  } else if (editing) {
+    strip = (
+      <div className="strip accent" role="status">
+        <Icon icon={Pencil} />
+        <span className="strip-text">{t('edit.notice')}</span>
+        {editStatus && <strong className={`edit-status ${editStatus.kind}`}>{editStatus.text}</strong>}
+      </div>
+    );
+  } else if (selecting) {
+    strip = (
+      <div className="strip accent" role="status">
+        <Icon icon={MousePointerClick} />
+        <span className="strip-text">{t('sel.modeNotice')}</span>
+        <span className="strip-actions">
+          <button type="button" className="btn" onClick={() => setSelecting(false)}>
+            {t('sel.cancel')}
+          </button>
+        </span>
+      </div>
+    );
+  } else if (notice) {
+    strip = (
+      <div className="strip good" role="status">
+        <Icon icon={CircleCheck} />
+        <span className="strip-text">{notice}</span>
+        <button type="button" className="btn btn-icon btn-ghost" onClick={() => setNotice('')} aria-label={t('common.dismiss')}>
+          <Icon icon={X} />
+        </button>
+      </div>
+    );
+  } else if (dash.version.kind === 'draft') {
+    strip = (
+      <div className="strip" role="status">
+        <Icon icon={FilePen} />
+        <span className="strip-text">{t('dash.draftNotice')}</span>
+        {assumptions.length > 0 && (
+          <span className="strip-actions">
+            <button type="button" className="btn" onClick={() => setPanel('assumptions')}>
+              {t('dash.assumptions', { n: assumptions.length })}
+            </button>
+          </span>
+        )}
+      </div>
+    );
+  }
+
+  const status =
+    dash.version.kind === 'history' ? (
+      <span className="tag">{t('hist.version', { n: dash.version.number })}</span>
+    ) : dash.version.kind === 'draft' ? (
+      <span className="tag warn dot">{dash.published ? t('dash.unpublished') : t('dash.version.draft')}</span>
+    ) : (
+      <span className="tag good dot">{t('dash.version.published')}</span>
+    );
+
+  const filters = (dash.doc.filters ?? []).filter((f) => !f.tabs || !activeTab || f.tabs.includes(activeTab));
+
+  return (
+    <div className={`dash${shown ? ' has-inspector' : ''}${editing ? ' is-editing' : ''}`}>
+      <div className="dash-main">
+        <header className="dash-top">
+          <nav className="crumbs" aria-label={t('dash.crumbs')}>
+            <Link href="/">{t('dash.back')}</Link>
+            {dash.area && (
+              <>
+                <Icon icon={ChevronRight} />
+                <Link href={`/?area=${encodeURIComponent(dash.area.id)}`}>{dash.area.name}</Link>
+              </>
+            )}
+            <Icon icon={ChevronRight} />
+            <span aria-current="page" className="ellipsis">
+              {dash.doc.title}
+            </span>
+          </nav>
+          <div className="dash-actions">
+            {(editing || edits.undo.length > 0 || edits.redo.length > 0) && (
+              <div className="seg" role="group" aria-label={t('edit.history')}>
+                <button type="button" onClick={undo} disabled={!edits.undo.length} title={t('edit.undoHint')} aria-label={t('edit.undo')}>
+                  <Icon icon={Undo2} />
+                </button>
+                <button type="button" onClick={redo} disabled={!edits.redo.length} title={t('edit.redoHint')} aria-label={t('edit.redo')}>
+                  <Icon icon={Redo2} />
+                </button>
               </div>
-              <ul>
-                {dash.doc.assumptions!.map((a, i) => (
-                  <li key={i}>
-                    <span>{a}</span>
+            )}
+            {editing && dash.version.kind === 'draft' && (
+              <Popover
+                role="dialog"
+                panelClass="form look-panel"
+                label={
+                  <>
+                    <Icon icon={Palette} />
+                    <span className="btn-label">{t('look.button')}</span>
+                  </>
+                }
+              >
+                {() => (
+                  <>
+                    <strong>{t('look.title')}</strong>
+                    <LookPicker look={dash.doc.look ?? {}} onChange={(look) => applyEdit({ op: 'look', look })} theme={theme} preview={false} disabled={editBusy.current} />
+                  </>
+                )}
+              </Popover>
+            )}
+            {dash.can_edit && (
+              <button type="button" className="btn" aria-pressed={editing} title={t('edit.modeHint')} onClick={toggleEditing}>
+                <Icon icon={editing ? Check : Pencil} />
+                <span className="btn-label">{editing ? t('edit.done') : t('edit.mode')}</span>
+              </button>
+            )}
+            {aiUsage?.enabled && (
+              <button type="button" className="btn btn-ai" aria-pressed={shown === 'assistant'} onClick={() => toggle('assistant')}>
+                <Icon icon={Sparkles} />
+                <span className="btn-label">{t('chat.open')}</span>
+              </button>
+            )}
+            <Popover className="btn btn-icon" title={t('dash.more')} label={<Icon icon={Ellipsis} />}>
+              {(close) => (
+                <>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="menu-item"
+                    onClick={() => {
+                      close();
+                      startSelecting();
+                    }}
+                  >
+                    <Icon icon={MousePointerClick} />
+                    <span>{t('sel.start')}</span>
+                  </button>
+                  {dash.can_edit && (
                     <button
                       type="button"
-                      className="btn btn-small"
-                      disabled={editBusy.current}
-                      onClick={() => applyEdit({ op: 'assumptions', keep: dash.doc.assumptions!.filter((x) => x !== a) })}
+                      role="menuitem"
+                      className="menu-item"
+                      onClick={() => {
+                        close();
+                        setPanel('versions');
+                      }}
                     >
-                      {t('assume.checked')}
+                      <Icon icon={History} />
+                      <span>{t('hist.title')}</span>
                     </button>
-                  </li>
-                ))}
-              </ul>
-            </section>
-          )}
-          {dash.version.kind === 'history' && (
-            <div className="notice hist-notice" role="status">
-              <span>{t('hist.notice', { n: dash.version.number, when: relativeTime(dash.version.saved_at), draft: dash.draft_version })}</span>
-              <span className="row">
-                <button type="button" className="btn btn-small btn-primary" onClick={() => restore(dash.version.number)}>
-                  {t('hist.restore')}
-                </button>
-                <button type="button" className="btn btn-small" onClick={() => go('draft')}>
-                  {t('hist.toDraft')}
-                </button>
-              </span>
+                  )}
+                  {showSwitch && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="menu-item"
+                      onClick={() => {
+                        close();
+                        go(dash.version.kind === 'published' ? 'draft' : 'published');
+                      }}
+                    >
+                      <Icon icon={Eye} />
+                      <span>{dash.version.kind === 'published' ? t('dash.viewDraft') : t('dash.viewPublished')}</span>
+                    </button>
+                  )}
+                  <hr className="menu-sep" />
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="menu-item"
+                    onClick={() => {
+                      copyLink();
+                      close();
+                    }}
+                  >
+                    <Icon icon={LinkIcon} />
+                    <span>{t('dash.copyLink')}</span>
+                  </button>
+                </>
+              )}
+            </Popover>
+            {canPublish && (
+              <Popover
+                className="btn btn-primary"
+                role="dialog"
+                panelClass="form"
+                label={
+                  <>
+                    <Icon icon={Send} />
+                    <span className="btn-label">{t('dash.publish')}</span>
+                  </>
+                }
+              >
+                {(close) => (
+                  <>
+                    <strong>{t('dash.publish.title')}</strong>
+                    {dash.can_publish_private && (
+                      <label className="radio">
+                        <input type="radio" name="vis" checked={visibility === 'private'} onChange={() => setVisibility('private')} />
+                        {t('dash.publish.private')}
+                      </label>
+                    )}
+                    {dash.can_publish_team && (
+                      <label className="radio">
+                        <input type="radio" name="vis" checked={visibility === 'team'} onChange={() => setVisibility('team')} />
+                        {t('dash.publish.team', { team: team.name })}
+                      </label>
+                    )}
+                    {assumptions.length > 0 && <p className="small muted">{t('dash.publish.assumptions', { n: assumptions.length })}</p>}
+                    {publishError && <p className="form-error small">{publishError}</p>}
+                    <div className="row end">
+                      <button type="button" className="btn" onClick={close}>
+                        {t('dash.publish.cancel')}
+                      </button>
+                      <button type="button" className="btn btn-primary" onClick={() => void publish(close)} disabled={publishBusy}>
+                        {publishBusy ? t('dash.publish.busy') : t('dash.publish.confirm')}
+                      </button>
+                    </div>
+                  </>
+                )}
+              </Popover>
+            )}
+          </div>
+        </header>
+
+        <div className="dash-body">
+          <div className="dash-head">
+            <div className="dash-titles">
+              <h1>{dash.doc.title}</h1>
+              {status}
+              {copied && (
+                <span className="tag accent" role="status">
+                  {t('dash.linkCopied')}
+                </span>
+              )}
             </div>
-          )}
-          {notice && (
-            <p className="notice good" role="status">
-              {notice}
+            <p className="dash-meta">
+              {t(`dash.visibility.${dash.visibility}` as MessageKey)} ·{' '}
+              {t('dash.savedBy', { number: dash.version.number, author: dash.version.author ?? '–', when: relativeTime(dash.version.saved_at) })}
+            </p>
+            {dash.doc.description && <p className="dash-desc">{dash.doc.description}</p>}
+          </div>
+
+          {strip}
+          {!editing && editStatus?.kind === 'error' && (
+            <p className="form-error" role="alert">
+              {editStatus.text}
             </p>
           )}
 
           {tabs.length > 0 && (
-            <div className="seg dash-tabs" role="tablist" aria-label={t('dash.tabs')}>
+            <div className="tabs dash-tabs" role="tablist" aria-label={t('dash.tabs')}>
               {tabs.map((x) => (
                 <button key={x.id} type="button" role="tab" aria-selected={x.id === activeTab} onClick={() => setTab(x.id)}>
                   {x.label}
@@ -905,86 +1056,70 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
             </div>
           )}
 
-          <div className="filter-bar">
-            {(dash.doc.filters ?? []).filter((f) => !f.tabs || !activeTab || f.tabs.includes(activeTab)).map((f) => {
-              if (f.type === 'list') {
-                return <ListFilter key={f.name} filter={f} values={values} data={data} locale={dash.locale} onChange={setValues} />;
-              }
-              const resolved = data?.filters[f.name];
-              return (
-                <DateRangeFilter
-                  key={f.name}
-                  filter={f}
-                  values={values}
-                  {...(resolved && !Array.isArray(resolved) ? { resolved } : {})}
-                  locale={dash.locale}
-                  onChange={setValues}
-                />
-              );
-            })}
-            <div className="filter-status">
+          <div className="dash-filters">
+            <div className="dash-filter-list">
+              {filters.map((f) => {
+                if (f.type === 'list') {
+                  return <ListFilter key={f.name} filter={f} values={values} data={data} locale={dash.locale} onChange={setValues} />;
+                }
+                const resolved = data?.filters[f.name];
+                return (
+                  <DateRangeFilter
+                    key={f.name}
+                    filter={f}
+                    values={values}
+                    {...(resolved && !Array.isArray(resolved) ? { resolved } : {})}
+                    locale={dash.locale}
+                    onChange={setValues}
+                  />
+                );
+              })}
+            </div>
+            <div className="dash-data">
               <span className="muted small" role="status">
                 {loading ? t('dash.loading') : data ? t('dash.updated', { time: new Date(data.loaded_at).toLocaleTimeString(dash.locale, { hour: '2-digit', minute: '2-digit' }) }) : ''}
               </span>
               <button
                 type="button"
-                className="btn btn-small"
+                className="btn btn-icon btn-ghost"
+                title={t('dash.refresh')}
+                aria-label={t('dash.refresh')}
                 onClick={() => {
                   fresh.current = true;
                   setReload((n) => n + 1);
                 }}
                 disabled={loading}
               >
-                {t('dash.refresh')}
+                <Icon icon={RefreshCw} />
               </button>
               {loadedSources.length > 0 && (
-                <div className="popover-anchor">
-                  <button type="button" className="btn btn-small" aria-expanded={downloads} onClick={() => setDownloads((v) => !v)}>
-                    {t('dash.download')}
-                  </button>
-                  {downloads && (
-                    <div className="popover" role="dialog" aria-label={t('dash.download.title')}>
-                      <strong>{t('dash.download.title')}</strong>
-                      <ul className="link-list">
-                        {loadedSources.map((s) => (
-                          <li key={s}>
-                            <button
-                              type="button"
-                              className="btn btn-small btn-ghost"
-                              onClick={() => {
-                                download(s);
-                                setDownloads(false);
-                              }}
-                            >
-                              {dash.doc.data?.[s]?.label ?? s}
-                            </button>
-                          </li>
-                        ))}
-                      </ul>
-                    </div>
+                <Popover className="btn btn-icon btn-ghost" title={t('dash.download')} label={<Icon icon={Download} />}>
+                  {(close) => (
+                    <>
+                      <p className="menu-label">{t('dash.download.title')}</p>
+                      {loadedSources.map((s) => (
+                        <button
+                          key={s}
+                          type="button"
+                          role="menuitem"
+                          className="menu-item"
+                          onClick={() => {
+                            download(s);
+                            close();
+                          }}
+                        >
+                          <Icon icon={FileSpreadsheet} />
+                          <span className="ellipsis">{dash.doc.data?.[s]?.label ?? s}</span>
+                        </button>
+                      ))}
+                    </>
                   )}
-                </div>
+                </Popover>
               )}
             </div>
           </div>
 
           {error && <p className="form-error">{error}</p>}
-          {selecting && (
-            <p className="notice sel-notice" role="status">
-              {t('sel.modeNotice')}
-            </p>
-          )}
-          {editing && (
-            <p className="notice edit-notice" role="status">
-              <span>{t('edit.notice')}</span>
-              {editStatus && <strong className={`edit-status ${editStatus.kind}`}>{editStatus.text}</strong>}
-            </p>
-          )}
-          {!editing && editStatus?.kind === 'error' && (
-            <p className="form-error" role="alert">
-              {editStatus.text}
-            </p>
-          )}
           <div className={`frame-wrap${loading ? ' is-loading' : ''}`} aria-busy={loading}>
             {loading && (
               <div className="frame-loading" role="status">
@@ -1010,6 +1145,7 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
                 select: (s) => {
                   setSelection(s);
                   setSelecting(false);
+                  setPanel((p) => (p === 'assistant' ? p : 'selection'));
                 },
                 cleared: () => setSelection(null),
                 stopped: () => setSelecting(false),
@@ -1034,33 +1170,35 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
             />
           )}
         </div>
-        {(chatOpen || selection || historyOpen) && (
-          <div className="side">
-            {historyOpen && (
-              <HistoryPanel
-                name={name}
-                shown={dash.version.number}
-                reloadKey={dash.draft_version}
-                busy={editBusy.current}
-                onView={viewVersion}
-                onRestore={restore}
-                onClose={() => setHistoryOpen(false)}
-              />
-            )}
-            {selection && (
-              <SelectionCard
-                selection={selection}
-                dashboard={dash}
-                data={data}
-                canAsk={Boolean(aiUsage?.enabled) && !chatOpen}
-                onAsk={() => setChatOpen(true)}
-                onClear={clearSelection}
-                onPath={(depth) => tellFrame({ type: 'select-path', depth })}
-                onSelectAnother={() => setSelecting(true)}
-              />
-            )}
-            {chatOpen && (
+      </div>
+
+      {(shown || (chatAlive && aiUsage?.enabled)) && (
+        <aside className="inspector" aria-label={t('insp.label')} hidden={!shown}>
+          <div className="inspector-head">
+            <div className="tabs inspector-tabs" role="tablist" aria-label={t('insp.label')}>
+              {panels.map((p) => (
+                <button
+                  key={p.id}
+                  type="button"
+                  role="tab"
+                  id={`insp-tab-${p.id}`}
+                  aria-selected={shown === p.id}
+                  aria-controls={`insp-${p.id}`}
+                  onClick={() => setPanel(p.id)}
+                >
+                  {p.label}
+                  {p.count ? <span className="count">{p.count}</span> : null}
+                </button>
+              ))}
+            </div>
+            <button type="button" className="btn btn-icon btn-ghost" onClick={() => setPanel(null)} aria-label={t('insp.close')} title={t('insp.close')}>
+              <Icon icon={PanelRightClose} />
+            </button>
+          </div>
+          {chatAlive && aiUsage?.enabled && (
+            <div className="inspector-body chat-body" role="tabpanel" id="insp-assistant" aria-labelledby="insp-tab-assistant" hidden={shown !== 'assistant'}>
               <ChatPanel
+                embedded
                 dashboard={name}
                 conversation={chatId}
                 usage={aiUsage}
@@ -1070,13 +1208,63 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
                 onClearSelection={clearSelection}
                 onChange={showChange}
                 onShow={showChange}
-                onClose={() => setChatOpen(false)}
               />
-            )}
-          </div>
-        )}
-      </div>
-    </section>
+            </div>
+          )}
+          {shown === 'selection' && (
+            <div className="inspector-body" role="tabpanel" id="insp-selection" aria-labelledby="insp-tab-selection">
+              {selection ? (
+                <SelectionCard
+                  embedded
+                  selection={selection}
+                  dashboard={dash}
+                  data={data}
+                  canAsk={Boolean(aiUsage?.enabled)}
+                  onAsk={() => setPanel('assistant')}
+                  onClear={clearSelection}
+                  onPath={(depth) => tellFrame({ type: 'select-path', depth })}
+                  onSelectAnother={startSelecting}
+                />
+              ) : (
+                <div className="inspector-empty">
+                  <Icon icon={MousePointerClick} />
+                  <p>{t('sel.empty')}</p>
+                  <button type="button" className="btn" onClick={startSelecting} disabled={selecting}>
+                    {t('sel.start')}
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+          {shown === 'versions' && (
+            <div className="inspector-body" role="tabpanel" id="insp-versions" aria-labelledby="insp-tab-versions">
+              <HistoryPanel name={name} shown={dash.version.number} reloadKey={dash.draft_version} busy={editBusy.current} onView={viewVersion} onRestore={restore} />
+            </div>
+          )}
+          {shown === 'assumptions' && (
+            <div className="inspector-body" role="tabpanel" id="insp-assumptions" aria-labelledby="insp-tab-assumptions">
+              <p className="muted small">{t('assume.intro')}</p>
+              <ul className="assume-list">
+                {assumptions.map((a, i) => (
+                  <li key={i}>
+                    <span>{a}</span>
+                    <button
+                      type="button"
+                      className="btn btn-small"
+                      disabled={editBusy.current}
+                      onClick={() => applyEdit({ op: 'assumptions', keep: assumptions.filter((x) => x !== a) })}
+                    >
+                      <Icon icon={Check} />
+                      {t('assume.checked')}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+        </aside>
+      )}
+    </div>
   );
 }
 

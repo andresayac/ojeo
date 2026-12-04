@@ -37,6 +37,8 @@ export interface ChatPanelProps {
   selection?: string | null | undefined;
   onClearSelection?: (() => void) | undefined;
   onClose?: (() => void) | undefined;
+  /** Inside a panel that already names it: no title of its own. */
+  embedded?: boolean | undefined;
 }
 
 const TOOL_KEYS = new Set([
@@ -409,9 +411,9 @@ export function ChatPanel(props: ChatPanelProps) {
   const title = analysis ? t('ana.title') : t('chat.title');
 
   return (
-    <aside className="chat" aria-label={title}>
-      <header className="chat-head">
-        <strong>{title}</strong>
+    <aside className={`chat${props.embedded ? ' embedded' : ''}`} aria-label={title}>
+      <header className="chat-head" hidden={props.embedded && conversations.length === 0 && !conv}>
+        {!props.embedded && <strong>{title}</strong>}
         {conversations.length > 0 && (
           <label>
             <span className="sr-only">{t('chat.history')}</span>
