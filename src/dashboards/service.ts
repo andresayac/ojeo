@@ -5,7 +5,7 @@ import type { PluginRegistry } from '../plugins.js';
 import { DATE_PRESETS, DATE_RANGE_FIELDS, isIsoDate, resolveDateRange, todayIn, type DatePreset, type DateRange } from '../shared/template.js';
 import { teamRegion, Workspace, type Region, type Services } from '../workspace.js';
 import { applyTouchEdit, lookWithoutDefaults, type TouchEdit } from './touch.js';
-import { diffDashboards } from './diff.js';
+import { diffParsed, parseVersion } from './diff.js';
 
 /** Two JSON values are the same, whatever the order of their keys (the database may reorder them). */
 function sameJson(a: unknown, b: unknown): boolean {
@@ -78,12 +78,15 @@ interface DashboardRow {
   updated_at: Date | string;
   archived_at: Date | string | null;
   archived_by_name: string | null;
+  /** The owner is no longer a member of the team. */
+  owner_gone: boolean;
 }
 
 const SLUG = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const SELECT = `SELECT d.id, d.team_id, d.slug, d.title, d.owner_id, u.name AS owner_name, d.visibility,
                        d.draft_version, d.published_version, a.slug AS area_slug, a.name AS area_name, d.updated_at,
-                       d.archived_at, au.name AS archived_by_name
+                       d.archived_at, au.name AS archived_by_name,
+                       NOT EXISTS (SELECT 1 FROM team_members m WHERE m.team_id = d.team_id AND m.user_id = d.owner_id) AS owner_gone
                   FROM dashboards d
                   JOIN users u ON u.id = d.owner_id
                   LEFT JOIN areas a ON a.id = d.area_id
@@ -110,16 +113,29 @@ export class Dashboards {
     return this.#isOwner(d) || (d.visibility === 'team' && this.#who.role !== 'viewer');
   }
 
-  canView(d: DashboardRow, kind: VersionKind): boolean {
-    // An archived dashboard is only seen by those who can restore it.
-    if (d.archived_at !== null) return this.canEdit(d);
-    if (kind === 'published') return d.published_version !== null && (this.#isOwner(d) || d.visibility === 'team');
-    return this.canEdit(d);
+  /**
+   * A lead looks after the dashboards of someone who left the team: a private
+   * one would otherwise be out of everyone's reach.
+   */
+  #ownerLeft(d: DashboardRow): boolean {
+    return d.owner_gone && this.#who.role === 'lead';
   }
 
-  /** Deleting for good: the owner, or a lead of the team for a team dashboard. */
+  /** Archiving and restoring: whoever can edit it, or a lead when its owner left the team. */
+  canManage(d: DashboardRow): boolean {
+    return this.canEdit(d) || this.#ownerLeft(d);
+  }
+
+  canView(d: DashboardRow, kind: VersionKind): boolean {
+    // An archived dashboard is only seen by those who can restore it.
+    if (d.archived_at !== null) return this.canManage(d);
+    if (kind === 'published') return d.published_version !== null && (this.#isOwner(d) || d.visibility === 'team' || this.#ownerLeft(d));
+    return this.canManage(d);
+  }
+
+  /** Deleting for good: the owner, or a lead of the team for a team dashboard or one whose owner left. */
   canDelete(d: DashboardRow): boolean {
-    return this.#isOwner(d) || (d.visibility === 'team' && this.#who.role === 'lead');
+    return this.#isOwner(d) || (d.visibility === 'team' && this.#who.role === 'lead') || this.#ownerLeft(d);
   }
 
   #assertActive(d: DashboardRow) {
@@ -168,10 +184,11 @@ export class Dashboards {
     return d;
   }
 
-  #summary(d: DashboardRow) {
+  /** title: the dashboards table keeps the draft's; people who cannot see the draft get the published one's. */
+  #summary(d: DashboardRow, title = d.title) {
     return {
       name: d.slug,
-      title: d.title,
+      title,
       owner: d.owner_name,
       mine: this.#isOwner(d),
       visibility: d.visibility,
@@ -181,6 +198,7 @@ export class Dashboards {
       draft_version: d.draft_version,
       published_version: d.published_version,
       can_edit: this.canEdit(d),
+      can_manage: this.canManage(d),
       can_delete: this.canDelete(d),
       updated_at: new Date(d.updated_at).toISOString(),
       archived: d.archived_at !== null,
@@ -205,17 +223,38 @@ export class Dashboards {
     } else if (scope === 'team') {
       where.push(`d.visibility = 'team' AND d.published_version IS NOT NULL`);
     }
-    if (input.query?.trim()) {
-      params.push(`%${input.query.trim().toLowerCase()}%`);
-      where.push(`(lower(d.title) LIKE $${params.length} OR d.slug LIKE $${params.length})`);
+    const needle = input.query?.trim().toLowerCase();
+    if (needle) {
+      params.push(`%${needle}%`);
+      const n = `$${params.length}`;
+      // The draft's title for those who see the draft, the published one's for the others (checked below).
+      where.push(
+        `(lower(d.title) LIKE ${n} OR d.slug LIKE ${n} OR EXISTS (SELECT 1 FROM dashboard_versions pv
+           WHERE pv.dashboard_id = d.id AND pv.version = d.published_version AND lower(pv.doc->>'title') LIKE ${n}))`,
+      );
     }
     if (input.area) {
       params.push(input.area);
       where.push(`a.slug = $${params.length}`);
     }
-    const rows = await this.#s.db.query<DashboardRow>(`${SELECT} WHERE ${where.join(' AND ')} ORDER BY d.updated_at DESC`, params);
+    const rows = (await this.#s.db.query<DashboardRow>(`${SELECT} WHERE ${where.join(' AND ')} ORDER BY d.updated_at DESC`, params)).filter(
+      (d) => this.canView(d, 'published') || this.canView(d, 'draft'),
+    );
+    // Someone who only sees the published version gets its title, not the draft's.
+    const published = rows.filter((d) => !this.canView(d, 'draft') && d.published_version !== d.draft_version);
+    const titles = new Map<string, string>();
+    if (published.length) {
+      const r = await this.#s.db.query<{ id: string; title: string }>(
+        `SELECT d.id, v.doc->>'title' AS title
+           FROM dashboards d JOIN dashboard_versions v ON v.dashboard_id = d.id AND v.version = d.published_version
+          WHERE d.team_id = $1 AND d.id = ANY($2::uuid[])`,
+        [this.#who.teamId, published.map((d) => d.id)],
+      );
+      for (const t of r) titles.set(t.id, t.title);
+    }
+    const shown = rows.map((d) => this.#summary(d, titles.get(d.id) ?? d.title));
     return {
-      dashboards: rows.filter((d) => this.canView(d, 'published') || this.canView(d, 'draft')).map((d) => this.#summary(d)),
+      dashboards: needle ? shown.filter((s) => s.title.toLowerCase().includes(needle) || s.name.includes(needle)) : shown,
     };
   }
 
@@ -249,7 +288,8 @@ export class Dashboards {
     );
     const v = rows[0]!;
     return {
-      ...this.#summary(d),
+      // Someone who cannot see the draft gets the title of the version they see.
+      ...this.#summary(d, this.canView(d, 'draft') ? d.title : v.doc.title),
       version: { kind: chosen, number: version, author: v.author, saved_at: new Date(v.created_at).toISOString() },
       can_publish_team: this.canPublish(d, 'team'),
       can_publish_private: this.canPublish(d, 'private'),
@@ -486,6 +526,8 @@ export class Dashboards {
         WHERE v.dashboard_id = $1 ORDER BY v.version DESC LIMIT $2`,
       [d.id, limit + 1],
     );
+    // Each page is split into blocks once, then compared with the one before it.
+    const parsed = rows.map((r) => parseVersion(r.doc));
     return {
       draft: d.draft_version,
       published: d.published_version,
@@ -494,7 +536,7 @@ export class Dashboards {
         author: r.author,
         source: r.source,
         saved_at: new Date(r.created_at).toISOString(),
-        changes: diffDashboards(rows[i + 1]?.doc ?? null, r.doc),
+        changes: diffParsed(parsed[i + 1] ?? null, parsed[i]!),
       })),
     };
   }
@@ -591,7 +633,7 @@ export class Dashboards {
 
   /** Takes a dashboard out of the lists. It keeps its versions and can be restored. */
   async archive(slug: string) {
-    const d = await this.#editable(slug);
+    const d = await this.#manageable(slug);
     if (d.archived_at === null) {
       await this.#s.db.query('UPDATE dashboards SET archived_at = now(), archived_by = $2 WHERE id = $1', [d.id, this.#who.userId]);
     }
@@ -599,14 +641,14 @@ export class Dashboards {
   }
 
   async restore(slug: string) {
-    const d = await this.#editable(slug);
+    const d = await this.#manageable(slug);
     await this.#s.db.query('UPDATE dashboards SET archived_at = NULL, archived_by = NULL, updated_at = now() WHERE id = $1', [d.id]);
     return { name: d.slug, title: d.title };
   }
 
   /** Deletes an archived dashboard and its versions for good. Conversations about it stay, without it. */
   async remove(slug: string) {
-    const d = await this.#editable(slug);
+    const d = await this.#manageable(slug);
     if (d.archived_at === null) {
       throw new UserError(`Archive "${d.slug}" before deleting it.`, 'invalid', 'dashboard.not_archived', { p1: d.slug });
     }
@@ -628,7 +670,7 @@ export class Dashboards {
    */
   async duplicate(slug: string, input: { name?: string | undefined; copyLabel: string }) {
     const d = await this.#visible(slug);
-    const source = await this.get(slug, this.canEdit(d) ? 'draft' : 'published');
+    const source = await this.get(slug, this.canView(d, 'draft') ? 'draft' : 'published');
     const name = input.name ?? (await this.#freeName(`${d.slug}-copy`));
     if (await this.#find(name)) throw nameTaken(name);
     const label = input.copyLabel.trim().slice(0, 20) || 'copy';
@@ -666,6 +708,13 @@ export class Dashboards {
   async #editable(slug: string): Promise<DashboardRow> {
     const d = await this.#visible(slug);
     if (!this.canEdit(d)) throw new UserError(`You cannot edit "${slug}".`, 'forbidden', 'dashboard.cannot_edit', { p1: slug });
+    return d;
+  }
+
+  /** A dashboard the caller can archive, restore or (see canDelete) delete. */
+  async #manageable(slug: string): Promise<DashboardRow> {
+    const d = await this.#visible(slug);
+    if (!this.canManage(d)) throw new UserError(`You cannot edit "${slug}".`, 'forbidden', 'dashboard.cannot_edit', { p1: slug });
     return d;
   }
 

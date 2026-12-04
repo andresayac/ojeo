@@ -318,3 +318,55 @@ describe('numbering the page for the frame', () => {
     expect(out).toContain('data-pt-node="28001"');
   });
 });
+
+describe('who sees what in the list', () => {
+  it('shows people who only see the published version its title, not the draft\'s', async () => {
+    await boards().save({ name: 'titles', doc: { ...sampleDashboard(), title: 'Published title' }, source: 'web' });
+    await boards().publish('titles', 'team', 1);
+    await boards().save({ name: 'titles', doc: { ...sampleDashboard(), title: 'Secret draft title' }, source: 'web', baseVersion: 1 });
+    const luis = (await authenticate(world.db, world.tokens.luisSpain))!;
+    const viewer = new Dashboards(world.services, luis);
+    const listed = (await viewer.list()).dashboards.find((d) => d.name === 'titles')!;
+    expect(listed.title).toBe('Published title');
+    expect((await viewer.get('titles')).title).toBe('Published title');
+    expect((await viewer.list({ query: 'secret' })).dashboards).toEqual([]);
+    expect((await viewer.list({ query: 'published' })).dashboards.map((d) => d.name)).toEqual(['titles']);
+    // An editor sees the draft's.
+    expect((await boards().list({ query: 'secret' })).dashboards.map((d) => d.title)).toEqual(['Secret draft title']);
+  });
+
+  it('lets a lead see, archive and delete a private dashboard whose owner left the team', async () => {
+    const { createUser, setMember, removeMember } = await import('../src/admin.js');
+    const { createToken } = await import('../src/admin.js');
+    await createUser(world.db, { email: 'pia@demo.com', name: 'Pia' });
+    await setMember(world.db, { team: 'demo/spain', email: 'pia@demo.com', role: 'editor' });
+    const pia = (await authenticate(world.db, (await createToken(world.db, { team: 'demo/spain', email: 'pia@demo.com' })).token))!;
+    await new Dashboards(world.services, pia).save({ name: 'pias-notes', doc: { ...sampleDashboard(), title: 'Pia notes' }, source: 'web' });
+    // While Pia is in the team, her private dashboard is hers alone.
+    expect((await boards().list()).dashboards.map((d) => d.name)).not.toContain('pias-notes');
+    await expect(boards().archive('pias-notes')).rejects.toMatchObject({ code: 'dashboard.not_found' });
+
+    await removeMember(world.db, { team: 'demo/spain', email: 'pia@demo.com' });
+    const listed = (await boards().list()).dashboards.find((d) => d.name === 'pias-notes')!;
+    expect(listed).toMatchObject({ can_edit: false, can_manage: true, can_delete: true });
+    expect((await boards().get('pias-notes', 'draft')).doc.title).toBe('Pia notes');
+    await boards().archive('pias-notes');
+    await boards().remove('pias-notes');
+    expect((await world.db.query("SELECT 1 FROM dashboards WHERE slug = 'pias-notes'")).length).toBe(0);
+
+    // Someone who is not a lead still does not see it.
+    await new Dashboards(world.services, pia).save({ name: 'pias-other', doc: sampleDashboard(), source: 'web' }).catch(() => undefined);
+    const luis = (await authenticate(world.db, world.tokens.luisSpain))!;
+    expect((await new Dashboards(world.services, luis).list()).dashboards.map((d) => d.name)).not.toContain('pias-other');
+  });
+});
+
+describe('the history of a dashboard', () => {
+  it('lists each version with what it changed from the one before', async () => {
+    const h = await boards().history('sales', 3);
+    expect(h.versions).toHaveLength(3);
+    for (const v of h.versions) expect(v.changes).toEqual(expect.objectContaining({ added: expect.any(Array), settings: expect.any(Boolean) }));
+    const all = await boards().history('sales');
+    expect(all.versions.at(-1)!.changes.added).toEqual(['Summary', 'By campaign', 'Detail']);
+  });
+});
