@@ -319,10 +319,10 @@ export function SharedView({ token, theme }: { token: string; theme: 'light' | '
               editing={false}
               command={command}
               onError={setFrameError}
-              onSnapshot={(url) => {
+              onSnapshot={(url, reason) => {
                 setSnapshotting(false);
                 if (url) downloadDataUrl(url, exportName(dash.title, 'png'));
-                else setError(t('dash.export.imageFailed'));
+                else setError(reason || t('dash.export.imageFailed'));
               }}
             />
           </div>

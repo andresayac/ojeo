@@ -259,6 +259,8 @@ export interface DashboardSummary {
   published: boolean;
   unpublished_changes: boolean;
   can_edit: boolean;
+  /** Can archive and restore it: whoever can edit it, or a team lead when its owner left the team. */
+  can_manage: boolean;
   /** Its owner, or a team lead for a team dashboard: can delete it once archived. */
   can_delete: boolean;
   draft_version: number;

@@ -1143,6 +1143,8 @@ export const errorsEs: Record<string, string> = {
   'name.too_long': 'El nombre es demasiado largo (máximo {p1} caracteres).',
   'password.long': 'La contraseña es demasiado larga (máximo {p1} caracteres).',
   'admin.last': 'La instalación necesita al menos un administrador. Nombra antes a otra persona.',
+  'dataset.published': 'No se ha guardado nada: los tableros publicados {p1} leen el dataset «{p2}», y una consulta, parámetros o conexión nuevos los cambiarían para todos a la vez, sin revisión. Guarda la consulta nueva como otro dataset y haz que el borrador lo use; se verá cuando alguien publique el borrador.',
+  'pin.invalid': 'Esto no se puede fijar en «{p1}»: {p2}',
   'dataset.not_found': 'No hay ningún dataset «{p1}» en este equipo.',
   'pin.no_column': '{p1} no tiene la columna «{p2}».',
   'pin.chart_columns': 'Un gráfico necesita sus columnas x e y.',

@@ -302,7 +302,8 @@ export function DashboardFrame({
   plugins: string[];
   payload: FramePayload | null;
   /** The frame drew the page as a PNG (a data URL), or could not (null). */
-  onSnapshot?: ((url: string | null) => void) | undefined;
+  /** The picture as a data URL, or null with the frame's reason when it could not make one. */
+  onSnapshot?: ((url: string | null, reason?: string) => void) | undefined;
   onRequest: (r: FrameRequest) => void;
   /** The frame drew a marked block this far from the top of the window; frame is the iframe. */
   onFocus?: (viewportTop: number, frame: HTMLElement) => void;
@@ -338,11 +339,11 @@ export function DashboardFrame({
   /** A picture was asked for and not answered yet: its timer. */
   const snapshotTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const snapshotDone = (url: string | null) => {
+  const snapshotDone = (url: string | null, reason?: string) => {
     if (!snapshotTimer.current) return;
     clearTimeout(snapshotTimer.current);
     snapshotTimer.current = null;
-    snap.current?.(url);
+    snap.current?.(url, reason);
   };
 
   useEffect(() => {
@@ -363,7 +364,9 @@ export function DashboardFrame({
       } else if (type === 'select-cleared') events.current?.cleared();
       else if (type === 'snapshot') {
         const url = msg['url'];
-        snapshotDone(typeof url === 'string' && url.startsWith('data:image/png;base64,') && url.length < 80_000_000 ? url : null);
+        // The frame says why it made no picture (too many parts, too tall); the text is its own, cut short.
+        const reason = typeof msg['error'] === 'string' ? msg['error'].slice(0, 300) : undefined;
+        snapshotDone(typeof url === 'string' && url.startsWith('data:image/png;base64,') && url.length < 80_000_000 ? url : null, reason);
       } else if (type === 'edit') {
         if (!mode.editing) return;
         const edit = frameEdit(msg['edit']);
@@ -1556,7 +1559,7 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
                           ))}
                         </>
                       )}
-                      {dash.can_edit && (
+                      {(dash.can_edit || dash.can_manage) && (
                         <>
                           <hr className="menu-sep" />
                           <button
@@ -1762,10 +1765,10 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
                   if (studio && outline.some((b) => b.name === block)) pick(block, false);
                 },
               }}
-              onSnapshot={(url) => {
+              onSnapshot={(url, reason) => {
                 setSnapshotting(false);
                 if (url) downloadDataUrl(url, exportName(name, 'png'));
-                else setError(t('dash.export.imageFailed'));
+                else setError(reason || t('dash.export.imageFailed'));
               }}
             />
           </div>
