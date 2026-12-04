@@ -14,10 +14,11 @@
     "build": "npm run build:server && npm run build:web",
     "build:server": "tsc -p tsconfig.build.json",
     "build:web": "node -e \"require('fs').rmSync('dist/web',{recursive:true,force:true})\" && vite build && vite build -c vite.frame.config.ts",
-    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p web/tsconfig.json",
+    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p web/tsconfig.json && tsc --noEmit -p e2e/tsconfig.json",
     "test": "vitest run",
     "cli": "tsx src/cli.ts",
-    "mcp:try": "tsx scripts/try-mcp.ts"
+    "mcp:try": "tsx scripts/try-mcp.ts",
+    "test:e2e": "npm run build:web && playwright test"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "1.11.0",
@@ -41,6 +42,7 @@
     "@fontsource-variable/geist": "5.2.9",
     "@fontsource-variable/geist-mono": "5.3.0",
     "@fontsource/space-grotesk": "^5.3.0",
+    "@playwright/test": "^1.65.2",
     "@types/node": "^26.6.11",
     "@types/nodemailer": "8.0.2",
     "@types/pg": "^8.23.1",

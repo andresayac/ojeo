@@ -1,5 +1,6 @@
 # Checks every push and pull request: types, tests (also against a real
-# ClickHouse and a real PostgreSQL), the web build and the Docker image.
+# ClickHouse and a real PostgreSQL), the web build, the end-to-end suite in a
+# real browser and the Docker image.
 name: CI
 
 on:
@@ -44,6 +45,28 @@ jobs:
           CLICKHOUSE_TEST_URL: http://127.0.0.1:18123
           CLICKHOUSE_TEST_USER: admin
           CLICKHOUSE_TEST_PASSWORD: admin
+
+  e2e:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12.9.1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: npx playwright install --with-deps chromium
+      - run: pnpm run test:e2e
+      - name: Keep the traces of a failed run
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-results
+          path: dist/e2e-results
+          retention-days: 7
 
   docker:
     runs-on: ubuntu-latest
