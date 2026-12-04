@@ -5,7 +5,7 @@ import type { PluginRegistry } from '../plugins.js';
 import { DATE_PRESETS, DATE_RANGE_FIELDS, isIsoDate, resolveDateRange, todayIn, type DatePreset, type DateRange } from '../shared/template.js';
 import { teamRegion, Workspace, type Region, type Services } from '../workspace.js';
 import { applyTouchEdit, lookWithoutDefaults, type TouchEdit } from './touch.js';
-import { diffDashboards } from './diff.js';
+import { diffParsed, parseVersion } from './diff.js';
 
 /** Two JSON values are the same, whatever the order of their keys (the database may reorder them). */
 function sameJson(a: unknown, b: unknown): boolean {
@@ -16,6 +16,20 @@ function sameJson(a: unknown, b: unknown): boolean {
         ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, canon((v as Record<string, unknown>)[k])]))
         : v;
   return JSON.stringify(canon(a)) === JSON.stringify(canon(b));
+}
+
+/** PostgreSQL refused a row because one with the same key exists (SQLSTATE 23505). */
+function isUniqueViolation(err: unknown): boolean {
+  return typeof err === 'object' && err !== null && (err as { code?: unknown }).code === '23505';
+}
+
+function nameTaken(name: string): UserError {
+  return new UserError(`The name "${name}" is already used in this team. Choose another one.`, 'invalid', 'dashboard.name_taken', { p1: name });
+}
+
+/** An entry of a page's data sources or detail lists by a name from a request: its own entries only, never Object's. */
+function ownEntry<T>(record: Record<string, T> | undefined, name: string): T | undefined {
+  return record && Object.hasOwn(record, name) ? record[name] : undefined;
 }
 import {
   PARAM_FILTER_REF,
@@ -64,12 +78,15 @@ interface DashboardRow {
   updated_at: Date | string;
   archived_at: Date | string | null;
   archived_by_name: string | null;
+  /** The owner is no longer a member of the team. */
+  owner_gone: boolean;
 }
 
 const SLUG = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const SELECT = `SELECT d.id, d.team_id, d.slug, d.title, d.owner_id, u.name AS owner_name, d.visibility,
                        d.draft_version, d.published_version, a.slug AS area_slug, a.name AS area_name, d.updated_at,
-                       d.archived_at, au.name AS archived_by_name
+                       d.archived_at, au.name AS archived_by_name,
+                       NOT EXISTS (SELECT 1 FROM team_members m WHERE m.team_id = d.team_id AND m.user_id = d.owner_id) AS owner_gone
                   FROM dashboards d
                   JOIN users u ON u.id = d.owner_id
                   LEFT JOIN areas a ON a.id = d.area_id
@@ -96,16 +113,29 @@ export class Dashboards {
     return this.#isOwner(d) || (d.visibility === 'team' && this.#who.role !== 'viewer');
   }
 
-  canView(d: DashboardRow, kind: VersionKind): boolean {
-    // An archived dashboard is only seen by those who can restore it.
-    if (d.archived_at !== null) return this.canEdit(d);
-    if (kind === 'published') return d.published_version !== null && (this.#isOwner(d) || d.visibility === 'team');
-    return this.canEdit(d);
+  /**
+   * A lead looks after the dashboards of someone who left the team: a private
+   * one would otherwise be out of everyone's reach.
+   */
+  #ownerLeft(d: DashboardRow): boolean {
+    return d.owner_gone && this.#who.role === 'lead';
   }
 
-  /** Deleting for good: the owner, or a lead of the team for a team dashboard. */
+  /** Archiving and restoring: whoever can edit it, or a lead when its owner left the team. */
+  canManage(d: DashboardRow): boolean {
+    return this.canEdit(d) || this.#ownerLeft(d);
+  }
+
+  canView(d: DashboardRow, kind: VersionKind): boolean {
+    // An archived dashboard is only seen by those who can restore it.
+    if (d.archived_at !== null) return this.canManage(d);
+    if (kind === 'published') return d.published_version !== null && (this.#isOwner(d) || d.visibility === 'team' || this.#ownerLeft(d));
+    return this.canManage(d);
+  }
+
+  /** Deleting for good: the owner, or a lead of the team for a team dashboard or one whose owner left. */
   canDelete(d: DashboardRow): boolean {
-    return this.#isOwner(d) || (d.visibility === 'team' && this.#who.role === 'lead');
+    return this.#isOwner(d) || (d.visibility === 'team' && this.#who.role === 'lead') || this.#ownerLeft(d);
   }
 
   #assertActive(d: DashboardRow) {
@@ -154,10 +184,11 @@ export class Dashboards {
     return d;
   }
 
-  #summary(d: DashboardRow) {
+  /** title: the dashboards table keeps the draft's; people who cannot see the draft get the published one's. */
+  #summary(d: DashboardRow, title = d.title) {
     return {
       name: d.slug,
-      title: d.title,
+      title,
       owner: d.owner_name,
       mine: this.#isOwner(d),
       visibility: d.visibility,
@@ -167,6 +198,7 @@ export class Dashboards {
       draft_version: d.draft_version,
       published_version: d.published_version,
       can_edit: this.canEdit(d),
+      can_manage: this.canManage(d),
       can_delete: this.canDelete(d),
       updated_at: new Date(d.updated_at).toISOString(),
       archived: d.archived_at !== null,
@@ -191,17 +223,38 @@ export class Dashboards {
     } else if (scope === 'team') {
       where.push(`d.visibility = 'team' AND d.published_version IS NOT NULL`);
     }
-    if (input.query?.trim()) {
-      params.push(`%${input.query.trim().toLowerCase()}%`);
-      where.push(`(lower(d.title) LIKE $${params.length} OR d.slug LIKE $${params.length})`);
+    const needle = input.query?.trim().toLowerCase();
+    if (needle) {
+      params.push(`%${needle}%`);
+      const n = `$${params.length}`;
+      // The draft's title for those who see the draft, the published one's for the others (checked below).
+      where.push(
+        `(lower(d.title) LIKE ${n} OR d.slug LIKE ${n} OR EXISTS (SELECT 1 FROM dashboard_versions pv
+           WHERE pv.dashboard_id = d.id AND pv.version = d.published_version AND lower(pv.doc->>'title') LIKE ${n}))`,
+      );
     }
     if (input.area) {
       params.push(input.area);
       where.push(`a.slug = $${params.length}`);
     }
-    const rows = await this.#s.db.query<DashboardRow>(`${SELECT} WHERE ${where.join(' AND ')} ORDER BY d.updated_at DESC`, params);
+    const rows = (await this.#s.db.query<DashboardRow>(`${SELECT} WHERE ${where.join(' AND ')} ORDER BY d.updated_at DESC`, params)).filter(
+      (d) => this.canView(d, 'published') || this.canView(d, 'draft'),
+    );
+    // Someone who only sees the published version gets its title, not the draft's.
+    const published = rows.filter((d) => !this.canView(d, 'draft') && d.published_version !== d.draft_version);
+    const titles = new Map<string, string>();
+    if (published.length) {
+      const r = await this.#s.db.query<{ id: string; title: string }>(
+        `SELECT d.id, v.doc->>'title' AS title
+           FROM dashboards d JOIN dashboard_versions v ON v.dashboard_id = d.id AND v.version = d.published_version
+          WHERE d.team_id = $1 AND d.id = ANY($2::uuid[])`,
+        [this.#who.teamId, published.map((d) => d.id)],
+      );
+      for (const t of r) titles.set(t.id, t.title);
+    }
+    const shown = rows.map((d) => this.#summary(d, titles.get(d.id) ?? d.title));
     return {
-      dashboards: rows.filter((d) => this.canView(d, 'published') || this.canView(d, 'draft')).map((d) => this.#summary(d)),
+      dashboards: needle ? shown.filter((s) => s.title.toLowerCase().includes(needle) || s.name.includes(needle)) : shown,
     };
   }
 
@@ -235,7 +288,8 @@ export class Dashboards {
     );
     const v = rows[0]!;
     return {
-      ...this.#summary(d),
+      // Someone who cannot see the draft gets the title of the version they see.
+      ...this.#summary(d, this.canView(d, 'draft') ? d.title : v.doc.title),
       version: { kind: chosen, number: version, author: v.author, saved_at: new Date(v.created_at).toISOString() },
       can_publish_team: this.canPublish(d, 'team'),
       can_publish_private: this.canPublish(d, 'private'),
@@ -264,13 +318,17 @@ export class Dashboards {
     return rows[0].id;
   }
 
-  /** Saves a new draft version, creating the dashboard if needed. Drafts are never published by this call. */
   /**
+   * Saves a new draft version, creating the dashboard if needed. Drafts are
+   * never published by this call.
+   *
    * baseVersion is the draft version the caller read. When given (or required,
    * with null) and the dashboard exists, nothing is saved if a newer draft
-   * appeared since: the caller would overwrite changes it never saw.
+   * appeared since: the caller would overwrite changes it never saw. The check
+   * and the write happen on the locked dashboard row, so two saves on the same
+   * base cannot both succeed.
    */
-  async save(input: { name: string; doc: unknown; area?: string; source: VersionSource; baseVersion?: number | null }) {
+  async save(input: { name: string; doc: unknown; area?: string | undefined; source: VersionSource; baseVersion?: number | null | undefined }) {
     if (!SLUG.test(input.name) || input.name.length > 60) {
       throw new UserError(`Invalid dashboard name "${input.name}". Use lowercase letters, digits and hyphens, e.g. lead-funnel.`);
     }
@@ -283,9 +341,10 @@ export class Dashboards {
       throw new UserError(`The name "${input.name}" is already used in this team by a dashboard you cannot edit. Choose another name.`, 'forbidden');
     }
     if (existing) this.#assertActive(existing);
+    // A first check before any work; the one that counts is made on the locked row below.
     if (existing && input.baseVersion !== undefined) this.#checkBase(existing.slug, existing.draft_version, input.baseVersion);
     if (existing) {
-      // The same page as the latest draft: no new version, so the history only lists real changes.
+      // The same page as the draft the caller started from: no new version, so the history only lists real changes.
       const latest = await this.#s.db.query<{ doc: DashboardDoc }>('SELECT doc FROM dashboard_versions WHERE dashboard_id = $1 AND version = $2', [
         existing.id,
         existing.draft_version,
@@ -302,31 +361,51 @@ export class Dashboards {
         };
       }
     }
-    const saved = await this.#s.db.transaction(async (tx) => {
-      if (!existing) {
-        const id = randomUUID();
+    let saved: { status: 'created' | 'updated'; version: number };
+    try {
+      saved = await this.#s.db.transaction(async (tx) => {
+        if (!existing) {
+          const id = randomUUID();
+          await tx.query(
+            `INSERT INTO dashboards (id, team_id, area_id, slug, title, owner_id, draft_version)
+             VALUES ($1, $2, $3, $4, $5, $6, 1)`,
+            [id, this.#who.teamId, areaId ?? null, input.name, doc.title, this.#who.userId],
+          );
+          await tx.query(
+            'INSERT INTO dashboard_versions (dashboard_id, version, doc, author_id, source) VALUES ($1, 1, $2, $3, $4)',
+            [id, JSON.stringify(doc), this.#who.userId, input.source],
+          );
+          return { status: 'created' as const, version: 1 };
+        }
+        // The row stays locked until the new version is written: the base is compared with what is there now.
+        const locked = await tx.query<{ draft_version: number; archived_at: Date | string | null }>(
+          'SELECT draft_version, archived_at FROM dashboards WHERE id = $1 FOR UPDATE',
+          [existing.id],
+        );
+        const row = locked[0];
+        if (!row) {
+          throw new UserError(`There is no dashboard "${input.name}" that you can see in this team. Use list_dashboards.`, 'not_found', 'dashboard.not_found', { p1: input.name });
+        }
+        if (row.archived_at !== null) this.#assertActive({ ...existing, archived_at: row.archived_at });
+        if (typeof input.baseVersion === 'number') this.#checkBase(existing.slug, row.draft_version, input.baseVersion);
+        const next = row.draft_version + 1;
         await tx.query(
-          `INSERT INTO dashboards (id, team_id, area_id, slug, title, owner_id, draft_version)
-           VALUES ($1, $2, $3, $4, $5, $6, 1)`,
-          [id, this.#who.teamId, areaId ?? null, input.name, doc.title, this.#who.userId],
+          'INSERT INTO dashboard_versions (dashboard_id, version, doc, author_id, source) VALUES ($1, $2, $3, $4, $5)',
+          [existing.id, next, JSON.stringify(doc), this.#who.userId, input.source],
         );
         await tx.query(
-          'INSERT INTO dashboard_versions (dashboard_id, version, doc, author_id, source) VALUES ($1, 1, $2, $3, $4)',
-          [id, JSON.stringify(doc), this.#who.userId, input.source],
+          `UPDATE dashboards SET draft_version = $2, title = $3, updated_at = now()${areaId !== undefined ? ', area_id = $4' : ''} WHERE id = $1`,
+          areaId !== undefined ? [existing.id, next, doc.title, areaId] : [existing.id, next, doc.title],
         );
-        return { status: 'created' as const, version: 1 };
-      }
-      const next = existing.draft_version + 1;
-      await tx.query(
-        'INSERT INTO dashboard_versions (dashboard_id, version, doc, author_id, source) VALUES ($1, $2, $3, $4, $5)',
-        [existing.id, next, JSON.stringify(doc), this.#who.userId, input.source],
-      );
-      await tx.query(
-        `UPDATE dashboards SET draft_version = $2, title = $3, updated_at = now()${areaId !== undefined ? ', area_id = $4' : ''} WHERE id = $1`,
-        areaId !== undefined ? [existing.id, next, doc.title, areaId] : [existing.id, next, doc.title],
-      );
-      return { status: 'updated' as const, version: next };
-    });
+        return { status: 'updated' as const, version: next };
+      });
+    } catch (err) {
+      if (!isUniqueViolation(err)) throw err;
+      // Someone else wrote first: another version with the same number, or another dashboard with this name.
+      if (!existing) throw nameTaken(input.name);
+      const now = await this.#find(input.name);
+      throw this.#stale(input.name, now?.draft_version ?? existing.draft_version, typeof input.baseVersion === 'number' ? input.baseVersion : existing.draft_version);
+    }
     return { name: input.name, ...saved, blocks: result.blocks, warnings: result.warnings };
   }
 
@@ -344,7 +423,7 @@ export class Dashboards {
     });
   }
 
-  async #draftBlock(name: string, block: string, baseVersion: number | undefined) {
+  async #draftBlock(name: string, block: string, baseVersion: number | null | undefined) {
     const current = await this.#latestDraft(name);
     if (baseVersion !== undefined) this.#checkBase(name, current.version.number, baseVersion);
     const blocks = splitBlocks(current.doc.html);
@@ -358,7 +437,8 @@ export class Dashboards {
   /** Data sources after adding or replacing some by name; null removes one. */
   #mergeData(data: DashboardDoc['data'], changes: Record<string, Record<string, unknown> | null> | undefined): DashboardDoc['data'] {
     if (!changes) return data;
-    const merged: Record<string, unknown> = { ...(data ?? {}) };
+    // Without a prototype, a name such as "__proto__" is a key like any other.
+    const merged: Record<string, unknown> = Object.assign(Object.create(null) as Record<string, unknown>, data ?? {});
     for (const [source, entry] of Object.entries(changes)) {
       if (entry === null) delete merged[source];
       else merged[source] = entry;
@@ -374,7 +454,7 @@ export class Dashboards {
     /** Data sources to add or replace by name in the same draft; null removes one. */
     data?: Record<string, Record<string, unknown> | null>;
     source: VersionSource;
-    baseVersion?: number | undefined;
+    baseVersion?: number | null | undefined;
   }) {
     const { current, target } = await this.#draftBlock(input.name, input.block, input.baseVersion);
     const html = current.doc.html;
@@ -396,7 +476,8 @@ export class Dashboards {
         break;
     }
     const data = this.#mergeData(current.doc.data, input.data);
-    return this.save({ name: input.name, doc: { ...current.doc, html: next, ...(data ? { data } : {}) }, source: input.source });
+    // Saved only on top of the draft it was made on.
+    return this.save({ name: input.name, doc: { ...current.doc, html: next, ...(data ? { data } : {}) }, source: input.source, baseVersion: current.version.number });
   }
 
   /**
@@ -411,7 +492,7 @@ export class Dashboards {
     html: string;
     data?: Record<string, Record<string, unknown> | null>;
     source: VersionSource;
-    baseVersion?: number | undefined;
+    baseVersion?: number | null | undefined;
   }) {
     if (!input.old) throw new UserError('Send old_html: the exact text to replace.');
     const { current, target } = await this.#draftBlock(input.name, input.block, input.baseVersion);
@@ -429,7 +510,7 @@ export class Dashboards {
     }
     const next = html.slice(0, target.start) + text.slice(0, at) + input.html + text.slice(at + input.old.length) + html.slice(target.end);
     const data = this.#mergeData(current.doc.data, input.data);
-    return this.save({ name: input.name, doc: { ...current.doc, html: next, ...(data ? { data } : {}) }, source: input.source });
+    return this.save({ name: input.name, doc: { ...current.doc, html: next, ...(data ? { data } : {}) }, source: input.source, baseVersion: current.version.number });
   }
 
   /** Where a data source of a dashboard comes from, for a person who can see that version. */
@@ -445,6 +526,8 @@ export class Dashboards {
         WHERE v.dashboard_id = $1 ORDER BY v.version DESC LIMIT $2`,
       [d.id, limit + 1],
     );
+    // Each page is split into blocks once, then compared with the one before it.
+    const parsed = rows.map((r) => parseVersion(r.doc));
     return {
       draft: d.draft_version,
       published: d.published_version,
@@ -453,14 +536,14 @@ export class Dashboards {
         author: r.author,
         source: r.source,
         saved_at: new Date(r.created_at).toISOString(),
-        changes: diffDashboards(rows[i + 1]?.doc ?? null, r.doc),
+        changes: diffParsed(parsed[i + 1] ?? null, parsed[i]!),
       })),
     };
   }
 
   async sourceInfo(slug: string, kind: VersionRef | undefined, source: string) {
     const dashboard = await this.get(slug, kind);
-    const entry = dashboard.doc.data?.[source];
+    const entry = ownEntry(dashboard.doc.data, source);
     if (!entry) throw new UserError(`This dashboard has no data source "${source}".`, 'not_found', 'dashboard.no_source', { p1: source });
     const dataset = (await this.#ws.listDatasets({ name: entry.dataset }).catch(() => null))?.datasets[0];
     return {
@@ -485,14 +568,16 @@ export class Dashboards {
         { p1: name },
       );
     }
-    if (base !== draft) {
-      throw new UserError(
-        `Nothing was saved: the draft of "${name}" is now version ${draft}, not version ${base}. Someone saved it after you read it. Read it again with get_dashboard and make your change on version ${draft}.`,
-        'invalid',
-        'dashboard.stale',
-        { p1: name, p2: draft, p3: base },
-      );
-    }
+    if (base !== draft) throw this.#stale(name, draft, base);
+  }
+
+  #stale(name: string, draft: number, base: number): UserError {
+    return new UserError(
+      `Nothing was saved: the draft of "${name}" is now version ${draft}, not version ${base}. Someone saved it after you read it. Read it again with get_dashboard and make your change on version ${draft}.`,
+      'invalid',
+      'dashboard.stale',
+      { p1: name, p2: draft, p3: base },
+    );
   }
 
   /** One saved version of a dashboard the caller can edit, to compare or restore it. */
@@ -506,11 +591,14 @@ export class Dashboards {
     return { id: d.id, title: d.title, draft_version: d.draft_version, doc: rows[0].doc };
   }
 
-  /** Saves an earlier version as the new draft. The versions in between stay in the history. */
+  /**
+   * Saves an earlier version as the new draft. The versions in between stay
+   * in the history. With baseVersion, only on top of that draft.
+   */
   async revert(slug: string, version: number, baseVersion?: number) {
     const v = await this.version(slug, version);
     if (baseVersion !== undefined) this.#checkBase(slug, v.draft_version, baseVersion);
-    return this.save({ name: slug, doc: v.doc, source: 'web' });
+    return this.save({ name: slug, doc: v.doc, source: 'web', ...(baseVersion !== undefined ? { baseVersion } : {}) });
   }
 
   /**
@@ -524,15 +612,15 @@ export class Dashboards {
     if (edit.op === 'look') {
       const { look: _old, ...rest } = current.doc;
       const look = lookWithoutDefaults(edit.look);
-      return this.save({ name, doc: look ? { ...rest, look } : rest, source: 'web' });
+      return this.save({ name, doc: look ? { ...rest, look } : rest, source: 'web', baseVersion });
     }
     if (edit.op === 'assumptions') {
       const { assumptions: _old, ...rest } = current.doc;
       const keep = (current.doc.assumptions ?? []).filter((a) => edit.keep.includes(a));
-      return this.save({ name, doc: keep.length ? { ...rest, assumptions: keep } : rest, source: 'web' });
+      return this.save({ name, doc: keep.length ? { ...rest, assumptions: keep } : rest, source: 'web', baseVersion });
     }
     const html = applyTouchEdit(current.doc.html, edit, copyLabel);
-    return this.save({ name, doc: { ...current.doc, html }, source: 'web' });
+    return this.save({ name, doc: { ...current.doc, html }, source: 'web', baseVersion });
   }
 
   /** The team's regional settings, with the page's own currency when it sets one. */
@@ -545,7 +633,7 @@ export class Dashboards {
 
   /** Takes a dashboard out of the lists. It keeps its versions and can be restored. */
   async archive(slug: string) {
-    const d = await this.#editable(slug);
+    const d = await this.#manageable(slug);
     if (d.archived_at === null) {
       await this.#s.db.query('UPDATE dashboards SET archived_at = now(), archived_by = $2 WHERE id = $1', [d.id, this.#who.userId]);
     }
@@ -553,14 +641,14 @@ export class Dashboards {
   }
 
   async restore(slug: string) {
-    const d = await this.#editable(slug);
+    const d = await this.#manageable(slug);
     await this.#s.db.query('UPDATE dashboards SET archived_at = NULL, archived_by = NULL, updated_at = now() WHERE id = $1', [d.id]);
     return { name: d.slug, title: d.title };
   }
 
   /** Deletes an archived dashboard and its versions for good. Conversations about it stay, without it. */
   async remove(slug: string) {
-    const d = await this.#editable(slug);
+    const d = await this.#manageable(slug);
     if (d.archived_at === null) {
       throw new UserError(`Archive "${d.slug}" before deleting it.`, 'invalid', 'dashboard.not_archived', { p1: d.slug });
     }
@@ -582,11 +670,9 @@ export class Dashboards {
    */
   async duplicate(slug: string, input: { name?: string | undefined; copyLabel: string }) {
     const d = await this.#visible(slug);
-    const source = await this.get(slug, this.canEdit(d) ? 'draft' : 'published');
+    const source = await this.get(slug, this.canView(d, 'draft') ? 'draft' : 'published');
     const name = input.name ?? (await this.#freeName(`${d.slug}-copy`));
-    if (await this.#find(name)) {
-      throw new UserError(`The name "${name}" is already used in this team. Choose another one.`, 'invalid', 'dashboard.name_taken', { p1: name });
-    }
+    if (await this.#find(name)) throw nameTaken(name);
     const label = input.copyLabel.trim().slice(0, 20) || 'copy';
     const title = `${source.doc.title.slice(0, 118 - label.length)} (${label})`;
     const saved = await this.save({ name, doc: { ...source.doc, title }, area: d.area_slug ?? undefined, source: 'web' });
@@ -625,6 +711,13 @@ export class Dashboards {
     return d;
   }
 
+  /** A dashboard the caller can archive, restore or (see canDelete) delete. */
+  async #manageable(slug: string): Promise<DashboardRow> {
+    const d = await this.#visible(slug);
+    if (!this.canManage(d)) throw new UserError(`You cannot edit "${slug}".`, 'forbidden', 'dashboard.cannot_edit', { p1: slug });
+    return d;
+  }
+
   /** "sales-copy", then "sales-copy-2"…, within the 60 characters a name may have. */
   async #freeName(base: string): Promise<string> {
     for (let i = 1; ; i++) {
@@ -634,8 +727,12 @@ export class Dashboards {
     }
   }
 
-  /** Makes the latest draft the published version, for the owner only or for the whole team. */
-  async publish(name: string, visibility: Visibility) {
+  /**
+   * Publishes the draft the person reviewed (version), for the owner only or
+   * for the whole team. If a newer draft was saved since, nothing is published:
+   * the person would ship changes they never saw.
+   */
+  async publish(name: string, visibility: Visibility, version: number) {
     const d = await this.#visible(name);
     this.#assertActive(d);
     if (!this.canPublish(d, visibility)) {
@@ -646,11 +743,19 @@ export class Dashboards {
         'forbidden',
       );
     }
-    await this.#s.db.query(
-      'UPDATE dashboards SET published_version = draft_version, visibility = $2, updated_at = now() WHERE id = $1',
-      [d.id, visibility],
+    // One statement: the draft is published only while it is still the one reviewed.
+    const rows = await this.#s.db.query<{ published_version: number }>(
+      `UPDATE dashboards SET published_version = draft_version, visibility = $2, updated_at = now()
+        WHERE id = $1 AND draft_version = $3 AND archived_at IS NULL
+        RETURNING published_version`,
+      [d.id, visibility, version],
     );
-    return { name, visibility, version: d.draft_version };
+    if (!rows[0]) {
+      const now = await this.#find(name);
+      if (now) this.#assertActive(now);
+      throw this.#stale(name, now?.draft_version ?? d.draft_version, version);
+    }
+    return { name, visibility, version: rows[0].published_version };
   }
 
   // ---- data -------------------------------------------------------------------
@@ -662,26 +767,29 @@ export class Dashboards {
   async resolveFilters(doc: DashboardDoc, values: FilterValues): Promise<Record<string, DateRange | string[]>> {
     // "Today" where the team works.
     const today = todayIn((await teamRegion(this.#s, this.#who.teamId)).timeZone);
-    const out: Record<string, DateRange | string[]> = {};
+    // Names come from the page and values from the address: only their own entries count, never Object's.
+    const out: Record<string, DateRange | string[]> = Object.create(null);
+    const own = (key: string) => (Object.hasOwn(values, key) ? values[key] : undefined);
     const first = (key: string) => {
-      const v = values[key];
+      const v = own(key);
       return Array.isArray(v) ? v[0] : v;
     };
     for (const f of doc.filters ?? []) {
       if (f.type === 'list') {
-        const v = values[f.name];
-        out[f.name] = (Array.isArray(v) ? v : v ? [v] : []).filter((x) => x !== '').slice(0, 200);
+        const v = own(f.name);
+        out[f.name] = (Array.isArray(v) ? v : typeof v === 'string' && v ? [v] : []).filter((x) => typeof x === 'string' && x !== '').slice(0, 200);
         continue;
       }
+      // A page saved with "custom" as its default (no longer accepted) still opens, on the last 30 days.
+      const fallback: DatePreset = f.default && f.default !== ('custom' as DatePreset) ? f.default : 'last_30_days';
       const requested = first(f.name);
-      const preset: DatePreset =
-        requested && (DATE_PRESETS as readonly string[]).includes(requested) ? (requested as DatePreset) : (f.default ?? 'last_30_days');
+      const preset: DatePreset = typeof requested === 'string' && (DATE_PRESETS as readonly string[]).includes(requested) ? (requested as DatePreset) : fallback;
       const from = first(`${f.name}.from`);
       const to = first(`${f.name}.to`);
       out[f.name] =
         preset === 'custom' && isIsoDate(from) && isIsoDate(to)
           ? resolveDateRange('custom', today, { from, to }, f.compare)
-          : resolveDateRange(preset === 'custom' ? (f.default ?? 'last_30_days') : preset, today, undefined, f.compare);
+          : resolveDateRange(preset === 'custom' ? fallback : preset, today, undefined, f.compare);
     }
     return out;
   }
@@ -696,7 +804,7 @@ export class Dashboards {
         out[param] = value;
         continue;
       }
-      const resolved = filters[m[1]!];
+      const resolved = Object.hasOwn(filters, m[1]!) ? filters[m[1]!] : undefined;
       out[param] = Array.isArray(resolved) ? resolved : resolved?.[(m[2] ?? 'from') as (typeof DATE_RANGE_FIELDS)[number]];
     }
     return out;
@@ -711,13 +819,14 @@ export class Dashboards {
   ) {
     const dashboard = await this.get(name, kind);
     const filters = await this.resolveFilters(dashboard.doc, values);
-    // With tabs, only the data the active tab shows is loaded.
-    const needed = sourcesForTab(dashboard.doc, options.tab);
+    // With tabs, only the data the active tab reads is loaded. Every installed component counts:
+    // which attributes name a data source does not depend on the team.
+    const needed = sourcesForTab(dashboard.doc, options.tab, this.#s.plugins.components(this.#s.plugins.list().map((p) => p.name)));
     const entries = Object.entries(dashboard.doc.data ?? {}).filter(([source]) => !needed || needed.has(source));
     const results = await Promise.allSettled(
       entries.map(([, entry]) => this.#ws.datasetRows(entry.dataset, this.#bind(entry.params, filters), signal, { fresh: Boolean(options.fresh) })),
     );
-    const data: Record<string, { columns: { name: string; type: string }[]; rows: unknown[][]; truncated: boolean } | { error: string }> = {};
+    const data: Record<string, { columns: { name: string; type: string }[]; rows: unknown[][]; truncated: boolean } | { error: string }> = Object.create(null);
     entries.forEach(([source], i) => {
       const r = results[i]!;
       if (r.status === 'fulfilled') {
@@ -740,7 +849,7 @@ export class Dashboards {
   /** The rows of one data source with the current filters, for downloads. */
   async sourceRows(name: string, kind: VersionRef | undefined, values: FilterValues, source: string, signal?: AbortSignal) {
     const dashboard = await this.get(name, kind);
-    const entry = dashboard.doc.data?.[source];
+    const entry = ownEntry(dashboard.doc.data, source);
     if (!entry) throw new UserError(`This dashboard has no data source "${source}".`, 'not_found', 'dashboard.no_source', { p1: source });
     const filters = await this.resolveFilters(dashboard.doc, values);
     const result = await this.#ws.datasetRows(entry.dataset, this.#bind(entry.params, filters), signal);
@@ -761,7 +870,7 @@ export class Dashboards {
     options: { limit?: number } = {},
   ) {
     const dashboard = await this.get(name, kind);
-    const entry = dashboard.doc.drill?.[drillName];
+    const entry = ownEntry(dashboard.doc.drill, drillName);
     if (!entry) throw new UserError(`This dashboard has no detail list "${drillName}".`, 'not_found', 'dashboard.no_drill', { p1: drillName });
     for (const key of Object.keys(inputs)) {
       if (!entry.inputs.includes(key)) {

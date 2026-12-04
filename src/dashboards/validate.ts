@@ -22,6 +22,14 @@ import {
   parseCondition,
 } from '../shared/template.js';
 
+/** Data sources and detail lists a page may declare, each. */
+export const MAX_SOURCES = 30;
+/** Elements may sit this many levels deep inside a block at most. */
+export const MAX_DEPTH = 100;
+/** Longest name of a data source, detail list, filter or tab. */
+const NAME = z.string().max(60);
+const atMost = (n: number, what: string) => [(r: Record<string, unknown>) => Object.keys(r).length <= n, `At most ${n} ${what}.`] as const;
+
 /** A dashboard is a live page: a few declarations plus HTML organised in blocks. */
 export const DashboardDocSchema = z.object({
   title: z.string().trim().min(1).max(120),
@@ -30,22 +38,23 @@ export const DashboardDocSchema = z.object({
     .array(
       z.discriminatedUnion('type', [
         z.object({
-          name: z.string(),
+          name: NAME,
           type: z.literal('date_range'),
           label: z.string().max(60).optional(),
-          default: z.enum(DATE_PRESETS).optional(),
+          // Not custom: a custom range needs dates the page cannot give.
+          default: z.enum(DATE_PRESETS).exclude(['custom']).optional(),
           compare: z.enum(COMPARISONS).optional().describe('Which period previous_from / previous_to give. Default: weekday.'),
-          tabs: z.array(z.string()).optional().describe('Tabs that show this filter. Default: all.'),
+          tabs: z.array(NAME).max(8).optional().describe('Tabs that show this filter. Default: all.'),
         }),
         z.object({
-          name: z.string(),
+          name: NAME,
           type: z.literal('list'),
           label: z.string().max(60).optional(),
-          tabs: z.array(z.string()).optional().describe('Tabs that show this filter. Default: all.'),
+          tabs: z.array(NAME).max(8).optional().describe('Tabs that show this filter. Default: all.'),
           options: z.object({
-            data: z.string().describe('Data source whose rows are the choices.'),
-            column: z.string().describe('Column with the value of each choice.'),
-            count: z.string().optional().describe('Column with a number shown next to each choice.'),
+            data: NAME.describe('Data source whose rows are the choices.'),
+            column: z.string().max(200).describe('Column with the value of each choice.'),
+            count: z.string().max(200).optional().describe('Column with a number shown next to each choice.'),
           }),
         }),
       ]),
@@ -53,31 +62,33 @@ export const DashboardDocSchema = z.object({
     .max(10)
     .optional(),
   tabs: z
-    .array(z.object({ id: z.string(), label: z.string().trim().min(1).max(40) }))
+    .array(z.object({ id: NAME, label: z.string().trim().min(1).max(40) }))
     .max(8)
     .optional()
     .describe('Tabs of the page. Each block says its tab with data-tab; only the active tab is drawn and loaded.'),
   data: z
     .record(
-      z.string(),
+      NAME,
       z.object({
-        dataset: z.string(),
+        dataset: z.string().max(64),
         label: z.string().max(80).optional().describe('Name people see when downloading this data.'),
-        params: z.record(z.string(), ParamValue).optional(),
+        params: z.record(z.string().max(64), ParamValue).optional(),
       }),
     )
+    .refine(...atMost(MAX_SOURCES, 'data sources'))
     .optional(),
   drill: z
     .record(
-      z.string(),
+      NAME,
       z.object({
-        dataset: z.string(),
+        dataset: z.string().max(64),
         label: z.string().max(80).optional(),
-        params: z.record(z.string(), ParamValue).optional(),
-        inputs: z.array(z.string()).max(12).describe('Dataset parameters that a click on the page fills in.'),
-        headers: z.record(z.string(), z.string().max(60)).optional().describe('Column titles people see, by column name.'),
+        params: z.record(z.string().max(64), ParamValue).optional(),
+        inputs: z.array(z.string().max(64)).max(12).describe('Dataset parameters that a click on the page fills in.'),
+        headers: z.record(z.string().max(200), z.string().max(60)).optional().describe('Column titles people see, by column name.'),
       }),
     )
+    .refine(...atMost(MAX_SOURCES, 'detail lists'))
     .optional()
     .describe('Detail lists that open when someone clicks a figure.'),
   look: z
@@ -140,6 +151,24 @@ export const PARAM_FILTER_REF = /^\{\{\s*filters\.([A-Za-z_]\w*)(?:\.(from|to|pr
 const CLASS_VALUE = /^[A-Za-z0-9_\- ]{0,200}$/;
 const MAX_ERRORS = 40;
 
+/** A value from the page, short enough to quote in a message. */
+function q(value: string): string {
+  return value.length > 80 ? `${value.slice(0, 77)}…` : value;
+}
+
+/** A message with the long values it quotes shortened. */
+function clipIn(message: string, ...values: string[]): string {
+  let out = message;
+  for (const v of values) if (v.length > 80) out = out.split(v).join(q(v));
+  return out;
+}
+
+/** Names of data sources, detail lists, filters, tabs and loop variables. */
+function validName(name: string): boolean {
+  // __proto__ would change the objects these names index instead of adding to them.
+  return IDENT.test(name) && name !== '__proto__';
+}
+
 interface Scope {
   /** loop variable -> data source */
   vars: Map<string, string>;
@@ -154,8 +183,16 @@ class Checker {
   /** drill name -> the inputs a click may set */
   readonly drills = new Map<string, string[]>();
   readonly tabs = new Set<string>();
+  /** Data sources the checked blocks read: every reference, loop and component attribute that names one. */
+  readonly used = new Set<string>();
+  /** Blocks already told that they nest too deep. */
+  readonly #tooDeep = new Set<string>();
 
-  constructor(readonly ctx: ValidationContext) {}
+  constructor(
+    readonly ctx: ValidationContext,
+    /** The page, to tell how special markup was written. */
+    readonly html: string,
+  ) {}
 
   error(where: string, message: string) {
     if (this.errors.length < MAX_ERRORS) this.errors.push(where ? `${where}: ${message}` : message);
@@ -168,7 +205,7 @@ class Checker {
     if (head === 'filters') {
       const [filter, field] = rest;
       if (!filter || !this.filters.has(filter)) {
-        this.error(where, `"filters.${filter ?? ''}" is not a declared filter. Declared: ${[...this.filters.keys()].join(', ') || 'none'}.`);
+        this.error(where, `"filters.${q(filter ?? '')}" is not a declared filter. Declared: ${[...this.filters.keys()].join(', ') || 'none'}.`);
       } else if (this.filters.get(filter) === 'list') {
         this.error(where, `"filters.${filter}" is a list filter: its selection feeds dataset parameters and cannot be shown with a binding.`);
       } else if (!field || !FILTER_FIELDS.has(field) || rest.length !== 2) {
@@ -181,19 +218,20 @@ class Checker {
     const source = loopSource ?? (this.sources.has(head) ? head : undefined);
     if (!source) {
       const names = [...this.sources.keys(), ...scope.vars.keys()];
-      this.error(where, `"${head}" is not a data source or loop variable here. Available: ${names.join(', ') || 'none (declare data sources in "data")'}.`);
+      this.error(where, `"${q(head)}" is not a data source or loop variable here. Available: ${names.join(', ') || 'none (declare data sources in "data")'}.`);
       return;
     }
+    this.used.add(source);
     if (rest.length !== 1) {
-      this.error(where, `Write ${head}.column (one column name), not ${path.join('.')}.`);
+      this.error(where, `Write ${q(head)}.column (one column name), not ${q(path.join('.'))}.`);
       return;
     }
     const columns = this.sources.get(source) ?? [];
     if (!columns.includes(rest[0]!)) {
-      this.error(where, `Column "${rest[0]}" is not in data source "${source}". Columns: ${columns.join(', ')}.`);
+      this.error(where, `Column "${q(rest[0]!)}" is not in data source "${source}". Columns: ${columns.join(', ')}.`);
     }
     if (opts.aggregate && loopSource) {
-      this.error(where, `Aggregates work on a whole data source ({{${source}.${rest[0]}|sum}}), not on a loop variable.`);
+      this.error(where, `Aggregates work on a whole data source ({{${source}.${q(rest[0]!)}|sum}}), not on a loop variable.`);
     }
   }
 
@@ -202,14 +240,14 @@ class Checker {
     for (const m of text.matchAll(BINDING)) {
       const parsed = parseBinding(m[1] ?? '', m[2] ?? '');
       if (typeof parsed === 'string') {
-        this.error(where, parsed);
+        this.error(where, clipIn(parsed, m[1] ?? '', m[2] ?? ''));
         continue;
       }
       this.checkPath(parsed.path, scope, where, { aggregate: Boolean(parsed.aggregate) });
       const cur = parsed.currency;
       if (cur && 'path' in cur) {
         if (cur.path.length !== 2 || cur.path[0] === 'filters') {
-          this.error(where, `The currency of {{${m[1]}|…}} must be a column: money:r.currency in a loop, money:source.currency outside one.`);
+          this.error(where, `The currency of {{${q(m[1] ?? '')}|…}} must be a column: money:r.currency in a loop, money:source.currency outside one.`);
         } else this.checkPath(cur.path, scope, where);
       }
     }
@@ -222,7 +260,7 @@ class Checker {
   checkCondition(value: string, scope: Scope, where: string) {
     const cond = parseCondition(value);
     if (!cond) {
-      this.error(where, `"${value}" is not a valid condition. Write reference operator value, e.g. r.sales > 200 or r.status == 'won'.`);
+      this.error(where, `"${q(value)}" is not a valid condition. Write reference operator value, e.g. r.sales > 200 or r.status == 'won'.`);
       return;
     }
     this.checkPath(cond.left, scope, where);
@@ -230,13 +268,24 @@ class Checker {
   }
 
   checkStyleAttr(value: string, scope: Scope, where: string) {
-    for (const problem of checkStyle(value)) this.error(where, problem);
+    for (const problem of checkStyle(value)) this.error(where, clipIn(problem, value));
     this.checkText(value, scope, where);
+  }
+
+  /**
+   * Anything between elements other than text: comments stay, written as
+   * <!-- … -->. Markup that a browser reads differently from this parser is
+   * refused: <![CDATA[ (a comment here until "]]>", but one a browser ends at
+   * the first ">", so what follows would be drawn) and other "<!" or "<?" markup.
+   */
+  checkMarkup(node: ChildNode, where: string) {
+    if (isComment(node) && !node.data.startsWith('[CDATA[') && node.startIndex !== null && this.html.startsWith('<!--', node.startIndex)) return;
+    this.error(where, 'Only <!-- comments --> may appear between elements. Remove "<![CDATA[", other "<!…>" and "<?…>" markup.');
   }
 
   checkGenericAttribute(name: string, value: string, el: Element, scope: Scope, where: string, isComponent: boolean): Scope {
     if (name.startsWith('on')) {
-      this.error(where, `Event handlers such as ${name} are not allowed.`);
+      this.error(where, `Event handlers such as ${q(name)} are not allowed.`);
       return scope;
     }
     if (name.startsWith('data-drill') && !isComponent) {
@@ -281,15 +330,16 @@ class Checker {
         if (isComponent) break;
         const m = EACH.exec(value);
         if (!m) {
-          this.error(where, `data-each must look like "r in source", got "${value}".`);
+          this.error(where, `data-each must look like "r in source", got "${q(value)}".`);
           return scope;
         }
         const [, variable, source] = m as unknown as [string, string, string];
         if (!this.sources.has(source)) {
-          this.error(where, `data-each loops over "${source}", which is not a declared data source.`);
+          this.error(where, `data-each loops over "${q(source)}", which is not a declared data source.`);
           return scope;
         }
-        if (variable === 'filters' || this.sources.has(variable)) {
+        this.used.add(source);
+        if (variable === 'filters' || this.sources.has(variable) || !validName(variable)) {
           this.error(where, `Name the loop variable differently from data sources and "filters" (e.g. r).`);
           return scope;
         }
@@ -311,7 +361,7 @@ class Checker {
           ...(el.name === 'td' || el.name === 'th' ? ['colspan', 'rowspan'] : []),
           ...(el.name === 'details' ? ['open'] : []),
         ];
-    this.error(where, `The attribute "${name}" is not allowed on <${el.name}>. Allowed: ${allowed.join(', ')}.`);
+    this.error(where, `The attribute "${q(name)}" is not allowed on <${q(el.name)}>. Allowed: ${allowed.join(', ')}.`);
     return scope;
   }
 
@@ -320,48 +370,57 @@ class Checker {
     const drill = el.attribs['data-drill'];
     if (name === 'data-drill') {
       if (!this.drills.has(value)) {
-        this.error(where, `data-drill="${value}" is not a declared detail list. Declared in "drill": ${[...this.drills.keys()].join(', ') || 'none'}.`);
+        this.error(where, `data-drill="${q(value)}" is not a declared detail list. Declared in "drill": ${[...this.drills.keys()].join(', ') || 'none'}.`);
       }
       return;
     }
     if (drill === undefined) {
-      this.error(where, `${name} needs data-drill on the same element.`);
+      this.error(where, `${q(name)} needs data-drill on the same element.`);
       return;
     }
-    if (value.length > 300) this.error(where, `${name} is too long.`);
+    if (value.length > 300) this.error(where, `${q(name)} is too long.`);
     this.checkText(value, scope, where);
     if (name === 'data-drill-title') return;
     const input = name.slice('data-drill-'.length);
     const inputs = this.drills.get(drill);
     if (inputs && !inputs.includes(input)) {
-      this.error(where, `"${input}" is not an input of detail list "${drill}". Its inputs: ${inputs.join(', ') || 'none'}.`);
+      this.error(where, `"${q(input)}" is not an input of detail list "${q(drill)}". Its inputs: ${inputs.join(', ') || 'none'}.`);
     }
   }
 
-  /** Dataset parameters given as values or bound to filters. */
-  checkParams(where: string, dataset: string, ds: DatasetInfo, params: Record<string, unknown>) {
+  /**
+   * Dataset parameters given as values or bound to filters. A parameter
+   * without a default must get a value here, or (in a detail list) from a
+   * click: the dataset cannot run without it.
+   */
+  checkParams(where: string, dataset: string, ds: DatasetInfo, params: Record<string, unknown>, inputs: readonly string[] = []) {
     for (const [param, value] of Object.entries(params)) {
       const def = ds.parameters.find((p) => p.name === param);
       if (!def) {
-        this.error(where, `Dataset "${dataset}" has no parameter "${param}". Parameters: ${ds.parameters.map((p) => p.name).join(', ') || 'none'}.`);
+        this.error(where, `Dataset "${q(dataset)}" has no parameter "${q(param)}". Parameters: ${ds.parameters.map((p) => p.name).join(', ') || 'none'}.`);
         continue;
       }
       if (typeof value === 'string' && value.includes('{{')) {
         const m = PARAM_FILTER_REF.exec(value);
+        const filter = q(m?.[1] ?? '');
         const kind = m ? this.filters.get(m[1]!) : undefined;
         if (!m) this.error(where, `Parameter "${param}": bind a date range as "{{filters.NAME.from}}" / "{{filters.NAME.to}}" (or .previous_from / .previous_to) and a list filter as "{{filters.NAME}}".`);
-        else if (!kind) this.error(where, `Parameter "${param}" uses filter "${m[1]}", which is not declared in "filters".`);
-        else if (kind === 'date_range' && !m[2]) this.error(where, `Parameter "${param}": "${m[1]}" is a date range; use {{filters.${m[1]}.from}} or {{filters.${m[1]}.to}}.`);
+        else if (!kind) this.error(where, `Parameter "${param}" uses filter "${filter}", which is not declared in "filters".`);
+        else if (kind === 'date_range' && !m[2]) this.error(where, `Parameter "${param}": "${filter}" is a date range; use {{filters.${filter}.from}} or {{filters.${filter}.to}}.`);
         else if (kind === 'date_range' && def.type !== 'date' && def.type !== 'datetime') this.error(where, `Parameter "${param}" is ${def.type}; a date range filter can only feed date parameters.`);
-        else if (kind === 'list' && m[2]) this.error(where, `Parameter "${param}": "${m[1]}" is a list filter; bind it as {{filters.${m[1]}}}.`);
+        else if (kind === 'list' && m[2]) this.error(where, `Parameter "${param}": "${filter}" is a list filter; bind it as {{filters.${filter}}}.`);
         else if (kind === 'list' && def.type !== 'string[]') this.error(where, `Parameter "${param}" is ${def.type}; a list filter feeds string[] parameters (Array(String) in the SQL).`);
         continue;
       }
       try {
         coerceValue(def, value);
       } catch (err) {
-        this.error(where, err instanceof Error ? err.message : String(err));
+        this.error(where, clipIn(err instanceof Error ? err.message : String(err), JSON.stringify(value) ?? ''));
       }
+    }
+    for (const def of ds.parameters) {
+      if (def.default !== undefined || def.required === false || Object.hasOwn(params, def.name) || inputs.includes(def.name)) continue;
+      this.error(where, `Dataset "${q(dataset)}" needs parameter "${def.name}", which has no default: give it a value or bind it to a filter in params.`);
     }
   }
 
@@ -373,18 +432,19 @@ class Checker {
       }
     }
     for (const [name, value] of Object.entries(attrs)) {
-      const attr = spec.attributes[name];
+      // Only the component's own attributes: a name such as "constructor" is not one of them.
+      const attr = Object.hasOwn(spec.attributes, name) ? spec.attributes[name] : undefined;
       if (!attr) {
         if (GENERIC_COMPONENT_ATTRIBUTES.has(name)) this.checkGenericAttribute(name, value, el, scope, where, true);
         else {
           this.error(
             where,
-            `<${spec.tag}> has no attribute "${name}". Its attributes: ${Object.keys(spec.attributes).join(', ')} (plus ${[...GENERIC_COMPONENT_ATTRIBUTES].join(', ')}).`,
+            `<${spec.tag}> has no attribute "${q(name)}". Its attributes: ${Object.keys(spec.attributes).join(', ')} (plus ${[...GENERIC_COMPONENT_ATTRIBUTES].join(', ')}).`,
           );
         }
         continue;
       }
-      const label = `${spec.tag} ${name}="${value}"`;
+      const label = `${spec.tag} ${name}="${q(value)}"`;
       switch (attr.type) {
         case 'string':
           if (value.length > 500) this.error(where, `${label} is too long.`);
@@ -413,21 +473,21 @@ class Checker {
           if (spec.currency && 'path' in spec.currency) {
             const columns = this.sources.get(attrs['data'] ?? '');
             const column = spec.currency.path.join('.');
-            if (spec.currency.path.length !== 1) this.error(where, `${label}: in a component, name the column of the currency: money:${spec.currency.path.at(-1)}.`);
+            if (spec.currency.path.length !== 1) this.error(where, `${label}: in a component, name the column of the currency: money:${q(spec.currency.path.at(-1) ?? '')}.`);
             else if (columns && !columns.includes(column)) {
-              this.error(where, `${label}: column "${column}" is not in data source "${attrs['data']}". Columns: ${columns.join(', ')}.`);
+              this.error(where, `${label}: column "${q(column)}" is not in data source "${q(attrs['data'] ?? '')}". Columns: ${columns.join(', ')}.`);
             }
           }
           break;
         }
         case 'data':
           if (!this.sources.has(value)) {
-            this.error(where, `${label}: "${value}" is not a declared data source. Declared: ${[...this.sources.keys()].join(', ') || 'none'}.`);
-          }
+            this.error(where, `${label}: "${q(value)}" is not a declared data source. Declared: ${[...this.sources.keys()].join(', ') || 'none'}.`);
+          } else this.used.add(value);
           break;
         case 'drill':
           if (!this.drills.has(value)) {
-            this.error(where, `${label}: "${value}" is not a declared detail list. Declared in "drill": ${[...this.drills.keys()].join(', ') || 'none'}.`);
+            this.error(where, `${label}: "${q(value)}" is not a declared detail list. Declared in "drill": ${[...this.drills.keys()].join(', ') || 'none'}.`);
           }
           break;
         case 'condition': {
@@ -442,7 +502,7 @@ class Checker {
           const refs = [cond.left, ...(cond.right.kind === 'path' ? [cond.right.value] : [])];
           for (const ref of refs) {
             if (ref.length !== 1 || !columns.includes(ref[0]!)) {
-              this.error(where, `${label}: "${ref.join('.')}" is not a column of data source "${source}". Columns: ${columns.join(', ')}.`);
+              this.error(where, `${label}: "${q(ref.join('.'))}" is not a column of data source "${source}". Columns: ${columns.join(', ')}.`);
             }
           }
           break;
@@ -455,7 +515,7 @@ class Checker {
           const names = attr.type === 'column' ? [value.trim()] : value.split(',').map((c) => c.trim()).filter(Boolean);
           if (!names.length) this.error(where, `${label} is empty.`);
           for (const c of names) {
-            if (!columns.includes(c)) this.error(where, `${label}: column "${c}" is not in data source "${source}". Columns: ${columns.join(', ')}.`);
+            if (!columns.includes(c)) this.error(where, `${label}: column "${q(c)}" is not in data source "${source}". Columns: ${columns.join(', ')}.`);
           }
           break;
         }
@@ -463,15 +523,26 @@ class Checker {
     }
   }
 
-  walk(nodes: ChildNode[], scope: Scope, block: string) {
+  walk(nodes: ChildNode[], scope: Scope, block: string, depth = 1) {
+    const inBlock = `Block "${q(block)}"`;
+    if (depth > MAX_DEPTH) {
+      if (!this.#tooDeep.has(block)) {
+        this.#tooDeep.add(block);
+        this.error(inBlock, `Elements are nested more than ${MAX_DEPTH} levels deep. Use fewer levels.`);
+      }
+      return;
+    }
     for (const node of nodes) {
       if (isText(node)) {
-        this.checkText(node.data, scope, `Block "${block}"`);
+        this.checkText(node.data, scope, inBlock);
         continue;
       }
-      if (isComment(node) || !isTag(node)) continue;
+      if (!isTag(node)) {
+        this.checkMarkup(node, inBlock);
+        continue;
+      }
       const el = node;
-      const where = `Block "${block}" <${el.name}>`;
+      const where = `${inBlock} <${q(el.name)}>`;
       const component = this.ctx.components.get(el.name);
       if (component) {
         let inner = scope;
@@ -480,6 +551,7 @@ class Checker {
           if (name === 'data-if') inner = this.checkGenericAttribute(name, value, el, inner, where, true);
         }
         this.checkComponent(el, component, scope, where);
+        for (const child of el.children) if (!isTag(child) && !isText(child)) this.checkMarkup(child, where);
         if (el.children.some((c) => !(isText(c) && !c.data.trim()) && !isComment(c))) {
           this.error(where, `<${el.name}> draws itself; leave it empty.`);
         }
@@ -487,11 +559,11 @@ class Checker {
       }
       if (el.name.startsWith('pt-')) {
         const available = [...this.ctx.components.keys()];
-        this.error(where, `The component <${el.name}> is not available to this team. Available: ${available.join(', ')}. Call list_components.`);
+        this.error(where, `The component <${q(el.name)}> is not available to this team. Available: ${available.join(', ')}. Call list_components.`);
         continue;
       }
       if (!ALLOWED_TAGS.has(el.name)) {
-        this.error(where, `<${el.name}> is not allowed. ${NOT_YET[el.name] ?? `Allowed tags: ${ALLOWED_TAG_LIST.join(', ')}.`}`);
+        this.error(where, `<${q(el.name)}> is not allowed. ${(Object.hasOwn(NOT_YET, el.name) ? NOT_YET[el.name] : undefined) ?? `Allowed tags: ${ALLOWED_TAG_LIST.join(', ')}.`}`);
         continue;
       }
       let inner = scope;
@@ -505,7 +577,50 @@ class Checker {
         }
         this.checkGenericAttribute(name, value, el, inner, where, false);
       }
-      this.walk(el.children, inner, block);
+      this.walk(el.children, inner, block, depth + 1);
+    }
+  }
+
+  /** The blocks of the page; with onlyTab, only the blocks of that tab. */
+  checkPage(onlyTab?: string) {
+    const dom = parseDocument(this.html, { withStartIndices: true, lowerCaseTags: true, lowerCaseAttributeNames: true });
+    const seen = new Set<string>();
+    for (const node of dom.children) {
+      if (isText(node)) {
+        if (node.data.trim()) this.error('html', `Text outside a block: "${node.data.trim().slice(0, 40)}". Put everything inside <section data-block="Name">.`);
+        continue;
+      }
+      if (!isTag(node)) {
+        this.checkMarkup(node, 'html');
+        continue;
+      }
+      if (node.name !== 'section' || node.attribs['data-block'] === undefined) {
+        this.error('html', `Top-level <${q(node.name)}> found. The page is a list of blocks: <section data-block="Name" data-width="full|half|third|two-thirds|quarter">.`);
+        continue;
+      }
+      const tab = node.attribs['data-tab'];
+      if (onlyTab !== undefined && tab !== onlyTab) continue;
+      const name = node.attribs['data-block'].trim();
+      const label = `Block "${q(name)}"`;
+      if (!name || name.length > 60) this.error('html', 'Every block needs a name of 1 to 60 characters in data-block.');
+      else if (seen.has(name)) this.error('html', `Two blocks are named "${name}". Block names must be unique.`);
+      seen.add(name);
+      this.blocks.push(name);
+      const width = node.attribs['data-width'];
+      if (width !== undefined && !Object.hasOwn(WIDTHS, width)) this.error(label, `data-width must be one of: ${Object.keys(WIDTHS).join(', ')}.`);
+      let scope: Scope = { vars: new Map() };
+      if (node.attribs['data-each'] !== undefined) {
+        this.error(label, 'A block cannot repeat; put data-each on an element inside it.');
+      }
+      if (this.tabs.size && tab === undefined) this.error(label, `The page has tabs: say this block's tab with data-tab (${[...this.tabs].join(', ')}).`);
+      else if (tab !== undefined && !this.tabs.has(tab)) {
+        this.error(label, this.tabs.size ? `data-tab="${q(tab)}" is not a declared tab. Tabs: ${[...this.tabs].join(', ')}.` : 'data-tab needs tabs declared in "tabs".');
+      }
+      for (const [attr, value] of Object.entries(node.attribs)) {
+        if (attr === 'data-block' || attr === 'data-width' || attr === 'data-each' || attr === 'data-tab') continue;
+        scope = this.checkGenericAttribute(attr, value, node, scope, label, false);
+      }
+      this.walk(node.children, scope, name);
     }
   }
 }
@@ -522,16 +637,16 @@ export function validateDashboard(input: unknown, ctx: ValidationContext): Valid
     };
   }
   const doc = shape.data;
-  const c = new Checker(ctx);
+  const c = new Checker(ctx, doc.html);
 
   for (const tab of doc.tabs ?? []) {
-    if (!IDENT.test(tab.id)) c.error('tabs', `"${tab.id}" is not a valid tab id (letters, digits, underscore).`);
+    if (!validName(tab.id)) c.error('tabs', `"${tab.id}" is not a valid tab id (letters, digits, underscore).`);
     else if (c.tabs.has(tab.id)) c.error('tabs', `Tab "${tab.id}" is declared twice.`);
     else c.tabs.add(tab.id);
   }
 
   for (const f of doc.filters ?? []) {
-    if (!IDENT.test(f.name)) c.error('filters', `"${f.name}" is not a valid filter name (letters, digits, underscore).`);
+    if (!validName(f.name)) c.error('filters', `"${f.name}" is not a valid filter name (letters, digits, underscore).`);
     else if (c.filters.has(f.name)) c.error('filters', `Filter "${f.name}" is declared twice.`);
     else c.filters.set(f.name, f.type);
     for (const tab of f.tabs ?? []) {
@@ -541,7 +656,7 @@ export function validateDashboard(input: unknown, ctx: ValidationContext): Valid
 
   for (const [name, entry] of Object.entries(doc.data ?? {})) {
     const where = `data.${name}`;
-    if (!IDENT.test(name) || name === 'filters') {
+    if (!validName(name) || name === 'filters') {
       c.error(where, 'Data source names use letters, digits and underscores, and cannot be "filters".');
       continue;
     }
@@ -556,7 +671,7 @@ export function validateDashboard(input: unknown, ctx: ValidationContext): Valid
 
   for (const [name, entry] of Object.entries(doc.drill ?? {})) {
     const where = `drill.${name}`;
-    if (!IDENT.test(name)) {
+    if (!validName(name)) {
       c.error(where, 'Detail list names use letters, digits and underscores.');
       continue;
     }
@@ -565,16 +680,16 @@ export function validateDashboard(input: unknown, ctx: ValidationContext): Valid
       c.error(where, `Dataset "${entry.dataset}" does not exist in this team. Datasets: ${[...ctx.datasets.keys()].join(', ') || 'none'}.`);
       continue;
     }
-    c.checkParams(where, entry.dataset, ds, entry.params ?? {});
+    c.checkParams(where, entry.dataset, ds, entry.params ?? {}, entry.inputs);
     for (const column of Object.keys(entry.headers ?? {})) {
       if (!ds.columns.some((col) => col.name === column)) {
-        c.error(where, `headers: "${column}" is not a column of dataset "${entry.dataset}". Columns: ${ds.columns.map((col) => col.name).join(', ')}.`);
+        c.error(where, `headers: "${q(column)}" is not a column of dataset "${entry.dataset}". Columns: ${ds.columns.map((col) => col.name).join(', ')}.`);
       }
     }
     for (const input of entry.inputs) {
       const def = ds.parameters.find((p) => p.name === input);
       if (!def) c.error(where, `inputs: dataset "${entry.dataset}" has no parameter "${input}". Parameters: ${ds.parameters.map((p) => p.name).join(', ')}.`);
-      else if (entry.params && input in entry.params) c.error(where, `"${input}" is both bound in params and listed in inputs; keep it in one place.`);
+      else if (entry.params && Object.hasOwn(entry.params, input)) c.error(where, `"${input}" is both bound in params and listed in inputs; keep it in one place.`);
       else if (def.type.endsWith('[]')) c.error(where, `inputs take one value each; "${input}" is ${def.type}.`);
       else if (def.default === undefined) c.error(where, `Input "${input}" needs a default in the dataset (e.g. ''), so clicks that do not set it still work.`);
     }
@@ -589,50 +704,17 @@ export function validateDashboard(input: unknown, ctx: ValidationContext): Valid
       continue;
     }
     for (const col of [f.options.column, ...(f.options.count ? [f.options.count] : [])]) {
-      if (!columns.includes(col)) c.error(`filters.${f.name}`, `Column "${col}" is not in data source "${f.options.data}". Columns: ${columns.join(', ')}.`);
+      if (!columns.includes(col)) c.error(`filters.${f.name}`, `Column "${q(col)}" is not in data source "${f.options.data}". Columns: ${columns.join(', ')}.`);
     }
   }
 
-  const dom = parseDocument(doc.html, { lowerCaseTags: true, lowerCaseAttributeNames: true });
-  const seen = new Set<string>();
-  for (const node of dom.children) {
-    if (isText(node)) {
-      if (node.data.trim()) c.error('html', `Text outside a block: "${node.data.trim().slice(0, 40)}". Put everything inside <section data-block="Name">.`);
-      continue;
-    }
-    if (isComment(node) || !isTag(node)) continue;
-    if (node.name !== 'section' || node.attribs['data-block'] === undefined) {
-      c.error('html', `Top-level <${node.name}> found. The page is a list of blocks: <section data-block="Name" data-width="full|half|third|two-thirds|quarter">.`);
-      continue;
-    }
-    const name = node.attribs['data-block'].trim();
-    if (!name || name.length > 60) c.error('html', 'Every block needs a name of 1 to 60 characters in data-block.');
-    else if (seen.has(name)) c.error('html', `Two blocks are named "${name}". Block names must be unique.`);
-    seen.add(name);
-    c.blocks.push(name);
-    const width = node.attribs['data-width'];
-    if (width !== undefined && !(width in WIDTHS)) c.error(`Block "${name}"`, `data-width must be one of: ${Object.keys(WIDTHS).join(', ')}.`);
-    let scope: Scope = { vars: new Map() };
-    if (node.attribs['data-each'] !== undefined) {
-      c.error(`Block "${name}"`, 'A block cannot repeat; put data-each on an element inside it.');
-    }
-    const tab = node.attribs['data-tab'];
-    if (c.tabs.size && tab === undefined) c.error(`Block "${name}"`, `The page has tabs: say this block's tab with data-tab (${[...c.tabs].join(', ')}).`);
-    else if (tab !== undefined && !c.tabs.has(tab)) {
-      c.error(`Block "${name}"`, c.tabs.size ? `data-tab="${tab}" is not a declared tab. Tabs: ${[...c.tabs].join(', ')}.` : 'data-tab needs tabs declared in "tabs".');
-    }
-    for (const [attr, value] of Object.entries(node.attribs)) {
-      if (attr === 'data-block' || attr === 'data-width' || attr === 'data-each' || attr === 'data-tab') continue;
-      scope = c.checkGenericAttribute(attr, value, node, scope, `Block "${name}"`, false);
-    }
-    c.walk(node.children, scope, name);
-  }
+  c.checkPage();
   if (!c.blocks.length && !c.errors.length) c.error('html', 'Add at least one block: <section data-block="Name">…</section>.');
 
   // A list filter's choices come from a data source: that counts as a use.
   const forFilters = new Set((doc.filters ?? []).flatMap((f) => (f.type === 'list' ? [f.options.data] : [])));
   for (const [name] of c.sources) {
-    if (!doc.html.includes(name) && !forFilters.has(name)) c.warnings.push(`Data source "${name}" is declared but not used.`);
+    if (!c.used.has(name) && !forFilters.has(name)) c.warnings.push(`Data source "${name}" is declared but not used.`);
   }
   for (const tab of c.tabs) {
     if (!blocksOfTab(doc.html, tab).length) c.warnings.push(`Tab "${tab}" has no blocks.`);
@@ -666,18 +748,23 @@ export function blocksOfTab(html: string, tab: string): string[] {
 }
 
 /**
- * The data sources a tab needs: those its blocks mention and the choices of
- * the filters it shows. Null when the page has no tabs (it needs them all).
+ * The data sources a tab needs: those its blocks read, found the way the
+ * validator resolves every reference (bindings and their currency columns,
+ * loops, conditions, component attributes), and the choices of the filters
+ * it shows. Null when the page has no tabs (it needs them all).
+ * components: the component specs, to know which attributes name a data source.
  */
-export function sourcesForTab(doc: DashboardDoc, tab: string | undefined): Set<string> | null {
+export function sourcesForTab(doc: DashboardDoc, tab: string | undefined, components: Map<string, ComponentSpec>): Set<string> | null {
   if (!doc.tabs?.length) return null;
   const active = doc.tabs.some((t) => t.id === tab) ? tab! : doc.tabs[0]!.id;
-  const text = blocksOfTab(doc.html, active).join('\n');
-  const used = new Set<string>();
-  for (const name of Object.keys(doc.data ?? {})) {
-    const mention = new RegExp(`\\{\\{\\s*${name}\\.|\\bin\\s+${name}\\b|=\\s*"${name}"|=\\s*'${name}'`);
-    if (mention.test(text)) used.add(name);
-  }
+  // Only which sources are read matters: every declared one, without its columns; problems are ignored.
+  const c = new Checker({ datasets: new Map(), components }, doc.html);
+  for (const name of Object.keys(doc.data ?? {})) if (validName(name) && name !== 'filters') c.sources.set(name, []);
+  for (const f of doc.filters ?? []) c.filters.set(f.name, f.type);
+  for (const [name, entry] of Object.entries(doc.drill ?? {})) c.drills.set(name, entry.inputs);
+  for (const t of doc.tabs) c.tabs.add(t.id);
+  c.checkPage(active);
+  const used = new Set(c.used);
   for (const f of doc.filters ?? []) {
     if (f.type === 'list' && (!f.tabs || f.tabs.includes(active))) used.add(f.options.data);
   }

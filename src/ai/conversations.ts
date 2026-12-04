@@ -4,10 +4,11 @@ import type { Principal } from '../auth.js';
 import type { Db } from '../db.js';
 import { UserError } from '../errors.js';
 import { diffDashboards, type BlockChanges } from '../dashboards/diff.js';
-import { SUBMIT_ANALYSIS, type AnalysisAnswer, type EvidenceData } from './analysis.js';
+import { AnalysisAnswerSchema, SUBMIT_ANALYSIS, type AnalysisAnswer, type EvidenceData } from './analysis.js';
 import { planView, PlanSchema, ProposalsSchema, SUBMIT_PLAN, SUBMIT_PROPOSALS, type PlanView, type Proposals } from './create.js';
 import type { FileKind, ReadFile } from '../files.js';
 import type { DashboardDoc } from '../dashboards/validate.js';
+import { SELECTION_HEADER } from './prompt.js';
 
 /**
  * Conversations with the web app's assistant. Each belongs to one person in
@@ -214,10 +215,18 @@ export class Conversations {
     }
   }
 
-  /** Stores a query result an analysis can cite, and returns its id (E1, E2…). */
+  /**
+   * Stores a query result an analysis can cite, and returns its id (E1, E2…).
+   * The conversation stays locked while the next number is taken, so two
+   * results stored at once never get the same one.
+   */
   async addEvidence(id: string, turn: number, tool: string, input: unknown, data: EvidenceData): Promise<string> {
     return this.#db.transaction(async (tx) => {
-      const rows = await tx.query<{ n: number }>('SELECT count(*)::int AS n FROM conversation_evidence WHERE conversation_id = $1', [id]);
+      await tx.query('SELECT id FROM conversations WHERE id = $1 FOR UPDATE', [id]);
+      const rows = await tx.query<{ n: number | null }>(
+        "SELECT max(substring(id FROM 2)::int) AS n FROM conversation_evidence WHERE conversation_id = $1 AND id ~ '^E[0-9]+$'",
+        [id],
+      );
       const eid = `E${(rows[0]?.n ?? 0) + 1}`;
       await tx.query(
         'INSERT INTO conversation_evidence (conversation_id, id, turn, tool, input, columns, rows, truncated) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)',
@@ -340,7 +349,7 @@ export class Conversations {
     );
     const items: ChatItem[] = [];
     const tools = new Map<string, Extract<ChatItem, { kind: 'tool' }>>();
-    /** Plans and proposals shown only when the platform accepted them. */
+    /** Plans, proposals and analysis answers shown only when the platform accepted them. */
     const delivered = new Map<string, ChatItem>();
     const files = rows.some((r) => r.content.includes('"platform_file"')) ? await this.files(id) : new Map<string, never>();
     const changes = await this.changes(id);
@@ -366,7 +375,8 @@ export class Conversations {
           continue;
         }
         if (r.role === 'user') {
-          if (b.type === 'text' && b.text.trim()) items.push({ kind: 'user', turn: r.turn, text: b.text });
+          // The selection that went with the message is data for the model, not the person's words.
+          if (b.type === 'text' && b.text.trim() && !b.text.startsWith(SELECTION_HEADER)) items.push({ kind: 'user', turn: r.turn, text: b.text });
           if (b.type === 'tool_result' && delivered.has(b.tool_use_id)) {
             const item = delivered.get(b.tool_use_id)!;
             if (b.is_error) items.splice(items.indexOf(item), 1);
@@ -385,8 +395,15 @@ export class Conversations {
         }
         if (b.type === 'text' && b.text.trim()) items.push({ kind: 'text', turn: r.turn, text: b.text });
         else if (b.type === 'thinking' && b.thinking.trim()) items.push({ kind: 'progress', turn: r.turn, text: b.thinking });
-        else if (b.type === 'tool_use' && b.name === SUBMIT_ANALYSIS) items.push({ kind: 'analysis', turn: r.turn, answer: b.input as AnalysisAnswer });
-        else if (b.type === 'tool_use' && (b.name === SUBMIT_PLAN || b.name === SUBMIT_PROPOSALS)) {
+        else if (b.type === 'tool_use' && b.name === SUBMIT_ANALYSIS) {
+          // Like plans: only an answer of the right shape, and it goes again if the platform sent it back with an error.
+          const answer = AnalysisAnswerSchema.safeParse(b.input);
+          if (answer.success) {
+            const item: ChatItem = { kind: 'analysis', turn: r.turn, answer: answer.data };
+            delivered.set(b.id, item);
+            items.push(item);
+          }
+        } else if (b.type === 'tool_use' && (b.name === SUBMIT_PLAN || b.name === SUBMIT_PROPOSALS)) {
           // A malformed one was sent back to the model; only the one it accepted is shown.
           const plan = b.name === SUBMIT_PLAN ? PlanSchema.safeParse(b.input) : null;
           const proposals = b.name === SUBMIT_PROPOSALS ? ProposalsSchema.safeParse(b.input) : null;

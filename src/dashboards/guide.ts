@@ -1,5 +1,5 @@
 import { ACCENT_NAMES, AGGREGATES, COMPARISON_HELP, COMPARISONS, DATE_PRESETS, FORMAT_HELP, WIDTHS } from '../shared/template.js';
-import { ALLOWED_TAG_LIST } from './validate.js';
+import { ALLOWED_TAG_LIST, MAX_DEPTH, MAX_SOURCES } from './validate.js';
 
 /** The manual the AI reads before writing a dashboard (get_dashboard_guide). */
 export function dashboardGuide(): string {
@@ -27,7 +27,7 @@ A dashboard is a JSON document:
   To compare with an earlier period, also bind "{{filters.period.previous_from}}" / "{{filters.period.previous_to}}". The filter's optional "compare" says which period: ${comparisons}. Pick the one the person's business reads: weekday for daily operations with a weekly rhythm, month for monthly reporting, year for seasonal businesses. Return both periods from one dataset (spend, spend_prev) and show the change with compare/better (see list_components).
   list: { "name": "brand", "type": "list", "label": "Brand", "options": { "data": "brands", "column": "brand", "count": "leads" } }; the choices are the rows of a data source; bind the selection to a string[] parameter (Array(String) in the SQL) as "{{filters.brand}}". An empty selection means all: in ClickHouse write (empty({brands:Array(String)}) OR brand IN {brands:Array(String)}); in DuckDB (imported files) write (len({brands:Array(String)}) = 0 OR list_contains({brands:Array(String)}, brand)).
   Date range presets: ${DATE_PRESETS.filter((p) => p !== 'custom').join(', ')}, counted from "today" in the team's time zone (get_workspace). The viewer can also pick a custom range.
-- data: named data sources. Each one runs a saved dataset (save_dataset) with parameter values: literals or filter bindings. Data reaches the page only through these sources, run with the permissions of whoever opens the dashboard. Up to 5,000 rows per source: aggregate in the dataset SQL. An optional "label" names the source when people download it as CSV (every source can be downloaded).
+- data: named data sources. Each one runs a saved dataset (save_dataset) with parameter values: literals or filter bindings. Data reaches the page only through these sources, run with the permissions of whoever opens the dashboard. Up to 5,000 rows per source: aggregate in the dataset SQL. An optional "label" names the source when people download it as CSV (every source can be downloaded). Up to ${MAX_SOURCES} data sources and ${MAX_SOURCES} detail lists, with names of up to 60 characters.
 - html: the page, as a list of blocks.
 - tabs (optional): [{ "id": "funnel", "label": "Lead funnel" }, { "id": "google", "label": "Google campaigns" }]. Every block then says its tab with data-tab="funnel". Only the active tab is drawn, and only the data sources its blocks and filters use are loaded. A filter shows on every tab unless it lists its own: "tabs": ["google"].
 - currency (optional): the ISO 4217 code of the money and money0 formats, such as "EUR", "COP" or "MXN". Without it, the team's currency (get_workspace). Prefer money and money0 over the fixed eur and usd formats.
@@ -46,6 +46,7 @@ Blocks flow left to right on a 12-column grid (full=12, two-thirds=8, half=6, th
 
 Allowed tags: ${ALLOWED_TAG_LIST.join(', ')}.
 Attributes: class, style, title, colspan/rowspan on table cells, data-drill attributes (above), and the template attributes below. No scripts, links, images, inline SVG, <style> or event handlers.
+Comments are written <!-- like this -->; no other "<!" or "<?" markup (no CDATA). Elements nest at most ${MAX_DEPTH} levels deep.
 style accepts layout, spacing, color and typography properties (no positioning, no url()).
 
 ## Bindings

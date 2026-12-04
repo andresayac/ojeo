@@ -86,7 +86,7 @@ describe('the audit log', () => {
     expect((await req('PATCH', '/api/admin/teams/demo/spain/members/luis@demo.com', { role: 'editor' }, ana)).status).toBe(200);
     expect((await req('POST', '/api/admin/teams/demo/spain/guides', { name: 'g', description: 'd', body: 'b' }, ana)).status).toBe(200);
     expect((await req('PUT', '/api/admin/teams/demo/spain/datasets/sales_by_campaign/certified', undefined, ana)).status).toBe(200);
-    expect((await req('POST', '/api/dashboards/sales/publish', { visibility: 'team' }, ana)).status).toBe(200);
+    expect((await req('POST', '/api/dashboards/sales/publish', { visibility: 'team', version: 1 }, ana)).status).toBe(200);
     const token = await req('POST', '/api/tokens', { name: 'laptop' }, ana);
     expect(token.status).toBe(200);
     // A change that fails is not recorded.

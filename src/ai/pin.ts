@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import type { Principal } from '../auth.js';
 import { Dashboards, type PlatformServices } from '../dashboards/service.js';
-import { splitBlocks } from '../dashboards/validate.js';
+import { splitBlocks, validateDashboard } from '../dashboards/validate.js';
 import { UserError } from '../errors.js';
 import { PARAM_TYPES, type ParamDef, type ParamType } from '../params.js';
 import { parseCondition } from '../shared/template.js';
@@ -32,7 +32,19 @@ export const PinSchema = z.object({
 });
 export type PinInput = z.infer<typeof PinSchema>;
 
-const ident = (name: string) => `\`${name.replace(/`/g, '``')}\``;
+/** The SQL dialect of the connection the query runs on: ClickHouse, or DuckDB for imported files. */
+export type Dialect = 'clickhouse' | 'duckdb';
+
+/** A column name quoted for the dialect: `name` in ClickHouse, "name" in DuckDB (which refuses backticks). */
+function ident(name: string, dialect: Dialect): string {
+  return dialect === 'duckdb' ? `"${name.replace(/"/g, '""')}"` : `\`${name.replace(/`/g, '``')}\``;
+}
+
+/** A text value: ClickHouse escapes with backslashes, DuckDB (standard SQL) doubles the quote. */
+function literal(value: string, dialect: Dialect): string {
+  return dialect === 'duckdb' ? `'${value.replace(/'/g, "''")}'` : `'${value.replace(/\\/g, '\\\\').replace(/'/g, "\\'")}'`;
+}
+
 const attr = (value: string) => value.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
 
 /** A neutral parameter type for a ClickHouse placeholder type, or null when there is none. */
@@ -61,23 +73,29 @@ export function paramTypeOf(clickhouse: string): { type: ParamType; nullable: bo
   return PARAM_TYPES.includes(type) ? { type, nullable } : null;
 }
 
-/** The query with the visual's columns, conditions, order and limit around it. */
-export function wrapQuery(sql: string, v: PinInput['visual']): string {
-  const columns = v.kind === 'table' ? v.columns : [v.x, ...v.y].filter(Boolean);
-  const select = columns.length ? columns.map(ident).join(', ') : '*';
+/** The columns the pinned query returns: the visual's, or all of the evidence's. */
+function pinnedColumns(v: PinInput['visual']): string[] {
+  return v.kind === 'table' ? v.columns : [v.x, ...v.y].filter(Boolean);
+}
+
+/** The query with the visual's columns, conditions, order and limit around it, in the connection's dialect. */
+export function wrapQuery(sql: string, v: PinInput['visual'], dialect: Dialect = 'clickhouse'): string {
+  const q = (name: string) => ident(name, dialect);
+  const columns = pinnedColumns(v);
+  const select = columns.length ? columns.map(q).join(', ') : '*';
   const conditions = v.where.map((w) => {
     const c = parseCondition(w);
     if (!c) throw new UserError(`"${w}" is not a condition.`);
     const op = c.op === '==' ? '=' : c.op;
-    const right = c.right.kind === 'path' ? ident(c.right.value[0] ?? '') : c.right.kind === 'number' ? String(c.right.value) : `'${String(c.right.value).replace(/\\/g, '\\\\').replace(/'/g, "\\'")}'`;
-    return `${ident(c.left[0] ?? '')} ${op} ${right}`;
+    const right = c.right.kind === 'path' ? q(c.right.value[0] ?? '') : c.right.kind === 'number' ? String(c.right.value) : literal(String(c.right.value), dialect);
+    return `${q(c.left[0] ?? '')} ${op} ${right}`;
   });
   const body = sql.trim().replace(/;\s*$/, '');
   return [
     `SELECT ${select}`,
     `FROM (\n${body}\n) AS pinned`,
     conditions.length ? `WHERE ${conditions.join(' AND ')}` : '',
-    v.sort_by ? `ORDER BY ${ident(v.sort_by)} ${v.order === 'asc' ? 'ASC' : 'DESC'}` : '',
+    v.sort_by ? `ORDER BY ${q(v.sort_by)} ${v.order === 'asc' ? 'ASC' : 'DESC'}` : '',
     v.limit ? `LIMIT ${v.limit}` : '',
   ]
     .filter(Boolean)
@@ -121,7 +139,7 @@ export async function pinVisual(services: PlatformServices, who: Principal, conv
     if (!ds?.sql) throw new UserError(`The dataset "${name}" no longer exists.`, 'not_found', 'pin.no_dataset', { p1: name });
     sql = ds.sql;
     connection = ds.connection;
-    parameters = (ds.parameters as ParamDef[]).map((p) => (p.name in used ? { ...p, default: used[p.name] as ParamDef['default'] } : p));
+    parameters = (ds.parameters as ParamDef[]).map((p) => (Object.hasOwn(used, p.name) ? { ...p, default: used[p.name] as ParamDef['default'] } : p));
   } else {
     sql = String(evidence.input['sql'] ?? '');
     connection = typeof evidence.input['connection'] === 'string' ? evidence.input['connection'] : undefined;
@@ -135,22 +153,20 @@ export async function pinVisual(services: PlatformServices, who: Principal, conv
           p1: name,
         });
       }
-      parameters.push({ name, type: t.type, default: (used[name] ?? null) as ParamDef['default'], ...(t.nullable ? { required: false } : {}) });
+      parameters.push({ name, type: t.type, default: ((Object.hasOwn(used, name) ? used[name] : null) ?? null) as ParamDef['default'], ...(t.nullable ? { required: false } : {}) });
     }
   }
+
+  // The dialect of the connection the query runs on: column names and texts are quoted its way.
+  const conns = await services.db.query<{ name: string; kind: string }>('SELECT name, kind FROM connections WHERE team_id = $1', [who.teamId]);
+  const conn = connection ? conns.find((c) => c.name === connection) : conns.length === 1 ? conns[0] : undefined;
+  const dialect: Dialect = conn?.kind === 'files' ? 'duckdb' : 'clickhouse';
 
   // A new dataset for this pin: the same query, shaped like the visual.
   const base = `pin_${slug(v.title)}`;
   const taken = new Set((await ws.listDatasets()).datasets.map((d) => d.name));
   let datasetName = base;
   for (let i = 2; taken.has(datasetName); i++) datasetName = `${base}_${i}`;
-  await ws.saveDataset({
-    name: datasetName,
-    description: `Pinned from an analysis: ${v.title}.`,
-    ...(connection ? { connection } : {}),
-    sql: wrapQuery(sql, v),
-    parameters,
-  });
 
   // A block that draws it, at the end of the tab (or of the page).
   const doc = draft.doc;
@@ -173,14 +189,47 @@ export async function pinVisual(services: PlatformServices, who: Principal, conv
   const params = Object.fromEntries(parameters.map((p) => [p.name, p.default ?? null]));
   const after = [...blocks].reverse().find((b) => !tab || doc.html.slice(b.start, b.end).includes(`data-tab="${tab}"`)) ?? blocks.at(-1);
   if (!after) throw new UserError('The dashboard has no blocks to add to.');
-  const saved = await boards.editBlock({
-    name: input.dashboard,
-    action: 'insert_after',
-    block: after.name,
-    html,
-    data: { [source]: { dataset: datasetName, label: v.title, params } },
-    source: 'web',
-    baseVersion: draft.version.number,
+  const entry = { dataset: datasetName, label: v.title, params };
+
+  // The draft with the block is checked before anything is saved, with the dataset as it will be.
+  const chosen = pinnedColumns(v);
+  const columns = chosen.length ? evidence.columns.filter((c) => chosen.includes(c.name)) : evidence.columns;
+  const ctx = await boards.context();
+  ctx.datasets.set(datasetName, { columns, parameters });
+  const check = validateDashboard(
+    { ...doc, html: `${doc.html.slice(0, after.end)}\n${html}\n${doc.html.slice(after.end)}`, data: { ...(doc.data ?? {}), [source]: entry } },
+    ctx,
+  );
+  if (!check.ok) {
+    throw new UserError(`This cannot be pinned to "${input.dashboard}": ${check.errors.join(' ')}`, 'invalid', 'pin.invalid', {
+      p1: input.dashboard,
+      p2: check.errors.join(' '),
+    });
+  }
+
+  await ws.saveDataset({
+    name: datasetName,
+    description: `Pinned from an analysis: ${v.title}.`,
+    ...(connection ? { connection } : {}),
+    sql: wrapQuery(sql, v, dialect),
+    parameters,
   });
-  return { dashboard: input.dashboard, version: saved.version, from: draft.version.number, block, dataset: datasetName };
+  try {
+    const saved = await boards.editBlock({
+      name: input.dashboard,
+      action: 'insert_after',
+      block: after.name,
+      html,
+      data: { [source]: entry },
+      source: 'web',
+      baseVersion: draft.version.number,
+    });
+    return { dashboard: input.dashboard, version: saved.version, from: draft.version.number, block, dataset: datasetName };
+  } catch (err) {
+    // The block was not added (for example, someone saved the draft meanwhile): its dataset goes too.
+    await services.db
+      .query('DELETE FROM datasets WHERE team_id = $1 AND name = $2 AND NOT EXISTS (SELECT 1 FROM query_log WHERE dataset_id = datasets.id)', [who.teamId, datasetName])
+      .catch((e: unknown) => console.error('[pin] could not remove the dataset of a pin that failed', e));
+    throw err;
+  }
 }

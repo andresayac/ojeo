@@ -1,7 +1,7 @@
 import { streamSSE } from 'hono/streaming';
 import { anthropicModel, runTurn, type ChatEvent, type ModelCall, type ToolBox } from '../ai/agent.js';
 import { Conversations } from '../ai/conversations.js';
-import { contextMessage, type ChatContext, type ChatSelection } from '../ai/prompt.js';
+import { contextMessage, selectionData, type ChatContext, type ChatSelection } from '../ai/prompt.js';
 import { listGuides } from '../guides.js';
 import { nodeInfo } from '../dashboards/nodes.js';
 import { pinVisual, PinSchema } from '../ai/pin.js';
@@ -14,7 +14,7 @@ import type { Session } from '../sessions.js';
 import { body, fail, str, type ApiApp, type Ctx } from './common.js';
 import { STARTER_NAMES, STARTS, WIZARD_PHASES, wizardLines, type Starter, type WizardContext } from '../ai/create.js';
 import { MAX_FILES_PER_MESSAGE, readUpload } from '../files.js';
-import { cleanLook, todayIn } from '../shared/template.js';
+import { cleanLook, DATE_PRESETS, isIsoDate, todayIn } from '../shared/template.js';
 import { teamRegion, Workspace } from '../workspace.js';
 
 /**
@@ -26,7 +26,17 @@ export interface ChatApiOptions {
   /** Builds the model client from the organization's key. Tests pass a fake. */
   model?: ((apiKey: string) => ModelCall) | undefined;
   toolBox?: ((services: McpServices, who: Principal) => Promise<ToolBox>) | undefined;
+  /** How often a running turn writes a comment line to keep its stream open; tests use a short one. */
+  keepAliveMs?: number | undefined;
 }
+
+/**
+ * Proxies close a response that stays silent for about a minute, which would
+ * stop the turn halfway (and still bill it). While a tool runs or the model
+ * writes a long tool input, nothing else is sent, so a comment line goes out
+ * this often.
+ */
+export const KEEP_ALIVE_MS = 15_000;
 
 /** Longest message a person can send. */
 export const MAX_MESSAGE_CHARS = 20_000;
@@ -47,7 +57,8 @@ const bump = (key: string, by: number) => {
 /** A row of values from the browser: plain values only, short, few. */
 function rowFrom(value: unknown): Record<string, unknown> | undefined {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
-  const out: Record<string, unknown> = {};
+  // Keys come from the browser: without a prototype, "__proto__" is a key like any other.
+  const out: Record<string, unknown> = Object.create(null);
   for (const [k, v] of Object.entries(value as Record<string, unknown>).slice(0, 30)) {
     if (k.length > 80) continue;
     if (typeof v === 'string') out[k] = v.slice(0, 200);
@@ -87,7 +98,7 @@ function selectionFrom(raw: unknown, html: string, latestDraft: boolean): ChatSe
 
 function filtersFrom(value: unknown): Record<string, string | string[]> | undefined {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
-  const out: Record<string, string | string[]> = {};
+  const out: Record<string, string | string[]> = Object.create(null);
   for (const [k, v] of Object.entries(value as Record<string, unknown>).slice(0, 30)) {
     if (k.length > 80) continue;
     if (typeof v === 'string') out[k] = v.slice(0, 200);
@@ -135,8 +146,28 @@ export function chatRoutes(app: ApiApp, services: McpServices, options: ChatApiO
           published: versions[0]?.published_version ?? null,
         };
         if (typeof r['tab'] === 'string' && (d.doc.tabs ?? []).some((t) => t.id === r['tab'])) context.tab = r['tab'] as string;
-        const filters = filtersFrom(r['filters']);
-        if (filters) context.filters = filters;
+        // Only the page's own filters. Values come from the address, which anyone can write: date filters keep
+        // presets and dates the server checks; the free text chosen in list filters goes as data.
+        const raw = filtersFrom(r['filters']) ?? {};
+        const filters: Record<string, string> = {};
+        const choices: Record<string, string[]> = {};
+        for (const f of d.doc.filters ?? []) {
+          const value = Object.hasOwn(raw, f.name) ? raw[f.name] : undefined;
+          if (f.type === 'list') {
+            const values = Array.isArray(value) ? value : typeof value === 'string' && value ? [value] : [];
+            if (values.length) choices[f.name] = values;
+            continue;
+          }
+          const preset = Array.isArray(value) ? value[0] : value;
+          if (typeof preset === 'string' && (DATE_PRESETS as readonly string[]).includes(preset)) filters[f.name] = preset;
+          for (const end of ['from', 'to']) {
+            const key = `${f.name}.${end}`;
+            const date = Object.hasOwn(raw, key) ? raw[key] : undefined;
+            if (typeof date === 'string' && isIsoDate(date)) filters[key] = date;
+          }
+        }
+        if (Object.keys(filters).length) context.filters = filters;
+        if (Object.keys(choices).length) context.choices = choices;
         const latestDraft = d.version.kind === 'draft' || d.version.number === versions[0]?.draft_version;
         const selection = selectionFrom(r['selection'], d.doc.html, latestDraft);
         if (selection) context.selection = selection;
@@ -313,9 +344,11 @@ export function chatRoutes(app: ApiApp, services: McpServices, options: ChatApiO
     const ctx = withTeam(c);
     if (ctx instanceof Response) return ctx;
     try {
-      const id = c.req.param('id');
-      if (running.has(id)) throw new UserError('Wait until the assistant finishes, or stop it first.', 'invalid', 'chat.busy');
-      await new Conversations(db, ctx.who).remove(id);
+      const conversations = new Conversations(db, ctx.who);
+      // The running set holds the conversation's own id, whatever case the address used.
+      const conv = await conversations.get(c.req.param('id'));
+      if (running.has(conv.id)) throw new UserError('Wait until the assistant finishes, or stop it first.', 'invalid', 'chat.busy');
+      await conversations.remove(conv.id);
       return c.json({ ok: true });
     } catch (err) {
       return fail(c, err);
@@ -336,7 +369,8 @@ export function chatRoutes(app: ApiApp, services: McpServices, options: ChatApiO
       const change = (await conversations.changes(conv.id)).find((x) => x.turn === turn && x.dashboard === name);
       if (!change) throw new UserError('There is no change to undo there.', 'not_found', 'chat.no_change');
       if (!change.undoable) throw new UserError('This change can no longer be undone: the dashboard was saved again after it.', 'invalid', 'chat.not_undoable');
-      const saved = await new Dashboards(services, ctx.who).revert(name, change.from);
+      // Only on top of the assistant's last version: a draft saved since is not overwritten.
+      const saved = await new Dashboards(services, ctx.who).revert(name, change.from, change.to);
       await conversations.markUndone(conv.id, turn, change.dashboardId);
       // The assistant learns about it with the person's next message.
       await conversations.addNote(
@@ -357,6 +391,8 @@ export function chatRoutes(app: ApiApp, services: McpServices, options: ChatApiO
     let conv;
     let model: ModelCall;
     let context: string | undefined;
+    /** What the person selected, sent with their message as data. */
+    let selection: string | undefined;
     let wizard: WizardContext | undefined;
     let files: string[] = [];
     let claimed: string | null = null;
@@ -389,8 +425,10 @@ export function chatRoutes(app: ApiApp, services: McpServices, options: ChatApiO
       model = (options.model ?? anthropicModel)(creds.apiKey);
       // The wizard's choices only count in a conversation that started in it.
       wizard = conv.mode === 'create' ? await resolveWizard(ctx.who, b['context']) : undefined;
-      const message = [contextMessage(await resolveContext(ctx.who, b['context'])), ...(wizard ? wizardLines(wizard) : [])].join('\n');
+      const resolved = await resolveContext(ctx.who, b['context']);
+      const message = [contextMessage(resolved), ...(wizard ? wizardLines(wizard) : [])].join('\n');
       context = message !== conv.last_context ? message : undefined;
+      selection = resolved.selection || resolved.choices ? selectionData(resolved.selection, resolved.choices) : undefined;
       if (Array.isArray(b['files']) && b['files'].length) {
         const known = await conversations.files(conv.id);
         const ids = [...new Set(b['files'].filter((x): x is string => typeof x === 'string'))];
@@ -406,31 +444,37 @@ export function chatRoutes(app: ApiApp, services: McpServices, options: ChatApiO
 
     const controller = new AbortController();
     c.header('X-Accel-Buffering', 'no');
-    return streamSSE(
-      c,
-      async (stream) => {
-        stream.onAbort(() => controller.abort());
-        let queue = Promise.resolve();
-        const emit = (e: ChatEvent) => {
-          queue = queue.then(() => stream.writeSSE({ event: e.type, data: JSON.stringify(e) })).catch(() => undefined);
-        };
-        try {
-          await runTurn(
-            { services, who: ctx.who, conversations, model, ...(options.toolBox ? { toolBox: options.toolBox } : {}) },
-            { conversation: conv, text, context, phase: wizard?.phase, files },
-            emit,
-            controller.signal,
-          );
-        } finally {
-          release();
-          await queue;
-        }
-      },
-      async (err, stream) => {
-        release();
+    // Errors are handled inside: given an error handler, hono would also send the raw error message to the browser.
+    return streamSSE(c, async (stream) => {
+      stream.onAbort(() => controller.abort());
+      // One write at a time, in order: events and keep-alive comments never interleave.
+      let queue = Promise.resolve();
+      const send = (write: () => Promise<void>) => {
+        queue = queue.then(write).catch(() => undefined);
+      };
+      const emit = (e: ChatEvent) => send(() => stream.writeSSE({ event: e.type, data: JSON.stringify(e) }));
+      const keepAlive = setInterval(
+        () =>
+          send(async () => {
+            await stream.write(': ping\n\n');
+          }),
+        options.keepAliveMs ?? KEEP_ALIVE_MS,
+      );
+      try {
+        await runTurn(
+          { services, who: ctx.who, conversations, model, ...(options.toolBox ? { toolBox: options.toolBox } : {}) },
+          { conversation: conv, text, context, selection, phase: wizard?.phase, files },
+          emit,
+          controller.signal,
+        );
+      } catch (err) {
         console.error('[chat]', err);
-        await stream.writeSSE({ event: 'error', data: JSON.stringify({ type: 'error', code: 'ai.failed', message: 'The assistant stopped because of an unexpected error.' }) });
-      },
-    );
+        emit({ type: 'error', code: 'ai.failed', message: 'The assistant stopped because of an unexpected error.' });
+      } finally {
+        clearInterval(keepAlive);
+        release();
+        await queue;
+      }
+    });
   });
 }

@@ -714,10 +714,16 @@ export function apiRoutes(root: Hono, services: McpServices, options: ApiOptions
   app.post('/api/dashboards/:name/publish', async (c) => {
     const ctx = withTeam(c);
     if (ctx.error) return ctx.error;
-    const visibility = (await body(c))['visibility'];
+    const b = await body(c);
+    const visibility = b['visibility'];
+    // The draft version the person reviewed: a newer draft is not published in its place.
+    const version = b['version'];
     if (visibility !== 'private' && visibility !== 'team') return c.json({ error: 'visibility must be private or team.' }, 400);
+    if (typeof version !== 'number' || !Number.isInteger(version) || version < 1) {
+      return c.json({ error: 'Send the draft version you reviewed.' }, 400);
+    }
     try {
-      const done = await ctx.dashboards.publish(c.req.param('name'), visibility as Visibility);
+      const done = await ctx.dashboards.publish(c.req.param('name'), visibility as Visibility, version);
       const who = ctx.session.principal!;
       await audit(db, {
         organizationId: who.organizationId,
