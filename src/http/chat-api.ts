@@ -26,7 +26,17 @@ export interface ChatApiOptions {
   /** Builds the model client from the organization's key. Tests pass a fake. */
   model?: ((apiKey: string) => ModelCall) | undefined;
   toolBox?: ((services: McpServices, who: Principal) => Promise<ToolBox>) | undefined;
+  /** How often a running turn writes a comment line to keep its stream open; tests use a short one. */
+  keepAliveMs?: number | undefined;
 }
+
+/**
+ * Proxies close a response that stays silent for about a minute, which would
+ * stop the turn halfway (and still bill it). While a tool runs or the model
+ * writes a long tool input, nothing else is sent, so a comment line goes out
+ * this often.
+ */
+export const KEEP_ALIVE_MS = 15_000;
 
 /** Longest message a person can send. */
 export const MAX_MESSAGE_CHARS = 20_000;
@@ -313,9 +323,11 @@ export function chatRoutes(app: ApiApp, services: McpServices, options: ChatApiO
     const ctx = withTeam(c);
     if (ctx instanceof Response) return ctx;
     try {
-      const id = c.req.param('id');
-      if (running.has(id)) throw new UserError('Wait until the assistant finishes, or stop it first.', 'invalid', 'chat.busy');
-      await new Conversations(db, ctx.who).remove(id);
+      const conversations = new Conversations(db, ctx.who);
+      // The running set holds the conversation's own id, whatever case the address used.
+      const conv = await conversations.get(c.req.param('id'));
+      if (running.has(conv.id)) throw new UserError('Wait until the assistant finishes, or stop it first.', 'invalid', 'chat.busy');
+      await conversations.remove(conv.id);
       return c.json({ ok: true });
     } catch (err) {
       return fail(c, err);
@@ -407,31 +419,37 @@ export function chatRoutes(app: ApiApp, services: McpServices, options: ChatApiO
 
     const controller = new AbortController();
     c.header('X-Accel-Buffering', 'no');
-    return streamSSE(
-      c,
-      async (stream) => {
-        stream.onAbort(() => controller.abort());
-        let queue = Promise.resolve();
-        const emit = (e: ChatEvent) => {
-          queue = queue.then(() => stream.writeSSE({ event: e.type, data: JSON.stringify(e) })).catch(() => undefined);
-        };
-        try {
-          await runTurn(
-            { services, who: ctx.who, conversations, model, ...(options.toolBox ? { toolBox: options.toolBox } : {}) },
-            { conversation: conv, text, context, phase: wizard?.phase, files },
-            emit,
-            controller.signal,
-          );
-        } finally {
-          release();
-          await queue;
-        }
-      },
-      async (err, stream) => {
-        release();
+    // Errors are handled inside: given an error handler, hono would also send the raw error message to the browser.
+    return streamSSE(c, async (stream) => {
+      stream.onAbort(() => controller.abort());
+      // One write at a time, in order: events and keep-alive comments never interleave.
+      let queue = Promise.resolve();
+      const send = (write: () => Promise<void>) => {
+        queue = queue.then(write).catch(() => undefined);
+      };
+      const emit = (e: ChatEvent) => send(() => stream.writeSSE({ event: e.type, data: JSON.stringify(e) }));
+      const keepAlive = setInterval(
+        () =>
+          send(async () => {
+            await stream.write(': ping\n\n');
+          }),
+        options.keepAliveMs ?? KEEP_ALIVE_MS,
+      );
+      try {
+        await runTurn(
+          { services, who: ctx.who, conversations, model, ...(options.toolBox ? { toolBox: options.toolBox } : {}) },
+          { conversation: conv, text, context, phase: wizard?.phase, files },
+          emit,
+          controller.signal,
+        );
+      } catch (err) {
         console.error('[chat]', err);
-        await stream.writeSSE({ event: 'error', data: JSON.stringify({ type: 'error', code: 'ai.failed', message: 'The assistant stopped because of an unexpected error.' }) });
-      },
-    );
+        emit({ type: 'error', code: 'ai.failed', message: 'The assistant stopped because of an unexpected error.' });
+      } finally {
+        clearInterval(keepAlive);
+        release();
+        await queue;
+      }
+    });
   });
 }

@@ -279,3 +279,88 @@ describe('the conversation after a reload', () => {
     expect((answers[0] as { answer: { findings: { evidence: string[] }[] } }).answer.findings[0]!.evidence).toEqual(['E1']);
   });
 });
+
+describe('the chat stream', () => {
+  const ORIGIN = 'http://localhost';
+  let app: import('hono').Hono;
+  let cookie = '';
+  /** How long the scripted model takes, and what the tool box does. */
+  let modelDelay = 0;
+  let brokenTools = false;
+  const req = async (method: string, path: string, body?: unknown) =>
+    app.request(`${ORIGIN}${path}`, {
+      method,
+      headers: {
+        host: 'localhost',
+        ...(cookie ? { cookie } : {}),
+        ...(method !== 'GET' ? { origin: ORIGIN } : {}),
+        ...(body !== undefined ? { 'content-type': 'application/json' } : {}),
+      },
+      ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+    });
+
+  beforeAll(async () => {
+    const { createApp } = await import('../src/app.js');
+    const { addOrganizationAdmin } = await import('../src/access.js');
+    const { PASSWORD } = await import('./helpers.js');
+    app = createApp(world.services, {
+      host: '127.0.0.1',
+      locale: 'en-US',
+      ai: {
+        model: () => async (params, on, signal) => {
+          if (modelDelay) await new Promise((r) => setTimeout(r, modelDelay));
+          return model(params, on, signal);
+        },
+        toolBox: async (services, who) => {
+          if (brokenTools) throw new Error('secret internal detail');
+          return openToolBox(services, who);
+        },
+        keepAliveMs: 20,
+        checkKey: async () => ({ ok: true }),
+      },
+    }).app as unknown as import('hono').Hono;
+    await addOrganizationAdmin(world.db, { organization: 'demo', email: 'ana@demo.com' });
+    const login = await req('POST', '/api/auth/login', { email: 'ana@demo.com', password: PASSWORD });
+    cookie = login.headers.get('set-cookie')!.split(';')[0]!;
+    expect((await req('POST', '/api/me/team', { team: 'demo/spain' })).status).toBe(200);
+    expect((await req('PUT', '/api/admin/orgs/demo/ai', { api_key: 'sk-ant-test-0123456789abcdef' })).status).toBe(200);
+  });
+
+  afterEach(() => {
+    modelDelay = 0;
+    brokenTools = false;
+  });
+
+  const newChat = async () => ((await (await req('POST', '/api/chat', {})).json()) as { id: string }).id;
+
+  it('writes a comment line while nothing else is sent, so proxies keep it open', async () => {
+    const id = await newChat();
+    modelDelay = 120;
+    replies.push({ content: [{ type: 'text', text: 'Slow answer.' }] });
+    const text = await (await req('POST', `/api/chat/${id}/messages`, { text: 'Hello' })).text();
+    expect(text).toContain(': ping\n\n');
+    expect(text).toContain('event: done');
+  });
+
+  it('sends its own error after an unexpected failure, never the raw message', async () => {
+    const id = await newChat();
+    brokenTools = true;
+    const text = await (await req('POST', `/api/chat/${id}/messages`, { text: 'Hello' })).text();
+    expect(text).not.toContain('secret internal detail');
+    const errors = text.split('\n\n').filter((chunk) => chunk.startsWith('event: error'));
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toContain('"code":"ai.failed"');
+  });
+
+  it('will not delete a conversation while it runs, however its id is written', async () => {
+    const id = await newChat();
+    modelDelay = 150;
+    replies.push({ content: [{ type: 'text', text: 'Still here.' }] });
+    const running = await req('POST', `/api/chat/${id}/messages`, { text: 'Hello' });
+    const del = await req('DELETE', `/api/chat/${id.toUpperCase()}`);
+    expect(del.status).toBe(400);
+    expect(((await del.json()) as { code: string }).code).toBe('chat.busy');
+    await running.text();
+    expect((await req('DELETE', `/api/chat/${id.toUpperCase()}`)).status).toBe(200);
+  });
+});
