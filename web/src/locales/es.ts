@@ -421,6 +421,17 @@ export const es: Record<MessageKey, string> = {
   'ana.evidence.partial': 'Se muestran las primeras {n} filas; la consulta devolvió más.',
   'chat.notice.budget': 'Esta pregunta agotó su presupuesto y el análisis se detuvo. Haz una pregunta más concreta o pídele que continúe.',
 
+  'ana.pin': 'Fijar en un tablero',
+  'ana.pin.short': 'Fijar',
+  'ana.pin.dashboard': 'Tablero',
+  'ana.pin.tab': 'Pestaña',
+  'ana.pin.hint': 'Se guarda como un dataset nuevo y un bloque al final del borrador, con los mismos datos que usó la respuesta.',
+  'ana.pin.confirm': 'Fijar',
+  'ana.pin.busy': 'Fijando…',
+  'ana.pin.done': 'Fijado en «{title}» como borrador (versión {n}).',
+  'ana.pin.open': 'Abrir el borrador',
+  'ana.pin.none': 'No hay tableros que puedas editar.',
+
   'time.justNow': 'ahora mismo',
   'time.minutes': 'hace {n} min',
   'time.hours': 'hace {n} h',
@@ -510,4 +521,8 @@ export const errorsEs: Record<string, string> = {
   'dashboard.last_block': 'Un tablero necesita al menos un bloque.',
   'dashboard.stale': 'No se ha guardado nada: el borrador ya va por la versión {p2}, no la {p3}. Alguien lo guardó después. Vuelve a intentarlo sobre la versión actual.',
   'chat.no_evidence': 'Esta evidencia no existe.',
+  'pin.no_column': '{p1} no tiene la columna «{p2}».',
+  'pin.chart_columns': 'Un gráfico necesita sus columnas x e y.',
+  'pin.no_dataset': 'El dataset «{p1}» ya no existe.',
+  'pin.param_type': 'La consulta tiene un parámetro de un tipo que no se puede conservar ({p1}). Pídele al asistente que la guarde como dataset.',
 };

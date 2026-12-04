@@ -396,6 +396,9 @@ export const chat = {
     ),
   create: (dashboard?: string, mode: ConversationMode = 'build') => request<{ id: string }>('POST', '/api/chat', { ...(dashboard ? { dashboard } : {}), mode }),
   evidence: (id: string, evidence: string) => request<Evidence>('GET', `/api/chat/${enc(id)}/evidence/${enc(evidence)}`),
+  /** Pins a table or chart of an answer to a dashboard: a new dataset and a block in its draft. */
+  pin: (id: string, input: { dashboard: string; tab?: string; visual: AnalysisAnswer['visuals'][number] }) =>
+    request<{ dashboard: string; version: number; from: number; block: string; dataset: string }>('POST', `/api/chat/${enc(id)}/pin`, input),
   get: (id: string) => request<Conversation>('GET', `/api/chat/${enc(id)}`),
   remove: (id: string) => request<{ ok: true }>('DELETE', `/api/chat/${enc(id)}`),
   undo: (id: string, turn: number, dashboard: string) => request<{ dashboard: string; version: number }>('POST', `/api/chat/${enc(id)}/undo`, { turn, dashboard }),

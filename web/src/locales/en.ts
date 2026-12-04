@@ -419,6 +419,17 @@ export const en = {
   'ana.evidence.partial': 'Showing the first {n} rows; the query returned more.',
   'chat.notice.budget': 'This question used up its budget, so the analysis stopped. Ask a narrower question, or ask it to continue.',
 
+  'ana.pin': 'Pin to a dashboard',
+  'ana.pin.short': 'Pin',
+  'ana.pin.dashboard': 'Dashboard',
+  'ana.pin.tab': 'Tab',
+  'ana.pin.hint': 'It is saved as a new dataset and a block at the end of the draft, with the same data the answer used.',
+  'ana.pin.confirm': 'Pin',
+  'ana.pin.busy': 'Pinning…',
+  'ana.pin.done': 'Pinned to «{title}» as a draft (version {n}).',
+  'ana.pin.open': 'Open the draft',
+  'ana.pin.none': 'There are no dashboards you can edit.',
+
   'time.justNow': 'just now',
   'time.minutes': '{n} min ago',
   'time.hours': '{n} h ago',

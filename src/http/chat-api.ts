@@ -3,6 +3,7 @@ import { anthropicModel, runTurn, type ChatEvent, type ModelCall, type ToolBox }
 import { Conversations } from '../ai/conversations.js';
 import { contextMessage, type ChatContext, type ChatSelection } from '../ai/prompt.js';
 import { nodeInfo } from '../dashboards/nodes.js';
+import { pinVisual, PinSchema } from '../ai/pin.js';
 import { aiCredentials, teamUsage } from '../ai/settings.js';
 import type { Principal } from '../auth.js';
 import { Dashboards } from '../dashboards/service.js';
@@ -188,6 +189,21 @@ export function chatRoutes(app: ApiApp, services: McpServices, options: ChatApiO
         running: running.has(conv.id),
         items: await conversations.transcript(conv.id),
       });
+    } catch (err) {
+      return fail(c, err);
+    }
+  });
+
+  /** Pins a table or chart of an analysis answer to a dashboard: a new dataset and a block in the draft. */
+  app.post('/api/chat/:id/pin', async (c) => {
+    const ctx = withTeam(c);
+    if (ctx instanceof Response) return ctx;
+    const parsed = PinSchema.safeParse(await body(c));
+    if (!parsed.success) return c.json({ error: 'Send the dashboard and the table or chart to pin.' }, 400);
+    try {
+      const conversations = new Conversations(db, ctx.who);
+      const conv = await conversations.get(c.req.param('id'));
+      return c.json(await pinVisual(services, ctx.who, conversations, conv.id, parsed.data));
     } catch (err) {
       return fail(c, err);
     }

@@ -11,6 +11,7 @@ import type { ModelCall } from '../src/ai/agent.js';
 import { costOf } from '../src/ai/settings.js';
 import { CHAT_SYSTEM_PROMPT } from '../src/ai/prompt.js';
 import { ANALYSIS_BUDGET, ANALYSIS_SYSTEM_PROMPT, BUDGET_NOTE } from '../src/ai/analysis.js';
+import { paramTypeOf, wrapQuery } from '../src/ai/pin.js';
 import { buildWorld, DATASET, PASSWORD, sampleDashboard, type World } from './helpers.js';
 
 /** The assistant next to the dashboard, with a scripted model instead of the API. */
@@ -412,9 +413,11 @@ describe('the analysis assistant', () => {
     visuals: [{ evidence, kind: 'bar', title: 'Sales by campaign', x: 'campaign', y: ['sales'], columns: [], where: ['sales > 0'], sort_by: 'sales', order: 'desc', limit: 10 }],
   });
   const QUERY = 'SELECT campaign, count() AS sales FROM orders GROUP BY campaign';
+  let analysisConv = '';
 
   it('only reads, numbers each query result as evidence and ends with a checked answer', async () => {
     const c = (await ana.req('POST', '/api/chat', { mode: 'analysis' })).json.id as string;
+    analysisConv = c;
     const calls = seen.length;
     replies.push(
       { content: [{ type: 'tool_use', id: 'toolu_q1', name: 'run_query', input: { sql: QUERY } }], stop_reason: 'tool_use' },
@@ -446,6 +449,43 @@ describe('the analysis assistant', () => {
     const luis = await signIn('luis@demo.com');
     expect((await luis.req('GET', `/api/chat/${c}/evidence/E1`)).status).toBe(404);
     expect((await ana.req('GET', '/api/chat')).json.conversations.find((x: { id: string }) => x.id === c)?.mode).toBe('analysis');
+  });
+
+  it('pins a chart of the answer to a dashboard: a dataset shaped like the chart, and a block in the draft', async () => {
+    const before = (await draft()).version.number;
+    const visual = answer('E1').visuals[0]!;
+    const r = await ana.req('POST', `/api/chat/${analysisConv}/pin`, { dashboard: 'sales', visual });
+    expect(r.status).toBe(200);
+    expect(r.json).toMatchObject({ dashboard: 'sales', from: before, version: before + 1, block: 'Sales by campaign', dataset: 'pin_sales_by_campaign' });
+    const ds = (await world.db.query<{ sql: string }>("SELECT sql FROM datasets WHERE name = 'pin_sales_by_campaign'"))[0]!;
+    expect(ds.sql).toContain('SELECT `campaign`, `sales`');
+    expect(ds.sql).toContain(QUERY);
+    expect(ds.sql).toContain('WHERE `sales` > 0');
+    expect(ds.sql).toContain('ORDER BY `sales` DESC');
+    expect(ds.sql).toContain('LIMIT 10');
+    const doc = (await draft()).doc;
+    expect(doc.html).toContain('<section data-block="Sales by campaign" data-width="full">');
+    expect(doc.html).toContain('<pt-bar-chart data="pin_sales_by_campaign" title="Sales by campaign" x="campaign" y="sales" orientation="horizontal">');
+    expect(doc.data?.['pin_sales_by_campaign']).toMatchObject({ dataset: 'pin_sales_by_campaign', label: 'Sales by campaign' });
+    // Pinned again: new names, nothing overwritten.
+    const again = await ana.req('POST', `/api/chat/${analysisConv}/pin`, { dashboard: 'sales', visual: { ...visual, kind: 'table', columns: ['campaign'] } });
+    expect(again.json).toMatchObject({ block: 'Sales by campaign (2)', dataset: 'pin_sales_by_campaign_2' });
+    expect((await ana.req('POST', `/api/chat/${analysisConv}/pin`, { dashboard: 'sales', visual: { ...visual, evidence: 'E9' } })).status).toBe(404);
+    const noColumn = await ana.req('POST', `/api/chat/${analysisConv}/pin`, { dashboard: 'sales', visual: { ...visual, y: ['revenue'] } });
+    expect(noColumn.json.code).toBe('pin.no_column');
+    expect((await ana.req('POST', `/api/chat/${analysisConv}/pin`, { dashboard: 'sales' })).status).toBe(400);
+  });
+
+  it('keeps the parameters of a pinned query, typed', () => {
+    expect(paramTypeOf('Date')).toEqual({ type: 'date', nullable: false });
+    expect(paramTypeOf('Nullable(String)')).toEqual({ type: 'string', nullable: true });
+    expect(paramTypeOf('Array(UInt32)')).toEqual({ type: 'int[]', nullable: false });
+    expect(paramTypeOf('LowCardinality(String)')).toEqual({ type: 'string', nullable: false });
+    expect(paramTypeOf('Map(String, UInt8)')).toBeNull();
+    const sql = wrapQuery('SELECT brand, leads FROM t;', {
+      evidence: 'E1', kind: 'table', title: 'x', x: '', y: [], columns: ['brand'], where: ["brand == 'ADT'", 'leads >= 3'], sort_by: '', order: 'desc', limit: 0,
+    });
+    expect(sql).toBe("SELECT `brand`\nFROM (\nSELECT brand, leads FROM t\n) AS pinned\nWHERE `brand` = 'ADT' AND `leads` >= 3");
   });
 
   it('sends back an answer that cites evidence that does not exist, or columns it does not have', async () => {

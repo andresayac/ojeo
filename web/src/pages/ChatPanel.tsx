@@ -491,7 +491,18 @@ export function ChatPanel(props: ChatPanelProps) {
                 </div>
               );
             case 'analysis':
-              return conv ? <AnalysisAnswer key={i} answer={item.answer} conversation={conv} locale={props.locale} onEvidence={setEvidence} /> : null;
+              return conv ? (
+                <AnalysisAnswer
+                  key={i}
+                  answer={item.answer}
+                  conversation={conv}
+                  locale={props.locale}
+                  onEvidence={setEvidence}
+                  dashboard={props.dashboard}
+                  tab={props.context().tab}
+                  onPinned={onChange}
+                />
+              ) : null;
             case 'change': {
               const here = props.dashboard === item.dashboard;
               return (

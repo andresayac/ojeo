@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import { chat, type AnalysisAnswer as Answer, type Evidence } from '../api';
+import { api, chat, type AnalysisAnswer as Answer, type ChatChange, type DashboardSummary, type Evidence } from '../api';
+import { navigate } from '../router';
 import { currentLanguage, t, type MessageKey } from '../i18n';
 import { compare, parseCondition } from '../../../src/shared/template';
 
@@ -206,6 +207,133 @@ export function EvidenceDialog({ conversation, id, onClose }: { conversation: st
   );
 }
 
+/** Choose a dashboard (and tab) and pin a table or chart of the answer to its draft. */
+function PinMenu({
+  conversation,
+  visual,
+  current,
+  currentTab,
+  onPinned,
+  onClose,
+}: {
+  conversation: string;
+  visual: Answer['visuals'][number];
+  current?: string | undefined;
+  currentTab?: string | undefined;
+  onPinned?: ((change: ChatChange) => void) | undefined;
+  onClose: () => void;
+}) {
+  const [dashboards, setDashboards] = useState<DashboardSummary[] | null>(null);
+  const [name, setName] = useState(current ?? '');
+  const [tabs, setTabs] = useState<{ id: string; label: string }[]>([]);
+  const [tab, setTab] = useState(currentTab ?? '');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [done, setDone] = useState<{ dashboard: string; title: string; version: number } | null>(null);
+
+  useEffect(() => {
+    api.dashboards('all', '').then(
+      (r) => {
+        const editable = r.dashboards.filter((d) => d.can_edit);
+        setDashboards(editable);
+        if (!editable.some((d) => d.name === name)) setName(editable[0]?.name ?? '');
+      },
+      (err: Error) => setError(err.message),
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    if (!name) return;
+    let live = true;
+    api.dashboard(name, 'draft').then(
+      (d) => {
+        if (!live) return;
+        const list = d.doc.tabs ?? [];
+        setTabs(list);
+        setTab((t) => (list.some((x) => x.id === t) ? t : (list[0]?.id ?? '')));
+      },
+      () => live && setTabs([]),
+    );
+    return () => {
+      live = false;
+    };
+  }, [name]);
+
+  const pin = async () => {
+    setBusy(true);
+    setError('');
+    try {
+      const r = await chat.pin(conversation, { dashboard: name, ...(tab ? { tab } : {}), visual });
+      const title = dashboards?.find((d) => d.name === name)?.title ?? name;
+      setDone({ dashboard: name, title, version: r.version });
+      onPinned?.({ dashboard: name, title, from: r.from, to: r.version, blocks: { added: [r.block], changed: [], removed: [], settings: true } });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t('app.error'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="ana-pin" role="group" aria-label={t('ana.pin')}>
+      <strong>{t('ana.pin')}</strong>
+      {done ? (
+        <>
+          <p className="small">{t('ana.pin.done', { title: done.title, n: done.version })}</p>
+          <div className="row end">
+            {done.dashboard !== current && (
+              <button type="button" className="btn btn-small btn-primary" onClick={() => navigate(`/d/${encodeURIComponent(done.dashboard)}?version=draft`)}>
+                {t('ana.pin.open')}
+              </button>
+            )}
+            <button type="button" className="btn btn-small" onClick={onClose}>
+              {t('ana.evidence.close')}
+            </button>
+          </div>
+        </>
+      ) : dashboards && dashboards.length === 0 ? (
+        <p className="muted small">{t('ana.pin.none')}</p>
+      ) : (
+        <>
+          <label className="field">
+            <span>{t('ana.pin.dashboard')}</span>
+            <select value={name} onChange={(e) => setName(e.target.value)} disabled={!dashboards}>
+              {(dashboards ?? []).map((d) => (
+                <option key={d.name} value={d.name}>
+                  {d.title}
+                </option>
+              ))}
+            </select>
+          </label>
+          {tabs.length > 0 && (
+            <label className="field">
+              <span>{t('ana.pin.tab')}</span>
+              <select value={tab} onChange={(e) => setTab(e.target.value)}>
+                {tabs.map((x) => (
+                  <option key={x.id} value={x.id}>
+                    {x.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+          <p className="muted small">{t('ana.pin.hint')}</p>
+          {error && <p className="form-error small">{error}</p>}
+          <div className="row end">
+            <button type="button" className="btn btn-small" onClick={onClose}>
+              {t('common.cancel')}
+            </button>
+            <button type="button" className="btn btn-small btn-primary" onClick={() => void pin()} disabled={busy || !name}>
+              {busy ? t('ana.pin.busy') : t('ana.pin.confirm')}
+            </button>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
 const CONFIDENCE: Record<string, MessageKey> = {
   confirmed: 'ana.confidence.confirmed',
   likely: 'ana.confidence.likely',
@@ -217,12 +345,20 @@ export function AnalysisAnswer({
   conversation,
   locale,
   onEvidence,
+  dashboard,
+  tab,
+  onPinned,
 }: {
   answer: Answer;
   conversation: string;
   locale?: string | undefined;
   onEvidence: (id: string) => void;
+  /** The dashboard on screen, offered first when pinning. */
+  dashboard?: string | undefined;
+  tab?: string | undefined;
+  onPinned?: ((change: ChatChange) => void) | undefined;
 }) {
+  const [pinning, setPinning] = useState<number | null>(null);
   const [expanded, setExpanded] = useState<number | null>(null);
   useEffect(() => {
     if (expanded === null) return;
@@ -248,10 +384,18 @@ export function AnalysisAnswer({
             <span>
               {v.title} {chips([v.evidence])}
             </span>
-            <button type="button" className="btn btn-small btn-ghost" onClick={() => setExpanded(i)}>
-              {t('ana.expand')}
-            </button>
+            <span className="row">
+              <button type="button" className="btn btn-small btn-ghost" aria-expanded={pinning === i} onClick={() => setPinning(pinning === i ? null : i)}>
+                {t('ana.pin.short')}
+              </button>
+              <button type="button" className="btn btn-small btn-ghost" onClick={() => setExpanded(i)}>
+                {t('ana.expand')}
+              </button>
+            </span>
           </figcaption>
+          {pinning === i && (
+            <PinMenu conversation={conversation} visual={v} current={dashboard} currentTab={tab} onPinned={onPinned} onClose={() => setPinning(null)} />
+          )}
           <VisualFrame conversation={conversation} visual={v} locale={locale} />
         </figure>
       ))}
