@@ -1,6 +1,8 @@
 import { memo } from 'react';
 import type { Plan, Proposal } from '../api';
+import { TriangleAlert } from 'lucide-react';
 import { t } from '../i18n';
+import { Icon } from '../ui';
 
 /**
  * The assistant's plan for a new dashboard, in plain words: where the data
@@ -82,7 +84,10 @@ export const PlanCard = memo(function PlanCard({ plan, compact = false }: { plan
 
       {plan.not_found.length > 0 && (
         <section className="plan-section plan-missing" aria-label={t('plan.notFound')}>
-          <h3>{t('plan.notFound')}</h3>
+          <h3>
+            <Icon icon={TriangleAlert} />
+            {t('plan.notFound')}
+          </h3>
           <ul>
             {plan.not_found.map((x, i) => (
               <li key={i}>{x}</li>

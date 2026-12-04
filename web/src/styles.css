@@ -635,7 +635,8 @@ svg.lucide.chat-mark { width: 14px; height: 14px; }
 .plan-measures dd { margin: 0; color: var(--muted); }
 @media (max-width: 560px) { .plan-measures { grid-template-columns: 1fr; } .plan-measures dd { margin-bottom: 6px; } }
 .plan-missing { padding: 10px 12px; border-radius: var(--radius-md); background: var(--warn-soft); }
-.plan-missing h3 { color: var(--warn); }
+.plan-missing h3 { display: flex; align-items: center; gap: 6px; color: var(--warn); }
+.plan-missing h3 svg.lucide { width: 14px; height: 14px; }
 .plan-questions { padding: 10px 12px; border-radius: var(--radius-md); background: var(--accent-soft); }
 .plan-questions h3 { color: var(--accent); }
 .plan-card.compact { gap: 10px; padding: 10px 12px; font-size: 13px; }

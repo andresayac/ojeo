@@ -101,6 +101,8 @@ export function App({ first }: { first?: Promise<FirstMe> | undefined }) {
     try {
       const before = current.current;
       const next = await api.me();
+      // Nothing changed: the pages are left as they are (a new object would make them read their data again).
+      if (before && JSON.stringify(before) === JSON.stringify(next)) return;
       accept(next);
       if (before && before.active_team !== next.active_team) setToast({ tone: 'info', text: t('app.teamChanged') });
     } catch (err) {
