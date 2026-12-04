@@ -273,7 +273,9 @@ const upper = (t: Token | undefined) => (t?.kind === 'word' ? t.value.toUpperCas
 
 // ---------------------------------------------------------------- parameter types
 
-const SIMPLE_VALUE_TYPES = /^(string|uuid|bool|boolean|date|date32|datetime|datetime64|float32|float64|u?int(8|16|32|64|128|256)|decimal(32|64|128|256)?)$/;
+/** Value types, with the SQL names ClickHouse also takes for them (INT is Int32, TEXT is String, TIMESTAMP is DateTime…). */
+const SIMPLE_VALUE_TYPES =
+  /^(string|uuid|bool|boolean|date|date32|datetime|datetime64|float32|float64|u?int(8|16|32|64|128|256)|decimal(32|64|128|256)?|int|integer|bigint|smallint|tinyint|float|double|real|varchar|text|timestamp)$/;
 const TIME_ZONE = "'[A-Za-z0-9_/+\\-]{1,64}'";
 
 /**

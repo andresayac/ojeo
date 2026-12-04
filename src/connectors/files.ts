@@ -1,8 +1,10 @@
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { DuckDBInstance, LIST, listValue, StatementType, VARCHAR, type DuckDBConnection } from '@duckdb/node-api';
+import { DuckDBInstance, LIST, listValue, StatementType, VARCHAR, type DuckDBConnection, type DuckDBPreparedStatement, type DuckDBResult } from '@duckdb/node-api';
 import { UserError } from '../errors.js';
-import type { ColumnInfo, ConnectionSettings, Connector, QueryOptions, QueryResult, TableInfo } from './types.js';
+import { replacePlaceholders } from '../sql-guard.js';
+import { Gate } from './pool.js';
+import { RESULT_BYTES, type ColumnInfo, type ConnectionSettings, type Connector, type QueryOptions, type QueryResult, type TableInfo } from './types.js';
 
 /**
  * Files a team imported (CSV, Excel, JSON), kept as tables in a DuckDB
@@ -16,6 +18,8 @@ import type { ColumnInfo, ConnectionSettings, Connector, QueryOptions, QueryResu
 export const FILES_DATABASE = 'files';
 /** How a file store's connection row says which team it belongs to. */
 export const FILES_URL_PREFIX = 'files:';
+/** Tables an import fills before they become the team's table. */
+export const STAGING_PREFIX = '__import_';
 
 const SANDBOX = {
   enable_external_access: 'false',
@@ -24,40 +28,95 @@ const SANDBOX = {
   allow_community_extensions: 'false',
   lock_configuration: 'true',
   max_memory: '512MB',
+  max_temp_directory_size: '2GB',
   threads: '2',
 };
 
+/** A team's database is closed after this long without use. */
+const IDLE_MS = 10 * 60_000;
+
+interface OpenStore {
+  instance: Promise<DuckDBInstance>;
+  /** Connections in use right now. */
+  users: number;
+  lastUsed: number;
+}
+
 export class FileStore {
   readonly #dir: string;
-  readonly #open = new Map<string, Promise<DuckDBInstance>>();
+  readonly #idleMs: number;
+  readonly #open = new Map<string, OpenStore>();
+  #sweeper: NodeJS.Timeout | undefined;
 
-  constructor(dir: string) {
+  constructor(dir: string, options: { idleMs?: number } = {}) {
     this.#dir = dir;
+    this.#idleMs = options.idleMs ?? IDLE_MS;
   }
 
-  /** The team's database, opened once per process. */
-  instance(teamId: string): Promise<DuckDBInstance> {
+  /** Teams whose database is open now. */
+  get openTeams(): string[] {
+    return [...this.#open.keys()];
+  }
+
+  #store(teamId: string): OpenStore {
     if (!/^[0-9a-f-]{36}$/i.test(teamId)) throw new Error('Invalid team for a file store.');
     let hit = this.#open.get(teamId);
     if (!hit) {
       mkdirSync(this.#dir, { recursive: true });
-      hit = DuckDBInstance.create(join(this.#dir, `${teamId}.duckdb`), SANDBOX);
-      hit.catch(() => this.#open.delete(teamId));
-      this.#open.set(teamId, hit);
+      const instance = DuckDBInstance.create(join(this.#dir, `${teamId}.duckdb`), SANDBOX).then(async (db) => {
+        await dropLeftovers(db);
+        return db;
+      });
+      const entry: OpenStore = { instance, users: 0, lastUsed: Date.now() };
+      instance.catch(() => {
+        if (this.#open.get(teamId) === entry) this.#open.delete(teamId);
+      });
+      this.#open.set(teamId, entry);
+      hit = entry;
+      this.#sweeper ??= setInterval(() => this.#sweep(), Math.max(10, Math.min(60_000, this.#idleMs / 2))).unref();
     }
     return hit;
   }
 
-  async connect(teamId: string): Promise<DuckDBConnection> {
-    return (await this.instance(teamId)).connect();
+  /** Runs `fn` with a connection to the team's database, opened when needed and closed after. */
+  async use<T>(teamId: string, fn: (conn: DuckDBConnection) => Promise<T>): Promise<T> {
+    const entry = this.#store(teamId);
+    entry.users += 1;
+    try {
+      const conn = await (await entry.instance).connect();
+      try {
+        return await fn(conn);
+      } finally {
+        conn.closeSync();
+      }
+    } finally {
+      entry.users -= 1;
+      entry.lastUsed = Date.now();
+    }
+  }
+
+  /** Closes the databases nobody used for a while; the next use opens them again. */
+  #sweep(): void {
+    const now = Date.now();
+    for (const [teamId, entry] of this.#open) {
+      if (entry.users > 0 || now - entry.lastUsed < this.#idleMs) continue;
+      this.#open.delete(teamId);
+      void entry.instance.then((db) => db.closeSync()).catch(() => undefined);
+    }
+    if (!this.#open.size && this.#sweeper) {
+      clearInterval(this.#sweeper);
+      this.#sweeper = undefined;
+    }
   }
 
   async closeAll(): Promise<void> {
+    if (this.#sweeper) clearInterval(this.#sweeper);
+    this.#sweeper = undefined;
     const all = [...this.#open.values()];
     this.#open.clear();
-    for (const p of all) {
+    for (const entry of all) {
       try {
-        (await p).closeSync();
+        (await entry.instance).closeSync();
       } catch {
         // Already closed.
       }
@@ -65,119 +124,144 @@ export class FileStore {
   }
 }
 
+/** Staging tables left by an import that did not finish (the process stopped): they go when the store opens. */
+async function dropLeftovers(db: DuckDBInstance): Promise<void> {
+  const conn = await db.connect();
+  try {
+    const left = await conn.runAndReadAll(
+      `SELECT table_name FROM duckdb_tables() WHERE schema_name = 'main' AND starts_with(table_name, '${STAGING_PREFIX}')`,
+    );
+    for (const [name] of left.getRowsJson() as [string][]) {
+      await conn.run(`DROP TABLE IF EXISTS "${name.replace(/"/g, '""')}"`);
+    }
+  } finally {
+    conn.closeSync();
+  }
+}
+
 /** DuckDB's type for a placeholder written the platform's way ({from:Date}, {brands:Array(String)}). */
 export function duckType(type: string): string {
   const t = type.replace(/\s+/g, '');
-  const inner = /^(?:Nullable|LowCardinality)\((.*)\)$/.exec(t);
+  const inner = /^(?:Nullable|LowCardinality)\((.*)\)$/i.exec(t);
   if (inner) return duckType(inner[1]!);
-  const array = /^Array\((.*)\)$/.exec(t);
+  const array = /^Array\((.*)\)$/i.exec(t);
   if (array) return `${duckType(array[1]!)}[]`;
-  if (/^Date(32)?$/.test(t)) return 'DATE';
-  if (/^DateTime/.test(t)) return 'TIMESTAMP';
-  if (/^U?Int(8|16|32|64|128|256)$/.test(t)) return 'BIGINT';
-  if (/^(Float(32|64)|Decimal)/.test(t)) return 'DOUBLE';
-  if (/^Bool(ean)?$/.test(t)) return 'BOOLEAN';
+  if (/^Date(32)?$/i.test(t)) return 'DATE';
+  if (/^(DateTime|Timestamp)/i.test(t)) return 'TIMESTAMP';
+  if (/^(U?Int(8|16|32|64|128|256)?|Integer|BigInt|SmallInt|TinyInt)$/i.test(t)) return 'BIGINT';
+  if (/^(Float(32|64)?|Double|Real|Decimal)/i.test(t)) return 'DOUBLE';
+  if (/^Bool(ean)?$/i.test(t)) return 'BOOLEAN';
   return 'VARCHAR';
 }
 
-/** {name:Type} placeholders become typed DuckDB parameters ($name). Text inside quotes is left alone. */
+/**
+ * {name:Type} placeholders become typed DuckDB parameters ($name). Only a
+ * placeholder whose type is a value type is one: a struct literal such as
+ * {a: 1} or {a: x} stays as written, and so does text in strings and comments.
+ */
 export function translatePlaceholders(sql: string): string {
-  let out = '';
-  let i = 0;
-  while (i < sql.length) {
-    const ch = sql[i]!;
-    if (ch === "'" || ch === '"') {
-      const end = sql.indexOf(ch, i + 1);
-      const stop = end < 0 ? sql.length : end + 1;
-      out += sql.slice(i, stop);
-      i = stop;
-      continue;
-    }
-    if (ch === '-' && sql[i + 1] === '-') {
-      const end = sql.indexOf('\n', i);
-      const stop = end < 0 ? sql.length : end;
-      out += sql.slice(i, stop);
-      i = stop;
-      continue;
-    }
-    if (ch === '{') {
-      const m = /^\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*:\s*([^{}]+?)\s*\}/.exec(sql.slice(i));
-      if (m) {
-        out += `CAST($${m[1]} AS ${duckType(m[2]!)})`;
-        i += m[0].length;
-        continue;
-      }
-    }
-    out += ch;
-    i += 1;
-  }
-  return out;
+  return replacePlaceholders(sql, 'duckdb', (name, type) => `CAST($${name} AS ${duckType(type)})`);
 }
 
 const NUMERIC = /^(TINYINT|SMALLINT|INTEGER|BIGINT|HUGEINT|UTINYINT|USMALLINT|UINTEGER|UBIGINT|UHUGEINT|DECIMAL|FLOAT|DOUBLE)/;
 
-/** Numbers as numbers when they fit; everything else as DuckDB writes it in JSON (dates as 2026-11-01). */
+/** Numbers as numbers when they are exact; everything else as DuckDB writes it in JSON (dates as 2026-11-01). */
 function plain(value: unknown, type: string): unknown {
-  if (typeof value === 'string' && NUMERIC.test(type)) {
-    const n = Number(value);
-    return Number.isFinite(n) && (Math.abs(n) <= Number.MAX_SAFE_INTEGER || !/^-?\d+$/.test(value)) ? n : value;
-  }
-  return value;
+  if (typeof value !== 'string' || !NUMERIC.test(type)) return value;
+  const n = Number(value);
+  if (!Number.isFinite(n)) return value;
+  if (/^-?\d+$/.test(value)) return Number.isSafeInteger(n) ? n : value;
+  if (n === 0) return 0;
+  const scale = value.split('.')[1]?.length;
+  // A decimal becomes a number when the number reads back as the same digits.
+  return scale !== undefined && !/e/i.test(value) && scale <= 100 ? (n.toFixed(scale) === value ? n : value) : n;
 }
 
-/** Runs one read statement with a time limit, a row limit and a way to stop it. */
+/** DuckDB's message, without the "Parser Error: " kind in front, as an error the person can fix. */
+function asUserError(err: unknown): Error {
+  if (err instanceof UserError) return err;
+  return new UserError(err instanceof Error ? err.message.replace(/^[A-Za-z ]+Error: /, '') : String(err));
+}
+
+/** Runs one read statement with a time limit, a row and byte limit and a way to stop it. */
 async function runRead(conn: DuckDBConnection, sql: string, options: QueryOptions): Promise<QueryResult> {
   const started = Date.now();
-  const extracted = await conn.extractStatements(translatePlaceholders(sql));
-  if (extracted.count !== 1) throw new UserError('Send one statement at a time.');
-  const prepared = await extracted.prepare(0);
-  if (prepared.statementType !== StatementType.SELECT) {
-    throw new UserError('Only read queries are allowed (SELECT, WITH or FROM). Imported files cannot be changed with SQL.');
-  }
-  const params = options.params ?? {};
-  for (let i = 1; i <= prepared.parameterCount; i++) {
-    const name = prepared.parameterName(i);
-    const value = params[name];
-    if (value === undefined || value === null) prepared.bindNull(i);
-    else if (Array.isArray(value)) prepared.bindList(i, listValue(value.map(String)), LIST(VARCHAR));
-    else prepared.bindVarchar(i, String(value));
-  }
+  const maxBytes = options.maxBytes ?? RESULT_BYTES.dashboard;
+  if (options.signal?.aborted) throw new UserError('The query was cancelled.');
+  let timedOut = false;
   const stop = () => conn.interrupt();
-  const timer = setTimeout(stop, options.timeoutMs);
+  const timer = setTimeout(() => {
+    timedOut = true;
+    stop();
+  }, options.timeoutMs);
   options.signal?.addEventListener('abort', stop, { once: true });
+  let result: DuckDBResult | undefined;
   try {
-    const reader = await prepared.runAndReadUntil(options.maxRows + 1);
-    const names = reader.columnNames();
-    const types = reader.columnTypes().map((t) => t.toString());
-    const all = reader.getRowsJson() as unknown[][];
-    const rows = all.slice(0, options.maxRows).map((r) => r.map((v, i) => plain(v, types[i]!)));
-    return {
-      columns: names.map((name, i) => ({ name, type: types[i]! })),
-      rows,
-      truncated: all.length > options.maxRows,
-      elapsedMs: Date.now() - started,
-    };
+    // Parse and bind errors (an unknown column, a typo) are the person's to fix.
+    let prepared: DuckDBPreparedStatement;
+    try {
+      const extracted = await conn.extractStatements(translatePlaceholders(sql));
+      if (extracted.count !== 1) throw new UserError('Send one statement at a time.');
+      prepared = await extracted.prepare(0);
+    } catch (err) {
+      throw asUserError(err);
+    }
+    if (prepared.statementType !== StatementType.SELECT) {
+      throw new UserError('Only read queries are allowed (SELECT, WITH or FROM). Imported files cannot be changed with SQL.');
+    }
+    const params = options.params ?? {};
+    for (let i = 1; i <= prepared.parameterCount; i++) {
+      const name = prepared.parameterName(i);
+      const value = params[name];
+      if (value === undefined) {
+        throw new UserError(`The query needs a value for the parameter "${name}". Pass one in params for every {name:Type} placeholder.`, 'invalid', 'query.missing_param', {
+          p1: name,
+        });
+      }
+      if (value === null) prepared.bindNull(i);
+      else if (Array.isArray(value)) prepared.bindList(i, listValue(value.map(String)), LIST(VARCHAR));
+      else prepared.bindVarchar(i, String(value));
+    }
+    // Streamed, so only the rows kept are ever held: the rest of the result is never built.
+    result = await prepared.stream();
+    const names = result.columnNames();
+    const types = result.columnTypes().map((t) => t.toString());
+    const rows: unknown[][] = [];
+    let truncated = false;
+    let bytes = 0;
+    read: for await (const chunk of result.yieldRowsJson()) {
+      for (const row of chunk) {
+        const size = JSON.stringify(row).length + 1;
+        if (rows.length >= options.maxRows || bytes + size > maxBytes) {
+          truncated = true;
+          break read;
+        }
+        bytes += size;
+        rows.push(row.map((v, i) => plain(v, types[i]!)));
+      }
+    }
+    return { columns: names.map((name, i) => ({ name, type: types[i]! })), rows, truncated, elapsedMs: Date.now() - started };
   } catch (err) {
     if (options.signal?.aborted) throw new UserError('The query was cancelled.');
-    if (Date.now() - started >= options.timeoutMs) throw new UserError(`The query took longer than ${Math.round(options.timeoutMs / 1000)} s and was stopped.`);
-    throw new UserError(err instanceof Error ? err.message.replace(/^[A-Za-z ]+Error: /, '') : String(err));
+    if (timedOut) throw new UserError(`The query took longer than ${Math.round(options.timeoutMs / 1000)} s and was stopped.`);
+    throw asUserError(err);
   } finally {
     clearTimeout(timer);
     options.signal?.removeEventListener('abort', stop);
+    try {
+      result?.closeSync();
+    } catch {
+      // Already closed.
+    }
   }
 }
 
 /** A team's imported files, seen as one more connection with one database named "files". */
 export function fileConnector(store: FileStore, settings: ConnectionSettings): Connector {
   const teamId = settings.url.startsWith(FILES_URL_PREFIX) ? settings.url.slice(FILES_URL_PREFIX.length) : '';
-  const withConnection = async <T>(run: (conn: DuckDBConnection) => Promise<T>): Promise<T> => {
-    const conn = await store.connect(teamId);
-    try {
-      return await run(conn);
-    } finally {
-      conn.closeSync();
-    }
-  };
+  const gate = new Gate(settings.maxConcurrent);
+  const withConnection = <T>(run: (conn: DuckDBConnection) => Promise<T>, signal?: AbortSignal): Promise<T> =>
+    gate.run(() => store.use(teamId, run), signal);
   return {
     dialect: 'duckdb',
     async listDatabases() {
@@ -207,14 +291,23 @@ export function fileConnector(store: FileStore, settings: ConnectionSettings): C
         return (r.getRowsJson() as [string, string, string | null][]).map(([name, type, comment]) => ({ name, type, ...(comment ? { comment } : {}) }));
       });
     },
-    async sampleRows(_database, table, n) {
-      return withConnection((conn) => runRead(conn, `SELECT * FROM "${table.replace(/"/g, '""')}"`, { maxRows: n, timeoutMs: settings.timeoutMs }));
+    async sampleRows(_database, table, n, options = {}) {
+      return withConnection(
+        (conn) =>
+          runRead(conn, `SELECT * FROM "${table.replace(/"/g, '""')}"`, {
+            maxRows: n,
+            timeoutMs: settings.timeoutMs,
+            ...(options.maxBytes ? { maxBytes: options.maxBytes } : {}),
+            ...(options.signal ? { signal: options.signal } : {}),
+          }),
+        options.signal,
+      );
     },
     async query(sql, options) {
-      return withConnection((conn) => runRead(conn, sql, options));
+      return withConnection((conn) => runRead(conn, sql, options), options.signal);
     },
     async close() {
-      // The store keeps the database open for the whole process.
+      // The store keeps each team's database open while it is in use.
     },
   };
 }
