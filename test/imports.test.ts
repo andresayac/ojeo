@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DuckDBInstance } from '@duckdb/node-api';
@@ -7,6 +7,7 @@ import { authenticate, type Principal } from '../src/auth.js';
 import { FileStore, fileConnector, translatePlaceholders } from '../src/connectors/files.js';
 import { isUserError } from '../src/errors.js';
 import { columnKind, deleteImport, importTable, listImports, parseCsv, readTable } from '../src/imports.js';
+import { PluginRegistry } from '../src/plugins.js';
 import { loadSample } from '../src/sample.js';
 import { Workspace } from '../src/workspace.js';
 import { excelDate, plainNumber, readFirstSheet } from '../src/xlsx.js';
@@ -240,5 +241,43 @@ describe('the team file store', () => {
     await loadSample(world.services, eva, new Date('2027-03-11T12:00:00Z'));
     const channels = (await ws.listDatasets({ name: 'sample_channels' })).datasets[0]!;
     expect(channels.description).toBe('Our own channels.');
+  });
+});
+
+describe('plugins', () => {
+  const manifest = (name: string, tag: string, entry = 'index.js') =>
+    JSON.stringify({
+      name,
+      version: '1.0.0',
+      title: name,
+      description: `The ${name} plugin.`,
+      entry,
+      components: [{ tag, title: tag, description: 'A component.', attributes: {}, example: `<${tag}></${tag}>` }],
+    });
+  const plugin = (dir: string, name: string, tag: string, entry?: string) => {
+    mkdirSync(join(dir, name));
+    writeFileSync(join(dir, name, 'plugin.json'), manifest(name, tag, entry));
+    writeFileSync(join(dir, name, 'index.js'), '');
+  };
+
+  it('loads core first, keeps entries inside their folder and skips folders it cannot read', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'platform-plugins-'));
+    plugin(dir, 'core', 'pt-kpi');
+    plugin(dir, 'aaa', 'pt-kpi');
+    plugin(dir, 'escape', 'pt-escape', '../core/index.js');
+    plugin(dir, 'fine', 'pt-fine');
+    let linked = true;
+    try {
+      symlinkSync(join(dir, 'missing'), join(dir, 'dangling'), 'dir');
+    } catch {
+      linked = false; // Creating links needs a privilege on some Windows machines.
+    }
+    const log: string[] = [];
+    const registry = PluginRegistry.load(dir, (m) => log.push(m));
+    expect(registry.components([]).get('pt-kpi')?.plugin).toBe('core');
+    expect(registry.list().map((p) => p.name).sort()).toEqual(['core', 'fine']);
+    expect(log.join('\n')).toMatch(/"aaa" skipped: component pt-kpi already defined/);
+    expect(log.join('\n')).toMatch(/"escape" skipped: entry file \.\.\/core\/index\.js must be inside/);
+    if (linked) expect(log.join('\n')).toMatch(/"dangling" skipped/);
   });
 });
