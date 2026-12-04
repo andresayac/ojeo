@@ -217,6 +217,10 @@ const MESSAGES: Record<string, Record<string, string>> = {
     'drill.hint': 'Show the rows behind this figure',
     'component.missing': 'The component <{tag}> is not available.',
     'component.failed': 'This component failed to draw: {message}',
+    'snapshot.empty': 'Nothing is drawn yet.',
+    'snapshot.tooBig': 'This page has too many parts ({n}) to save as an image. Save it as PDF, or download its data as CSV.',
+    'snapshot.tooTall': 'This page is too long to save as an image. Save it as PDF.',
+    'snapshot.noCanvas': 'The browser cannot draw the image.',
   },
   es: {
     'data.empty': 'No hay datos para esta selección.',
@@ -272,6 +276,10 @@ const MESSAGES: Record<string, Record<string, string>> = {
     'drill.hint': 'Ver las filas que hay detrás de esta cifra',
     'component.missing': 'El componente <{tag}> no está disponible.',
     'component.failed': 'Este componente no se pudo dibujar: {message}',
+    'snapshot.empty': 'Todavía no hay nada dibujado.',
+    'snapshot.tooBig': 'Esta página tiene demasiadas partes ({n}) para guardarla como imagen. Guárdala como PDF o descarga sus datos en CSV.',
+    'snapshot.tooTall': 'Esta página es demasiado larga para guardarla como imagen. Guárdala como PDF.',
+    'snapshot.noCanvas': 'El navegador no puede dibujar la imagen.',
   },
 };
 
@@ -486,25 +494,60 @@ function fillNodes(text: string, scope: Scope): Node[] {
 function bindingCurrencies(path: string[], scope: Scope, aggregated: string | undefined): string[] {
   const [head, column] = path as [string, string];
   const row = scope.get(head);
-  if (row) return currencyCodes([row], column);
+  if (row) return codesOf(row, column);
   const table = tables.get(head);
   if (!table || table.error) return [];
-  return currencyCodes(aggregated === head ? table.rows : table.rows.slice(0, 1), column);
+  const rows = aggregated === head ? table.rows : table.rows[0];
+  return rows ? codesOf(rows, column) : [];
 }
 
-/** The currencies of a component's money format over some rows. */
-function formatCurrencies(spec: FormatSpec | null, rows: Record<string, unknown>[]): string[] {
+type Row = Record<string, unknown>;
+
+/** Formats as parsed, by their text: a table formats every cell with the same few. */
+const specs = new Map<string, FormatSpec | null>();
+
+function specOf(format: unknown): FormatSpec | null {
+  if (typeof format !== 'string' || !format) return null;
+  let spec = specs.get(format);
+  if (spec === undefined) {
+    spec = parseFormatSpec(format);
+    if (specs.size >= 1000) specs.clear();
+    specs.set(format, spec);
+  }
+  return spec;
+}
+
+/**
+ * The currency codes in a column of some rows (or of one row), worked out once
+ * per rows array: checking a code builds an Intl.NumberFormat, and a money
+ * column would otherwise check every row each time a cell is formatted.
+ */
+let codeCache = new WeakMap<object, Map<string, string[]>>();
+
+function codesOf(rows: Row | Row[], column: string): string[] {
+  let byColumn = codeCache.get(rows);
+  if (!byColumn) codeCache.set(rows, (byColumn = new Map()));
+  let codes = byColumn.get(column);
+  if (!codes) {
+    codes = currencyCodes(Array.isArray(rows) ? rows : [rows], column);
+    byColumn.set(column, codes);
+  }
+  return codes;
+}
+
+/** The currencies of a component's money format over some rows (or one row). Not to be changed: it may be cached. */
+function formatCurrencies(spec: FormatSpec | null, rows: Row | Row[] | undefined): readonly string[] {
   if (!spec || !MONEY_FORMATS.includes(spec.format)) return [];
   if (!spec.currency) return [currency];
   if ('code' in spec.currency) return [spec.currency.code];
-  const codes = currencyCodes(rows, spec.currency.path.at(-1)!);
+  const codes = rows ? codesOf(rows, spec.currency.path.at(-1)!) : [];
   return codes.length ? codes : [currency];
 }
 
-function componentFormat(value: unknown, format: string | undefined, rows?: Record<string, unknown> | Record<string, unknown>[]): string {
-  const spec = format ? parseFormatSpec(format) : null;
+function componentFormat(value: unknown, format: string | undefined, rows?: Row | Row[]): string {
+  const spec = specOf(format);
   if (!spec) return formatValue(value, undefined, locale, currency);
-  const codes = formatCurrencies(spec, Array.isArray(rows) ? rows : rows ? [rows] : []);
+  const codes = formatCurrencies(spec, rows);
   if (codes.length > 1) return translate('money.mixed');
   return formatValue(value, spec.format, locale, codes[0] ?? currency);
 }
@@ -694,9 +737,9 @@ function drawComponent(el: HTMLElement, theme: Theme) {
     toNumber,
     aggregate: (values, fn) => aggregate(Array.isArray(values) ? values : [], fn && isAggregate(fn) ? fn : 'first'),
     format: componentFormat,
-    currencies: (format, rows) => formatCurrencies(format ? parseFormatSpec(format) : null, rows),
+    currencies: (format, rows) => formatCurrencies(specOf(format), rows).slice(),
     resolveFormat: (format, rows) => {
-      const spec = format ? parseFormatSpec(format) : null;
+      const spec = specOf(format);
       if (!spec || !MONEY_FORMATS.includes(spec.format)) return format;
       const codes = formatCurrencies(spec, rows);
       return codes.length > 1 ? null : `${spec.format}:${codes[0] ?? currency}`;
@@ -1402,6 +1445,7 @@ function render(msg: RenderMessage) {
   filters = msg.filters ?? {};
   tables = new Map(Object.entries(msg.data ?? {}).map(([k, v]) => [k, toTable(v)]));
   kinds = new WeakMap();
+  codeCache = new WeakMap();
   rowSource = new WeakMap();
   for (const [name, table] of tables) for (const row of table.rows) rowSource.set(row, name);
   drawnRows = new WeakMap();
@@ -1464,34 +1508,123 @@ function render(msg: RenderMessage) {
   if (changed) toParent({ type: 'focus', top: changed.getBoundingClientRect().top + window.scrollY });
 }
 
+/** The image copies the style of every element: past these, it is refused with a reason rather than left to fail. */
+const SNAPSHOT_MAX_ELEMENTS = 20_000;
+/** Browsers do not draw a canvas much taller than this. */
+const SNAPSHOT_MAX_SIDE = 32_000;
+const SVG_NS = 'http://www.w3.org/2000/svg';
+
+/** Properties every browser passes from an element to its children: a child that has its parent's value needs none of its own. */
+const INHERITED = new Set([
+  'color', 'font-family', 'font-size', 'font-style', 'font-weight', 'font-stretch', 'font-variant', 'font-variant-ligatures',
+  'font-variant-caps', 'font-variant-numeric', 'font-variant-east-asian', 'font-variant-alternates', 'font-variant-position',
+  'font-feature-settings', 'font-kerning', 'font-optical-sizing', 'font-variation-settings', 'font-size-adjust', 'font-palette',
+  'font-synthesis', 'font-synthesis-weight', 'font-synthesis-style', 'font-synthesis-small-caps', 'line-height', 'letter-spacing',
+  'word-spacing', 'text-align', 'text-align-last', 'text-indent', 'text-transform', 'text-rendering', 'text-shadow', 'white-space',
+  'white-space-collapse', 'text-wrap', 'text-wrap-mode', 'text-wrap-style', 'word-break', 'overflow-wrap', 'word-wrap', 'hyphens',
+  'line-break', 'direction', 'writing-mode', 'text-orientation', 'visibility', 'cursor', 'pointer-events', 'caret-color',
+  'accent-color', 'color-scheme', 'list-style-type', 'list-style-position', 'list-style-image', 'border-collapse', 'border-spacing',
+  'caption-side', 'empty-cells', 'quotes', 'tab-size', 'orphans', 'widows', 'image-rendering', 'print-color-adjust',
+  '-webkit-print-color-adjust', '-webkit-font-smoothing', '-webkit-text-fill-color', '-webkit-text-stroke-color',
+  '-webkit-text-stroke-width', '-webkit-locale', 'text-underline-position', 'text-decoration-skip-ink', 'text-emphasis-color',
+  'text-emphasis-position', 'text-emphasis-style', 'ruby-position', 'paint-order', 'fill', 'fill-opacity', 'fill-rule', 'stroke',
+  'stroke-width', 'stroke-opacity', 'stroke-dasharray', 'stroke-dashoffset', 'stroke-linecap', 'stroke-linejoin',
+  'stroke-miterlimit', 'text-anchor', 'clip-rule', 'color-interpolation', 'color-interpolation-filters', 'shape-rendering',
+  'marker-start', 'marker-mid', 'marker-end',
+]);
+
 /**
- * The page as a PNG image: a copy of it with every computed style written in,
+ * What each tag looks like with none of the page's styles: elements in a shadow
+ * root (the page's style sheet does not reach it) under a host that resets
+ * what they inherit, as the image's own document will.
+ */
+function styleBaselines() {
+  const host = document.createElement('div');
+  host.style.cssText = 'all: initial; position: absolute; left: -100000px; top: 0; width: 1000px;';
+  const root = host.attachShadow({ mode: 'open' });
+  const svg = document.createElementNS(SVG_NS, 'svg');
+  root.appendChild(svg);
+  document.body.appendChild(host);
+  const known = new Map<string, CSSStyleDeclaration>();
+  return {
+    of(el: Element): CSSStyleDeclaration {
+      const inSvg = el.namespaceURI === SVG_NS;
+      const key = `${inSvg ? 'svg:' : ''}${el.localName}`;
+      let css = known.get(key);
+      if (!css) {
+        const probe = inSvg ? document.createElementNS(SVG_NS, el.localName) : document.createElement(el.localName);
+        (inSvg && el.localName !== 'svg' ? svg : root).appendChild(probe);
+        css = getComputedStyle(probe);
+        known.set(key, css);
+      }
+      return css;
+    },
+    remove: () => host.remove(),
+  };
+}
+
+type Baselines = ReturnType<typeof styleBaselines>;
+
+/**
+ * Writes the properties the copy would not get by itself: those that differ from
+ * what it inherits (for inherited ones) or from its tag's plain look (for the rest).
+ * Writing all of them, on every element, made the image too heavy to draw.
+ */
+function writeStyles(css: CSSStyleDeclaration, to: CSSStyleDeclaration, base: CSSStyleDeclaration, parent: CSSStyleDeclaration | null) {
+  for (let i = 0; i < css.length; i++) {
+    const prop = css.item(i);
+    if (prop === 'content') continue;
+    const value = css.getPropertyValue(prop);
+    const inherits = parent ? parent.getPropertyValue(prop) : base.getPropertyValue(prop);
+    if (INHERITED.has(prop) ? value === inherits : value === inherits && value === base.getPropertyValue(prop)) continue;
+    to.setProperty(prop, value);
+  }
+}
+
+function copyStyles(from: Element, to: Element, parent: CSSStyleDeclaration | null, baselines: Baselines) {
+  const css = getComputedStyle(from);
+  const style = (to as HTMLElement | SVGElement).style;
+  if (style) writeStyles(css, style, baselines.of(from), parent);
+  for (let i = 0; i < from.children.length; i++) {
+    const b = to.children[i];
+    if (b) copyStyles(from.children[i]!, b, css, baselines);
+  }
+  // Text the style sheet adds (the warning sign before a note) is not in the page: the copy gets it as text.
+  if (!(from instanceof HTMLElement)) return;
+  for (const which of ['::before', '::after'] as const) {
+    const pseudo = getComputedStyle(from, which);
+    const m = /^"((?:[^"\\]|\\.)*)"/.exec(pseudo.content);
+    if (!m) continue;
+    const span = document.createElement('span');
+    span.textContent = m[1]!.replace(/\\(.)/g, '$1');
+    writeStyles(pseudo, span.style, baselines.of(span), css);
+    if (which === '::before') to.insertBefore(span, to.firstChild);
+    else to.appendChild(span);
+  }
+}
+
+/**
+ * The page as a PNG image: a copy of it with its computed styles written in,
  * drawn through an SVG on a canvas. Nothing leaves the frame but the image.
  * The frame cannot load anything, so text uses the system's fonts.
  */
 async function snapshot(): Promise<string> {
   const page = document.querySelector<HTMLElement>('.pt-page');
-  if (!page) throw new Error('Nothing is drawn yet.');
+  if (!page) throw new Error(translate('snapshot.empty'));
+  // Too much to copy: a clear refusal instead of a frozen tab or a blank image.
+  const count = page.getElementsByTagName('*').length + 1;
+  if (count > SNAPSHOT_MAX_ELEMENTS) throw new Error(translate('snapshot.tooBig', { n: formatValue(count, 'int', locale) }));
   const width = Math.ceil(document.documentElement.clientWidth);
   const height = contentHeight();
+  if (height > SNAPSHOT_MAX_SIDE || width > SNAPSHOT_MAX_SIDE) throw new Error(translate('snapshot.tooTall'));
   const clone = page.cloneNode(true) as HTMLElement;
-  const copyStyles = (from: Element, to: Element) => {
-    const css = getComputedStyle(from);
-    const style = (to as HTMLElement | SVGElement).style;
-    if (style) {
-      for (let i = 0; i < css.length; i++) {
-        const prop = css.item(i);
-        style.setProperty(prop, css.getPropertyValue(prop), css.getPropertyPriority(prop));
-      }
-    }
-    // Controls only for the screen (selection boxes, edit bars) are left out of the image.
-    for (let i = 0; i < from.children.length; i++) {
-      const a = from.children[i]!;
-      const b = to.children[i];
-      if (b) copyStyles(a, b);
-    }
-  };
-  copyStyles(page, clone);
+  const baselines = styleBaselines();
+  try {
+    copyStyles(page, clone, null, baselines);
+  } finally {
+    baselines.remove();
+  }
+  // Controls only for the screen (selection boxes, edit bars) are left out of the image.
   clone.querySelectorAll('.pt-select-hover, .pt-select-select, .pt-edit-bar, .pt-drop-line').forEach((n) => n.remove());
   const background = getComputedStyle(document.body).backgroundColor;
   const xml = new XMLSerializer().serializeToString(clone);
@@ -1509,7 +1642,7 @@ async function snapshot(): Promise<string> {
   canvas.width = Math.round(width * scale);
   canvas.height = Math.round(height * scale);
   const ctx = canvas.getContext('2d');
-  if (!ctx) throw new Error('The browser cannot draw the image.');
+  if (!ctx) throw new Error(translate('snapshot.noCanvas'));
   ctx.fillStyle = background;
   ctx.fillRect(0, 0, canvas.width, canvas.height);
   ctx.scale(scale, scale);
