@@ -139,10 +139,10 @@ describe('validation of tabs, detail lists and comparisons', () => {
 
   it('knows which data each tab needs', () => {
     const doc = validateDashboard(good(), ctx).doc!;
-    expect([...sourcesForTab(doc, 'funnel')!].sort()).toEqual(['campaigns']);
-    expect([...sourcesForTab(doc, 'google')!].sort()).toEqual(['google']);
-    expect([...sourcesForTab(doc, 'unknown')!]).toEqual(['campaigns']);
-    expect(sourcesForTab({ ...doc, tabs: undefined }, 'google')).toBeNull();
+    expect([...sourcesForTab(doc, 'funnel', ctx.components)!].sort()).toEqual(['campaigns']);
+    expect([...sourcesForTab(doc, 'google', ctx.components)!].sort()).toEqual(['google']);
+    expect([...sourcesForTab(doc, 'unknown', ctx.components)!]).toEqual(['campaigns']);
+    expect(sourcesForTab({ ...doc, tabs: undefined }, 'google', ctx.components)).toBeNull();
   });
 });
 

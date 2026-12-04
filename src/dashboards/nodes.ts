@@ -17,34 +17,41 @@ interface Numbered {
   block: Element | null;
 }
 
+/** Every element in document order, with its block. Without recursion, so a deeply nested page cannot overflow the stack. */
 function numbered(html: string): Numbered[] {
   const dom = parseDocument(html, { withStartIndices: true, withEndIndices: true, lowerCaseTags: true, lowerCaseAttributeNames: true });
   const out: Numbered[] = [];
-  const walk = (nodes: ChildNode[], block: Element | null) => {
-    for (const node of nodes) {
-      if (!isTag(node)) continue;
-      const own = block ?? (node.name === 'section' && node.attribs['data-block'] !== undefined ? node : null);
-      out.push({ element: node, block: own });
-      walk(node.children, own);
+  const stack: { nodes: ChildNode[]; i: number; block: Element | null }[] = [{ nodes: dom.children, i: 0, block: null }];
+  while (stack.length) {
+    const top = stack.at(-1)!;
+    const node = top.nodes[top.i++];
+    if (!node) {
+      stack.pop();
+      continue;
     }
-  };
-  walk(dom.children, null);
+    if (!isTag(node)) continue;
+    const own = top.block ?? (node.name === 'section' && node.attribs['data-block'] !== undefined ? node : null);
+    out.push({ element: node, block: own });
+    if (node.children.length) stack.push({ nodes: node.children, i: 0, block: own });
+  }
   return out;
 }
 
-/** The page with data-pt-node="n" in every start tag, n counted in document order from 0. */
+/** The page with data-pt-node="n" in every start tag, n counted in document order from 0. Built in one pass. */
 export function numberNodes(html: string): string {
-  const inserts: { at: number; text: string }[] = [];
+  const parts: string[] = [];
+  let from = 0;
   numbered(html).forEach(({ element }, n) => {
     if (element.startIndex === null) return;
     // Right after "<tagname", whatever the case it was written in.
     const at = element.startIndex + 1 + element.name.length;
     if (html.slice(element.startIndex + 1, at).toLowerCase() !== element.name) return;
-    inserts.push({ at, text: ` ${NODE_ATTRIBUTE}="${n}"` });
+    // Start tags come in document order, so each insertion point is after the previous one.
+    parts.push(html.slice(from, at), ` ${NODE_ATTRIBUTE}="${n}"`);
+    from = at;
   });
-  let out = html;
-  for (const { at, text } of inserts.reverse()) out = out.slice(0, at) + text + out.slice(at);
-  return out;
+  parts.push(html.slice(from));
+  return parts.join('');
 }
 
 export interface NodeInfo {

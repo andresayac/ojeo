@@ -1,9 +1,14 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { resolve } from 'node:path';
 import type { Hono } from 'hono';
 import { createApp } from '../src/app.js';
 import { authenticate, type Principal } from '../src/auth.js';
 import type { Db } from '../src/db.js';
 import { Dashboards } from '../src/dashboards/service.js';
+import { numberNodes } from '../src/dashboards/nodes.js';
+import { sourcesForTab, validateDashboard, type DashboardDoc, type ValidationContext } from '../src/dashboards/validate.js';
+import type { ParamDef } from '../src/params.js';
+import { PluginRegistry } from '../src/plugins.js';
 import { Workspace } from '../src/workspace.js';
 import { buildWorld, DATASET, PASSWORD, sampleDashboard, type World } from './helpers.js';
 
@@ -176,5 +181,140 @@ describe('undoing the assistant', () => {
     await expect(boards().revert('sales', 1, base)).rejects.toMatchObject({ code: 'dashboard.stale' });
     const ok = await boards().revert('sales', 1, base + 1);
     expect(ok.version).toBe(base + 2);
+  });
+});
+
+describe('what the validator lets through', () => {
+  const plugins = PluginRegistry.load(resolve('plugins'), () => undefined);
+  const ctx: ValidationContext = {
+    datasets: new Map([
+      [
+        'sales_by_campaign',
+        {
+          columns: ['campaign', 'sales', 'currency'].map((name) => ({ name, type: 'String' })),
+          parameters: [{ name: 'from', type: 'date', default: '2026-11-01' }] as ParamDef[],
+        },
+      ],
+      ['needs_a_value', { columns: [{ name: 'n', type: 'UInt64' }], parameters: [{ name: 'region', type: 'string' }] as ParamDef[] }],
+    ]),
+    components: plugins.components([]),
+  };
+  const check = (doc: Record<string, unknown>) => validateDashboard({ ...sampleDashboard(), ...doc }, ctx);
+  const page = (inner: string) => `<section data-block="Summary">${inner}</section>`;
+
+  it('refuses "custom" as the default of a date filter', () => {
+    const r = check({ filters: [{ name: 'period', type: 'date_range', default: 'custom' }] });
+    expect(r.ok).toBe(false);
+    expect(r.errors.join('\n')).toMatch(/filters\.0\.default/);
+  });
+
+  it('refuses markup that a browser reads differently: CDATA, "<!" and "<?"', () => {
+    const ghost = '<section data-block="Ghost" style="position:fixed;inset:0">';
+    for (const html of [
+      page(`<p>x</p><![CDATA[>${ghost}]]>`),
+      page('<!x><p>x</p>'),
+      page('<?php echo 1 ?><p>x</p>'),
+      page('<!DOCTYPE html><p>x</p>'),
+      `<![CDATA[>${ghost}]]>${page('<p>x</p>')}`,
+      page(`<pt-kpi label="Sales" data="sales" value="sales" aggregate="sum"><![CDATA[>${ghost}]]></pt-kpi>`),
+    ]) {
+      expect(check({ html }).errors.join('\n'), html).toMatch(/Only <!-- comments --> may appear/);
+    }
+    expect(check({ html: page('<!-- a note --><p>{{sales.sales|sum}}</p>') }).errors).toEqual([]);
+  });
+
+  it('caps the data sources and detail lists of a page and the length of their names', () => {
+    const many = Object.fromEntries(Array.from({ length: 31 }, (_, i) => [`s${i}`, { dataset: 'sales_by_campaign' }]));
+    expect(check({ data: many }).errors.join('\n')).toMatch(/At most 30 data sources/);
+    const drills = Object.fromEntries(Array.from({ length: 31 }, (_, i) => [`d${i}`, { dataset: 'sales_by_campaign', inputs: [] }]));
+    expect(check({ drill: drills }).errors.join('\n')).toMatch(/At most 30 detail lists/);
+    expect(check({ data: { ['x'.repeat(61)]: { dataset: 'sales_by_campaign' } } }).ok).toBe(false);
+  });
+
+  it('reports a dataset parameter that has no default and gets no value', () => {
+    const r = check({ data: { ...sampleDashboard().data, n: { dataset: 'needs_a_value' } }, html: `${sampleDashboard().html}<section data-block="N"><p>{{n.n|sum}}</p></section>` });
+    expect(r.errors.join('\n')).toMatch(/needs parameter "region", which has no default/);
+    const bound = check({ data: { ...sampleDashboard().data, n: { dataset: 'needs_a_value', params: { region: 'north' } } }, html: `${sampleDashboard().html}<section data-block="N"><p>{{n.n|sum}}</p></section>` });
+    expect(bound.errors).toEqual([]);
+  });
+
+  it('quotes long offending values shortened', () => {
+    const long = `r.${'x'.repeat(500)} > 1`;
+    const errors = check({ html: page(`<p data-if="${long}">x</p>`) }).errors;
+    expect(errors.length).toBeGreaterThan(0);
+    for (const e of errors) expect(e.length).toBeLessThan(400);
+  });
+
+  it('says when elements nest too deep instead of failing', () => {
+    const r = check({ html: page(`${'<div>'.repeat(5000)}x${'</div>'.repeat(5000)}`) });
+    expect(r.errors).toEqual(['Block "Summary": Elements are nested more than 100 levels deep. Use fewer levels.']);
+  });
+
+  it('ignores names that only Object has', () => {
+    expect(check({ html: page('<pt-kpi label="Sales" data="sales" value="sales" constructor="x"></pt-kpi>') }).errors.join('\n')).toMatch(/has no attribute "constructor"/);
+    expect(check({ html: '<section data-block="A" data-width="constructor"><p>x</p></section>' }).errors.join('\n')).toMatch(/data-width must be one of/);
+  });
+
+  it('loads on each tab the sources it reads, however it reads them', () => {
+    const doc = check({
+      tabs: [
+        { id: 'one', label: 'One' },
+        { id: 'two', label: 'Two' },
+      ],
+      data: {
+        sales: { dataset: 'sales_by_campaign', params: { from: '{{filters.period.from}}' } },
+        flags: { dataset: 'sales_by_campaign' },
+        rates: { dataset: 'sales_by_campaign' },
+        other: { dataset: 'sales_by_campaign' },
+      },
+      html: [
+        // Only in a condition, in an attribute without quotes, and as the currency of a figure.
+        '<section data-block="A" data-tab="one"><p data-if="flags.sales > 0">On</p><pt-table data=sales></pt-table><p>{{sales.sales|money:rates.currency}}</p></section>',
+        '<section data-block="B" data-tab="two"><p>{{other.sales|sum}}</p></section>',
+      ].join('\n'),
+    });
+    expect(doc.errors).toEqual([]);
+    expect([...sourcesForTab(doc.doc!, 'one', ctx.components)!].sort()).toEqual(['flags', 'rates', 'sales']);
+    expect([...sourcesForTab(doc.doc!, 'two', ctx.components)!]).toEqual(['other']);
+  });
+});
+
+describe('reading a page with names from the request', () => {
+  it('opens a page saved with "custom" as a default on the last 30 days', async () => {
+    const d = (await world.db.query<{ id: string }>("SELECT id FROM dashboards WHERE slug = 'sales'"))[0]!;
+    const current = await boards().get('sales', 'draft');
+    const doc: DashboardDoc = { ...current.doc, filters: [{ name: 'period', type: 'date_range', default: 'custom' as never }] };
+    // Saved before "custom" was refused: written straight to the database.
+    await world.db.query('UPDATE dashboard_versions SET doc = $3 WHERE dashboard_id = $1 AND version = $2', [d.id, current.version.number, JSON.stringify(doc)]);
+    const r = await boards().data('sales', 'draft', {});
+    expect((r.filters['period'] as { preset: string }).preset).toBe('last_30_days');
+    await world.db.query('UPDATE dashboard_versions SET doc = $3 WHERE dashboard_id = $1 AND version = $2', [d.id, current.version.number, JSON.stringify(current.doc)]);
+  });
+
+  it('never takes a data source, detail list or filter value from Object', async () => {
+    await expect(boards().sourceRows('sales', 'draft', {}, 'constructor')).rejects.toMatchObject({ code: 'dashboard.no_source' });
+    await expect(boards().sourceInfo('sales', 'draft', 'constructor')).rejects.toMatchObject({ code: 'dashboard.no_source' });
+    await expect(boards().drill('sales', 'draft', {}, 'constructor', {})).rejects.toMatchObject({ code: 'dashboard.no_drill' });
+    const list = { ...sampleDashboard(), filters: [{ name: 'constructor', type: 'list', options: { data: 'sales', column: 'campaign' } }] } as unknown as DashboardDoc;
+    const filters = await boards().resolveFilters(list, {});
+    expect(filters['constructor']).toEqual([]);
+  });
+});
+
+describe('numbering the page for the frame', () => {
+  it('numbers every element in one pass, whatever the case of its tag', () => {
+    const html = '<section data-block="A"><P>x</P><div><span>y</span></div></section>';
+    expect(numberNodes(html)).toBe(
+      '<section data-pt-node="0" data-block="A"><P data-pt-node="1">x</P><div data-pt-node="2"><span data-pt-node="3">y</span></div></section>',
+    );
+  });
+
+  it('numbers a large page quickly', () => {
+    const rows = Array.from({ length: 4000 }, (_, i) => `<tr><td>a${i}</td><td>b</td><td>c</td><td>d</td><td>e</td><td>f</td></tr>`).join('');
+    const started = performance.now();
+    const out = numberNodes(`<section data-block="Big"><table>${rows}</table></section>`);
+    // About 2.9 s when it rebuilt the page once per element; tens of milliseconds in one pass.
+    expect(performance.now() - started).toBeLessThan(1_000);
+    expect(out).toContain('data-pt-node="28001"');
   });
 });

@@ -26,6 +26,11 @@ function isUniqueViolation(err: unknown): boolean {
 function nameTaken(name: string): UserError {
   return new UserError(`The name "${name}" is already used in this team. Choose another one.`, 'invalid', 'dashboard.name_taken', { p1: name });
 }
+
+/** An entry of a page's data sources or detail lists by a name from a request: its own entries only, never Object's. */
+function ownEntry<T>(record: Record<string, T> | undefined, name: string): T | undefined {
+  return record && Object.hasOwn(record, name) ? record[name] : undefined;
+}
 import {
   PARAM_FILTER_REF,
   sourcesForTab,
@@ -392,7 +397,8 @@ export class Dashboards {
   /** Data sources after adding or replacing some by name; null removes one. */
   #mergeData(data: DashboardDoc['data'], changes: Record<string, Record<string, unknown> | null> | undefined): DashboardDoc['data'] {
     if (!changes) return data;
-    const merged: Record<string, unknown> = { ...(data ?? {}) };
+    // Without a prototype, a name such as "__proto__" is a key like any other.
+    const merged: Record<string, unknown> = Object.assign(Object.create(null) as Record<string, unknown>, data ?? {});
     for (const [source, entry] of Object.entries(changes)) {
       if (entry === null) delete merged[source];
       else merged[source] = entry;
@@ -495,7 +501,7 @@ export class Dashboards {
 
   async sourceInfo(slug: string, kind: VersionRef | undefined, source: string) {
     const dashboard = await this.get(slug, kind);
-    const entry = dashboard.doc.data?.[source];
+    const entry = ownEntry(dashboard.doc.data, source);
     if (!entry) throw new UserError(`This dashboard has no data source "${source}".`, 'not_found', 'dashboard.no_source', { p1: source });
     const dataset = (await this.#ws.listDatasets({ name: entry.dataset }).catch(() => null))?.datasets[0];
     return {
@@ -712,26 +718,29 @@ export class Dashboards {
   async resolveFilters(doc: DashboardDoc, values: FilterValues): Promise<Record<string, DateRange | string[]>> {
     // "Today" where the team works.
     const today = todayIn((await teamRegion(this.#s, this.#who.teamId)).timeZone);
-    const out: Record<string, DateRange | string[]> = {};
+    // Names come from the page and values from the address: only their own entries count, never Object's.
+    const out: Record<string, DateRange | string[]> = Object.create(null);
+    const own = (key: string) => (Object.hasOwn(values, key) ? values[key] : undefined);
     const first = (key: string) => {
-      const v = values[key];
+      const v = own(key);
       return Array.isArray(v) ? v[0] : v;
     };
     for (const f of doc.filters ?? []) {
       if (f.type === 'list') {
-        const v = values[f.name];
-        out[f.name] = (Array.isArray(v) ? v : v ? [v] : []).filter((x) => x !== '').slice(0, 200);
+        const v = own(f.name);
+        out[f.name] = (Array.isArray(v) ? v : typeof v === 'string' && v ? [v] : []).filter((x) => typeof x === 'string' && x !== '').slice(0, 200);
         continue;
       }
+      // A page saved with "custom" as its default (no longer accepted) still opens, on the last 30 days.
+      const fallback: DatePreset = f.default && f.default !== ('custom' as DatePreset) ? f.default : 'last_30_days';
       const requested = first(f.name);
-      const preset: DatePreset =
-        requested && (DATE_PRESETS as readonly string[]).includes(requested) ? (requested as DatePreset) : (f.default ?? 'last_30_days');
+      const preset: DatePreset = typeof requested === 'string' && (DATE_PRESETS as readonly string[]).includes(requested) ? (requested as DatePreset) : fallback;
       const from = first(`${f.name}.from`);
       const to = first(`${f.name}.to`);
       out[f.name] =
         preset === 'custom' && isIsoDate(from) && isIsoDate(to)
           ? resolveDateRange('custom', today, { from, to }, f.compare)
-          : resolveDateRange(preset === 'custom' ? (f.default ?? 'last_30_days') : preset, today, undefined, f.compare);
+          : resolveDateRange(preset === 'custom' ? fallback : preset, today, undefined, f.compare);
     }
     return out;
   }
@@ -746,7 +755,7 @@ export class Dashboards {
         out[param] = value;
         continue;
       }
-      const resolved = filters[m[1]!];
+      const resolved = Object.hasOwn(filters, m[1]!) ? filters[m[1]!] : undefined;
       out[param] = Array.isArray(resolved) ? resolved : resolved?.[(m[2] ?? 'from') as (typeof DATE_RANGE_FIELDS)[number]];
     }
     return out;
@@ -761,13 +770,14 @@ export class Dashboards {
   ) {
     const dashboard = await this.get(name, kind);
     const filters = await this.resolveFilters(dashboard.doc, values);
-    // With tabs, only the data the active tab shows is loaded.
-    const needed = sourcesForTab(dashboard.doc, options.tab);
+    // With tabs, only the data the active tab reads is loaded. Every installed component counts:
+    // which attributes name a data source does not depend on the team.
+    const needed = sourcesForTab(dashboard.doc, options.tab, this.#s.plugins.components(this.#s.plugins.list().map((p) => p.name)));
     const entries = Object.entries(dashboard.doc.data ?? {}).filter(([source]) => !needed || needed.has(source));
     const results = await Promise.allSettled(
       entries.map(([, entry]) => this.#ws.datasetRows(entry.dataset, this.#bind(entry.params, filters), signal, { fresh: Boolean(options.fresh) })),
     );
-    const data: Record<string, { columns: { name: string; type: string }[]; rows: unknown[][]; truncated: boolean } | { error: string }> = {};
+    const data: Record<string, { columns: { name: string; type: string }[]; rows: unknown[][]; truncated: boolean } | { error: string }> = Object.create(null);
     entries.forEach(([source], i) => {
       const r = results[i]!;
       if (r.status === 'fulfilled') {
@@ -790,7 +800,7 @@ export class Dashboards {
   /** The rows of one data source with the current filters, for downloads. */
   async sourceRows(name: string, kind: VersionRef | undefined, values: FilterValues, source: string, signal?: AbortSignal) {
     const dashboard = await this.get(name, kind);
-    const entry = dashboard.doc.data?.[source];
+    const entry = ownEntry(dashboard.doc.data, source);
     if (!entry) throw new UserError(`This dashboard has no data source "${source}".`, 'not_found', 'dashboard.no_source', { p1: source });
     const filters = await this.resolveFilters(dashboard.doc, values);
     const result = await this.#ws.datasetRows(entry.dataset, this.#bind(entry.params, filters), signal);
@@ -811,7 +821,7 @@ export class Dashboards {
     options: { limit?: number } = {},
   ) {
     const dashboard = await this.get(name, kind);
-    const entry = dashboard.doc.drill?.[drillName];
+    const entry = ownEntry(dashboard.doc.drill, drillName);
     if (!entry) throw new UserError(`This dashboard has no detail list "${drillName}".`, 'not_found', 'dashboard.no_drill', { p1: drillName });
     for (const key of Object.keys(inputs)) {
       if (!entry.inputs.includes(key)) {
