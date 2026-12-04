@@ -2,10 +2,14 @@ import type { Hono } from 'hono';
 import { audit } from '../audit.js';
 import { UserError } from '../errors.js';
 import { deleteCookie, getCookie } from 'hono/cookie';
-import { issueToken, listTokens, revokeToken } from '../admin.js';
+import { createOrganization, createTeam, issueToken, listTokens, revokeToken, setMember } from '../admin.js';
 import {
   acceptInvitation,
+  addOrganizationAdmin,
   adminScope,
+  canManageOrganization,
+  canManageTeam,
+  isInstallationAdmin,
   allowResetRequest,
   createPasswordReset,
   readInvitation,
@@ -162,6 +166,63 @@ export function apiRoutes(root: Hono, services: McpServices, options: ApiOptions
     if (token) await signOut(db, token);
     deleteCookie(c, SESSION_COOKIE, { path: '/' });
     return c.json({ ok: true });
+  });
+
+  /**
+   * First run: an installation admin who belongs to no team yet creates the
+   * organization and its first team in one step, as their admin and lead, and
+   * starts working in that team.
+   */
+  app.post('/api/setup', async (c) => {
+    const s = needSession(c);
+    if (!s) return c.json({ error: 'Not signed in.' }, 401);
+    try {
+      if (!(await isInstallationAdmin(db, s.userId))) {
+        throw new UserError('Only an installation admin sets up the first organization.', 'forbidden', 'setup.not_admin');
+      }
+      if (s.teams.length) throw new UserError('You already work in a team.', 'invalid', 'setup.done');
+      const b = await body(c);
+      const org = await createOrganization(db, { name: str(b, 'organization') ?? '' });
+      await addOrganizationAdmin(db, { organization: org.slug, email: s.email });
+      const team = await createTeam(db, { organization: org.slug, name: str(b, 'team') ?? '' });
+      await setMember(db, { team: `${org.slug}/${team.slug}`, email: s.email, role: 'lead' });
+      const ids = await db.query<{ org_id: string; team_id: string }>(
+        'SELECT o.id AS org_id, t.id AS team_id FROM teams t JOIN organizations o ON o.id = t.organization_id WHERE o.slug = $1 AND t.slug = $2',
+        [org.slug, team.slug],
+      );
+      const { org_id: organizationId, team_id: teamId } = ids[0]!;
+      await db.query('UPDATE sessions SET active_team_id = $2 WHERE id = $1', [s.sessionId, teamId]);
+      await db.query('UPDATE users SET last_team_id = $2 WHERE id = $1', [s.userId, teamId]);
+      await audit(db, { organizationId, teamId, actorId: s.userId, action: 'setup', target: `${org.slug}/${team.slug}`, details: { organization: org.name, team: team.name } });
+      return c.json({ organization: org.slug, team: `${org.slug}/${team.slug}` });
+    } catch (err) {
+      return fail(c, err);
+    }
+  });
+
+  /** What is left before the active team can make its first dashboard, and who can do each step. */
+  app.get('/api/getting-started', async (c) => {
+    const ctx = withTeam(c);
+    if (ctx.error) return ctx.error;
+    try {
+      const who = ctx.session.principal!;
+      const [connections, ai, dashboards] = await Promise.all([
+        db.query<{ n: number }>('SELECT count(*)::int AS n FROM connections WHERE team_id = $1', [who.teamId]),
+        db.query<{ n: number }>('SELECT count(*)::int AS n FROM organization_ai WHERE organization_id = $1', [who.organizationId]),
+        db.query<{ n: number }>('SELECT count(*)::int AS n FROM dashboards WHERE team_id = $1', [who.teamId]),
+      ]);
+      return c.json({
+        team: `${who.organizationSlug}/${who.teamSlug}`,
+        organization: who.organizationSlug,
+        connection: connections[0]!.n > 0,
+        ai: ai[0]!.n > 0,
+        dashboard: dashboards[0]!.n > 0,
+        can_connect: await canManageTeam(db, who.userId, who.teamId),
+        can_set_ai: await canManageOrganization(db, who.userId, who.organizationId),
+      });
+    } catch (err) {
+      return fail(c, err);
+    }
   });
 
   app.get('/api/me', async (c) => {

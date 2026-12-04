@@ -541,3 +541,13 @@ input[type='date'] { padding: 0 8px; }
   .frame-wrap { opacity: 1 !important; }
   .dash-frame { break-inside: auto; }
 }
+
+/* First run, and the steps to a first dashboard */
+.setup { max-width: 560px; }
+.setup-card { gap: 14px; }
+.getting-started { border-color: color-mix(in srgb, var(--accent) 35%, var(--line)); }
+.start-steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; counter-reset: start; }
+.start-steps > li { display: flex; flex-direction: column; gap: 10px; padding: 12px 0 12px 36px; border-top: 1px solid var(--line); position: relative; counter-increment: start; }
+.start-steps > li:first-child { border-top: 0; }
+.start-steps > li::before { content: counter(start); position: absolute; left: 0; top: 12px; width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; font-size: 12px; font-weight: 600; background: var(--sunken); color: var(--muted); }
+.start-steps > li.done::before { content: '✓'; background: var(--good-soft); color: var(--good); }

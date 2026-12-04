@@ -62,6 +62,23 @@ export interface SharedDashboard {
   currency: string;
 }
 
+/** What is left before a team can make its first dashboard. */
+export interface GettingStartedStatus {
+  team: string;
+  organization: string;
+  connection: boolean;
+  ai: boolean;
+  dashboard: boolean;
+  can_connect: boolean;
+  can_set_ai: boolean;
+}
+
+export const gettingStarted = {
+  /** First run: the organization and its first team, with the installation admin as their admin and lead. */
+  setup: (organization: string, team: string) => request<{ organization: string; team: string }>('POST', '/api/setup', { organization, team }),
+  status: () => request<GettingStartedStatus>('GET', '/api/getting-started'),
+};
+
 export const sharing = {
   links: (name: string) => request<{ enabled: boolean; links: ShareLink[]; url_base: string }>('GET', `/api/dashboards/${enc(name)}/links`),
   create: (name: string, input: { expires_days: number; password?: string; label?: string }) =>

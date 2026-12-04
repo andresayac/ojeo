@@ -80,7 +80,7 @@ Identifiers are the ones of earlier drafts. Their prefixes come from the first d
 | ID | Requirement | Scope | Status |
 |---|---|---|---|
 | INS-1 | Installation with Docker Compose. On first start the installation admin is created. | Core | Done |
-| INS-3 (new) | A first report in minutes. After the first sign-in, one guided setup creates the organization and a first team with that person as its lead, asks for the data and for the AI key, and opens the creation wizard. | Core | Not started. Today these are separate steps in the administration screens or the command line |
+| INS-3 (new) | A first report in minutes. After the first sign-in, one guided setup creates the organization and a first team with that person as its lead, asks for the data and for the AI key, and opens the creation wizard. | Core | Done. A welcome page names the organization and the first team; Getting started on the home page connects the data, adds the key and opens the wizard |
 | INS-4 (new) | Demo data and a sample report, to try the platform without a database of one's own. | Core | Not started |
 | OSS-1 (new, was NF-12) | A name, an open source license, a contribution guide and a public repository. | Core | Not started. Open decisions in section 13 |
 | INS-2 | Only the installation admin creates organizations and appoints their admin. No open sign-up. | Support | Done |
@@ -293,7 +293,7 @@ Core requirements, by step of the loop:
 
 | Step | Done | Partial | Not started |
 |---|---|---|---|
-| Start | 1 | 0 | 3 |
+| Start | 2 | 0 | 2 |
 | Connect | 8 | 1 | 1 |
 | Create | 11 | 2 | 0 |
 | Adjust | 6 | 0 | 0 |
@@ -301,7 +301,7 @@ Core requirements, by step of the loop:
 | Trust | 6 | 0 | 0 |
 | Share | 6 | 0 | 0 |
 | Sign-in and tokens | 2 | 0 | 0 |
-| **Core, total (61)** | **51** | **6** | **4** |
+| **Core, total (61)** | **52** | **6** | **3** |
 
 Around the core: 29 of the 33 support requirements are done; the four that are not are about sharing between teams and finer permissions (VIS-2, VIS-4, VIS-5, VIS-6). Of the 38 later requirements, 4 are partly covered and the rest are not started.
 
@@ -309,7 +309,7 @@ So the loop from creating a report to delivering it is built; what is left in th
 
 The gaps in the core, by step:
 
-- **Start**: the guided setup (INS-3), demo data (INS-4) and the open source basics (OSS-1).
+- **Start**: demo data (INS-4) and the open source basics (OSS-1).
 - **Connect**: files as data (FUE-14), which needs the connector contract to carry more than one SQL dialect (FUE-8).
 - **Create**: built. Its two partial rows wait for FUE-14 and for design systems.
 - **Adjust**: complete.
@@ -323,7 +323,7 @@ In this order. Each item closes a gap in the core.
 
 1. **Housekeeping** (VIS-8, CON-7): done.
 2. **Share and deliver** (SHR-1, SHR-2): done.
-3. **A first report in minutes** (INS-3): the guided setup after the first sign-in.
+3. **A first report in minutes** (INS-3): done.
 4. **Data that anyone has** (FUE-8, FUE-14, INS-4): the connector contract with a second SQL dialect, file import on top of it, and demo data that uses it.
 5. **Open source basics** (OSS-1): name, license, contribution guide and public repository. These are the owner's decisions; the work after them is small.
 6. **Components from real reports** (CMP-6): add the ones that actual reports ask for, starting with combo charts, sparklines, progress toward a goal and pivot tables.

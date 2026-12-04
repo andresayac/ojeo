@@ -15,6 +15,7 @@ import { AdminTeam } from './pages/AdminTeam';
 import { AnalysisPage, AssistantPage } from './pages/ChatPanel';
 import { CreateWizard } from './pages/CreateWizard';
 import { SharedView } from './pages/SharedView';
+import { Setup } from './pages/GettingStarted';
 
 export function App() {
   const [me, setMe] = useState<Me | null | undefined>(undefined);
@@ -78,6 +79,9 @@ export function App() {
       const ref = `${parts[2]}/${parts[3]}`;
       page = <AdminTeam key={ref} team={ref} me={me} onChanged={load} />;
     } else page = <AdminHome me={me} />;
+  } else if (!team && me.admin.installation && me.teams.length === 0 && me.admin.organizations.length === 0) {
+    // First run: the installation admin sets up the organization and its first team.
+    page = <Setup onDone={load} />;
   } else if (!team) {
     page = (
       <div className="empty">

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { api, chat, type DashboardSummary, type Me } from '../api';
 import { relativeTime, t, type MessageKey } from '../i18n';
 import { Link, navigate, useLocation } from '../router';
+import { GettingStarted } from './GettingStarted';
 
 type Scope = 'mine' | 'team' | 'shared' | 'archived';
 const SCOPES: Scope[] = ['mine', 'team', 'shared', 'archived'];
@@ -70,6 +71,8 @@ export function Home({ team }: { team: Me['teams'][number] }) {
         </div>
       </div>
 
+      {scope === 'mine' && !search && <GettingStarted />}
+
       <div className="toolbar">
         <div className="seg" role="tablist">
           {SCOPES.map((s) => (
@@ -94,7 +97,7 @@ export function Home({ team }: { team: Me['teams'][number] }) {
 
       {error && <p className="form-error">{error}</p>}
       {items === null && !error && <p className="muted">{t('app.loading')}</p>}
-      {items !== null && shown.length === 0 && <Empty scope={scope} team={team.name} search={search} />}
+      {items !== null && shown.length === 0 && <Empty scope={scope} team={team.name} search={search} assistant={assistant} />}
       {shown.length > 0 && (
         <ul className="card-grid">
           {shown.map((d) => (
@@ -118,16 +121,23 @@ export function Home({ team }: { team: Me['teams'][number] }) {
   );
 }
 
-function Empty({ scope, team, search }: { scope: Scope; team: string; search: string }) {
+function Empty({ scope, team, search, assistant }: { scope: Scope; team: string; search: string; assistant: boolean }) {
   if (search) return <div className="empty">{t('home.empty.search', { query: search })}</div>;
   return (
     <div className="empty">
       <h2>{t(`home.empty.${scope}.title` as MessageKey)}</h2>
       <p className="muted">{t(`home.empty.${scope}.body` as MessageKey, { team })}</p>
       {scope === 'mine' && (
-        <Link href="/connect" className="btn btn-primary">
-          {t('nav.connect')}
-        </Link>
+        <div className="row">
+          {assistant && (
+            <Link href="/new" className="btn btn-primary">
+              {t('start.dashboard.go')}
+            </Link>
+          )}
+          <Link href="/connect" className={`btn${assistant ? ' btn-ghost' : ' btn-primary'}`}>
+            {t('nav.connect')}
+          </Link>
+        </div>
       )}
     </div>
   );
