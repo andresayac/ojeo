@@ -114,6 +114,14 @@
         list.appendChild(row);
       });
       ctx.el.appendChild(list);
+      // The data source was cut off: later stages are missing.
+      if (table.truncated) {
+        var cut = document.createElement('div');
+        cut.className = 'pt-truncated';
+        cut.setAttribute('role', 'note');
+        cut.textContent = ctx.t('data.truncated', { n: ctx.format(table.rows.length, 'int') });
+        ctx.el.appendChild(cut);
+      }
     },
   });
 })();

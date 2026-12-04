@@ -42,12 +42,19 @@
     ctx.el.appendChild(p);
   }
 
-  function truncatedNote(ctx, table) {
-    if (!table.truncated) return;
-    var p = document.createElement('div');
+  /**
+   * The data source was cut off. Shown rows say how many they are; figures that
+   * combine rows (sums, averages, counts) say they are computed from part of the data.
+   * The style sheet puts a warning sign before it, so it is never colour alone.
+   */
+  function truncatedNote(ctx, table, combines, tag) {
+    if (!table || !table.truncated) return null;
+    var p = document.createElement(tag || 'div');
     p.className = 'pt-truncated';
-    p.textContent = ctx.t('data.truncated', { n: table.rows.length });
-    ctx.el.appendChild(p);
+    p.setAttribute('role', 'note');
+    p.textContent = ctx.t(combines ? 'data.truncatedTotal' : 'data.truncated', { n: ctx.format(table.rows.length, 'int') });
+    if (!tag) ctx.el.appendChild(p);
+    return p;
   }
 
   /** "a:b, c:d" -> [["a","b"],["c","d"]]; a lone "a" pairs with itself. */
@@ -261,6 +268,11 @@
         note.className = 'kpi-note';
         note.textContent = noteText;
         card.appendChild(note);
+      }
+      // A sum (or average, count…) over a cut-off data source is not the whole figure.
+      if ((ctx.attr('aggregate') || 'first') !== 'first') {
+        var cut = truncatedNote(ctx, table, true, 'span');
+        if (cut) card.appendChild(cut);
       }
       ctx.el.appendChild(card);
     },
@@ -530,6 +542,13 @@
 
   // ---- pt-table ------------------------------------------------------------
 
+  /** Rows added by each "Show more". */
+  var TABLE_PAGE = 200;
+  /** Rows a table shows at most; the CSV download has the rest. */
+  var TABLE_CAP = 1000;
+  /** Milliseconds the search waits for typing to pause. */
+  var SEARCH_DELAY = 150;
+
   platform.defineComponent('pt-table', {
     render: function (ctx) {
       var table = ctx.data();
@@ -548,7 +567,9 @@
         numeric[col] = ctx.kind(col) === 'number' || Boolean(f && f !== 'text' && f !== 'date' && f !== 'datetime' && f !== 'month');
       });
       var maxRows = ctx.number('max-rows', 50);
-      var state = { sort: null, dir: 1, query: '', all: false };
+      // Rows are added a page at a time, up to a cap; past it the CSV has them all.
+      var cap = Math.max(TABLE_CAP, maxRows);
+      var state = { sort: null, dir: 1, query: '', limit: maxRows };
       var details = Object.create(null);
       ctx.list('details').forEach(function (pair) {
         var i = pair.indexOf(':');
@@ -611,6 +632,7 @@
       wrap.className = ctx.bool('dense', false) ? 'pt-table pt-dense' : 'pt-table';
       ctx.el.appendChild(wrap);
 
+      var searchTimer = 0;
       var withSearch = ctx.bool('search', false);
       var withDownload = ctx.bool('download', false);
       if (withSearch || withDownload) {
@@ -621,9 +643,16 @@
           input.type = 'search';
           input.placeholder = ctx.t('table.search');
           input.setAttribute('aria-label', ctx.t('table.searchLabel'));
+          // Typing redraws once it pauses, not on every key.
           input.addEventListener('input', function () {
-            state.query = input.value.trim().toLowerCase();
-            draw();
+            clearTimeout(searchTimer);
+            searchTimer = setTimeout(function () {
+              var query = input.value.trim().toLowerCase();
+              if (query === state.query) return;
+              state.query = query;
+              state.limit = maxRows;
+              draw();
+            }, SEARCH_DELAY);
           });
           tools.appendChild(input);
         }
@@ -645,13 +674,40 @@
       el.appendChild(tbody);
       el.appendChild(tfoot);
       wrap.appendChild(el);
+      // Under the table: how many rows are shown, and either more of them or the CSV.
+      var paging = document.createElement('div');
+      paging.className = 'pt-table-paging';
+      var pagingText = document.createElement('span');
       var more = document.createElement('button');
       more.type = 'button';
       more.className = 'pt-table-more';
+      var csv = document.createElement('button');
+      csv.type = 'button';
+      csv.className = 'pt-link';
+      csv.textContent = ctx.t('table.download');
+      csv.addEventListener('click', function () { ctx.download(ctx.attr('data')); });
+      paging.appendChild(pagingText);
+      paging.appendChild(more);
+      paging.appendChild(csv);
       more.addEventListener('click', function () {
-        state.all = true;
+        state.limit = Math.min(state.limit + TABLE_PAGE, cap);
         draw();
+        // At the cap the button goes away: the CSV takes the focus.
+        if (more.hidden && csv.isConnected) csv.focus();
       });
+      function showPaging(total, shown) {
+        if (total <= shown) {
+          paging.remove();
+          return;
+        }
+        var int = function (n) { return ctx.format(n, 'int'); };
+        var capped = shown >= cap;
+        pagingText.textContent = ctx.t(capped ? 'table.capped' : 'table.shown', { shown: int(shown), total: int(total) });
+        more.hidden = capped;
+        more.textContent = ctx.t('table.showMore', { n: int(Math.min(TABLE_PAGE, total - shown, cap - shown)) });
+        csv.hidden = !capped;
+        if (!paging.isConnected) wrap.appendChild(paging);
+      }
 
       function header() {
         thead.textContent = '';
@@ -700,7 +756,7 @@
             return String(x === null || x === undefined ? '' : x).localeCompare(String(y === null || y === undefined ? '' : y), ctx.locale) * state.dir;
           });
         }
-        var shown = state.all ? rows : rows.slice(0, maxRows);
+        var shown = rows.slice(0, state.limit);
         tbody.textContent = '';
         tfoot.textContent = '';
         shown.forEach(function (r) { tbody.appendChild(rowOf(r)); });
@@ -771,16 +827,12 @@
           tr.appendChild(td);
           tbody.appendChild(tr);
         }
-        if (rows.length > shown.length) {
-          more.textContent = ctx.t('table.showAll', { n: rows.length });
-          if (!more.isConnected) wrap.appendChild(more);
-        } else if (more.isConnected) {
-          more.remove();
-        }
+        showPaging(rows.length, shown.length);
       }
 
       draw();
       truncatedNote(ctx, table);
+      return function () { clearTimeout(searchTimer); };
     },
   });
 
@@ -984,7 +1036,8 @@
         draw();
       });
       draw();
-      truncatedNote(ctx, table);
+      // Every level adds up rows: over a cut-off data source the totals are partial.
+      truncatedNote(ctx, table, true);
     },
   });
 })();

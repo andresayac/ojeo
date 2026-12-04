@@ -177,10 +177,15 @@ const MESSAGES: Record<string, Record<string, string>> = {
     'width.third': 'One third',
     'width.quarter': 'One quarter',
     'data.truncated': 'Showing the first {n} rows; the data source returned more.',
+    'data.truncatedTotal': 'Computed from the first {n} rows only; the data source returned more.',
+    'loop.capped': 'Showing the first {n} of {total} rows.',
+    'loop.cappedMore': 'Showing the first {n} of {total} rows; the data source returned more.',
     'table.search': 'Search',
     'table.searchLabel': 'Search the table',
     'table.noMatch': 'No rows match the search.',
-    'table.showAll': 'Show all {n} rows',
+    'table.shown': 'Showing {shown} of {total} rows.',
+    'table.showMore': 'Show {n} more',
+    'table.capped': 'Showing the first {shown} of {total} rows. Download the CSV to see them all.',
     'table.download': 'Download CSV',
     'table.total': 'Total ({n} rows)',
     'money.mixed': 'Mixed currencies',
@@ -216,10 +221,15 @@ const MESSAGES: Record<string, Record<string, string>> = {
     'width.third': 'Un tercio',
     'width.quarter': 'Un cuarto',
     'data.truncated': 'Se muestran las primeras {n} filas; hay más.',
+    'data.truncatedTotal': 'Calculado solo con las primeras {n} filas; hay más.',
+    'loop.capped': 'Se muestran las primeras {n} de {total} filas.',
+    'loop.cappedMore': 'Se muestran las primeras {n} de {total} filas; hay más.',
     'table.search': 'Buscar',
     'table.searchLabel': 'Buscar en la tabla',
     'table.noMatch': 'Ninguna fila coincide con la búsqueda.',
-    'table.showAll': 'Ver las {n} filas',
+    'table.shown': 'Se muestran {shown} de {total} filas.',
+    'table.showMore': 'Ver {n} más',
+    'table.capped': 'Se muestran las primeras {shown} de {total} filas. Descarga el CSV para verlas todas.',
     'table.download': 'Descargar CSV',
     'table.total': 'Total ({n} filas)',
     'money.mixed': 'Varias monedas',
@@ -391,6 +401,49 @@ function fill(text: string, scope: Scope, mode: 'text' | 'style' | 'value' = 'te
   });
 }
 
+/** The cut-off data source a binding combines the rows of (sum, avg, count…), if any. */
+function partialSource(expr: string, pipes: string, scope: Scope): Table | null {
+  const b = parseBinding(expr, pipes);
+  if (typeof b === 'string' || !b.aggregate || b.aggregate === 'first') return null;
+  const head = b.path[0] ?? '';
+  if (head === 'filters' || scope.has(head)) return null;
+  const table = tables.get(head);
+  return table && !table.error && table.truncated ? table : null;
+}
+
+/**
+ * Text with bindings, as nodes. A figure that combines the rows of a data source
+ * that was cut off ({{orders.total|sum}} over the first 5,000 rows) is marked,
+ * with the reason as its title, so it does not pass for the whole total.
+ */
+function fillNodes(text: string, scope: Scope): Node[] {
+  const out: Node[] = [];
+  let plain = '';
+  let at = 0;
+  BINDING.lastIndex = 0;
+  for (const m of text.matchAll(BINDING)) {
+    const index = m.index ?? 0;
+    plain += text.slice(at, index);
+    at = index + m[0].length;
+    const value = fill(m[0], scope);
+    const cut = partialSource(m[1] ?? '', m[2] ?? '', scope);
+    if (!cut) {
+      plain += value;
+      continue;
+    }
+    if (plain) out.push(document.createTextNode(plain));
+    plain = '';
+    const mark = document.createElement('span');
+    mark.className = 'pt-partial';
+    mark.title = translate('data.truncatedTotal', { n: formatValue(cut.rows.length, 'int', locale) });
+    mark.textContent = value;
+    out.push(mark);
+  }
+  plain += text.slice(at);
+  if (plain || !out.length) out.push(document.createTextNode(plain));
+  return out;
+}
+
 /**
  * The currencies a binding's currency column gives: the loop row's, or, when the
  * binding adds up the same data source, those of every row it adds up.
@@ -444,8 +497,36 @@ let marks = new WeakMap<Element, SelectionPoint>();
 /** The data point under the pointer, per component. */
 let hovered = new WeakMap<Element, SelectionPoint | null>();
 
+/** A loop draws at most this many rows (the page could hold thousands); a note says what is left out. */
+const MAX_LOOP_ROWS = 500;
+const INLINE_TAGS = new Set(['span', 'strong', 'em', 'b', 'i', 'small', 'code', 'mark', 'sup', 'sub']);
+
+/** The note after a loop that left rows out, made to fit where the loop is: a table row, a list item, a line. */
+function loopNote(src: Element, text: string): Node {
+  const tag = src.tagName.toLowerCase();
+  const row = () => {
+    const tr = document.createElement('tr');
+    const td = document.createElement('td');
+    td.colSpan = 1000;
+    td.className = 'pt-loop-more';
+    td.textContent = text;
+    tr.appendChild(td);
+    return tr;
+  };
+  if (tag === 'tr') return row();
+  if (tag === 'thead' || tag === 'tbody' || tag === 'tfoot') {
+    const body = document.createElement('tbody');
+    body.appendChild(row());
+    return body;
+  }
+  const note = document.createElement(tag === 'li' || tag === 'td' || tag === 'th' ? tag : INLINE_TAGS.has(tag) ? 'span' : 'div');
+  note.className = 'pt-loop-more';
+  note.textContent = text;
+  return note;
+}
+
 function renderNode(node: Node, scope: Scope): Node[] {
-  if (node.nodeType === Node.TEXT_NODE) return [document.createTextNode(fill(node.nodeValue ?? '', scope))];
+  if (node.nodeType === Node.TEXT_NODE) return fillNodes(node.nodeValue ?? '', scope);
   if (node.nodeType !== Node.ELEMENT_NODE) return [];
   const src = node as Element;
   const each = src.getAttribute('data-each');
@@ -453,7 +534,15 @@ function renderNode(node: Node, scope: Scope): Node[] {
     const m = EACH.exec(each);
     const table = m ? tables.get(m[2]!) : undefined;
     if (!m || !table || table.error) return [];
-    return table.rows.flatMap((row) => renderElement(src, new Map(scope).set(m[1]!, row)));
+    const rows = table.rows.length > MAX_LOOP_ROWS ? table.rows.slice(0, MAX_LOOP_ROWS) : table.rows;
+    const out = rows.flatMap((row) => renderElement(src, new Map(scope).set(m[1]!, row)));
+    const int = (n: number) => formatValue(n, 'int', locale);
+    if (rows.length < table.rows.length) {
+      out.push(loopNote(src, translate(table.truncated ? 'loop.cappedMore' : 'loop.capped', { n: int(rows.length), total: int(table.rows.length) })));
+    } else if (table.truncated) {
+      out.push(loopNote(src, translate('data.truncated', { n: int(rows.length) })));
+    }
+    return out;
   }
   return renderElement(src, scope);
 }
@@ -1235,8 +1324,8 @@ function render(msg: RenderMessage) {
 async function snapshot(): Promise<string> {
   const page = document.querySelector<HTMLElement>('.pt-page');
   if (!page) throw new Error('Nothing is drawn yet.');
-  const width = Math.ceil(document.documentElement.scrollWidth);
-  const height = Math.ceil(document.documentElement.scrollHeight);
+  const width = Math.ceil(document.documentElement.clientWidth);
+  const height = contentHeight();
   const clone = page.cloneNode(true) as HTMLElement;
   const copyStyles = (from: Element, to: Element) => {
     const css = getComputedStyle(from);
@@ -1280,9 +1369,23 @@ async function snapshot(): Promise<string> {
   return canvas.toDataURL('image/png');
 }
 
+/** The parent never makes the frame taller than this; a longer page scrolls inside the frame. */
+const MAX_FRAME_HEIGHT = 30_000;
+
+/**
+ * The height of what is drawn. The document's scrollHeight never drops below the
+ * frame's own height, so a page that got shorter would keep its old height.
+ */
+function contentHeight(): number {
+  return Math.ceil((document.body ?? document.documentElement).getBoundingClientRect().height);
+}
+
 let lastHeight = 0;
 function reportHeight() {
-  const height = Math.ceil(document.documentElement.scrollHeight);
+  // Nothing drawn yet: the parent keeps its placeholder height.
+  if (!document.querySelector('.pt-page')) return;
+  const height = contentHeight();
+  document.documentElement.classList.toggle('pt-scroll', height > MAX_FRAME_HEIGHT);
   if (height !== lastHeight) {
     lastHeight = height;
     toParent({ type: 'height', height });
