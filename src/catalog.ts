@@ -21,8 +21,9 @@ export function datasetsOf(doc: Pick<DashboardDoc, 'data' | 'drill'>): Set<strin
 
 /** Per dataset, the dashboards (latest draft or published version) that read it. */
 async function usage(db: Db, teamId: string): Promise<Map<string, { name: string; title: string }[]>> {
+  // Only the parts that name datasets are read, not whole pages.
   const rows = await db.query<{ slug: string; title: string; doc: DashboardDoc }>(
-    `SELECT d.slug, d.title, v.doc
+    `SELECT d.slug, d.title, jsonb_build_object('data', v.doc->'data', 'drill', v.doc->'drill') AS doc
        FROM dashboards d
        JOIN dashboard_versions v ON v.dashboard_id = d.id AND (v.version = d.draft_version OR v.version = d.published_version)
       WHERE d.team_id = $1`,

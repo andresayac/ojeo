@@ -62,6 +62,55 @@ export const RENDER_ROW_LIMIT = 5_000;
 const RENDER_CACHE_MS = 5 * 60_000;
 const RENDER_CACHE_SIZE = 300;
 const renderCache = new Map<string, { result: QueryResult; expires: number }>();
+
+/**
+ * One query that several requests wait for. It is cancelled only when every
+ * request that waits for it has gone, so one viewer closing the page does not
+ * cancel it for the others.
+ */
+class SharedRun<T> {
+  readonly #controller = new AbortController();
+  #waiting = 0;
+  #promise: Promise<T> | undefined;
+
+  constructor(readonly run: () => Promise<T>) {}
+
+  get signal(): AbortSignal {
+    return this.#controller.signal;
+  }
+
+  join(signal?: AbortSignal): Promise<T> {
+    this.#promise ??= this.run();
+    if (signal?.aborted) return Promise.reject(new UserError('The query was cancelled.'));
+    this.#waiting += 1;
+    const leave = () => {
+      this.#waiting -= 1;
+      if (this.#waiting === 0) this.#controller.abort();
+    };
+    return new Promise<T>((resolve, reject) => {
+      const onAbort = () => {
+        leave();
+        reject(new UserError('The query was cancelled.'));
+      };
+      signal?.addEventListener('abort', onAbort, { once: true });
+      this.#promise!.then(
+        (value) => {
+          signal?.removeEventListener('abort', onAbort);
+          this.#waiting -= 1;
+          resolve(value);
+        },
+        (err: unknown) => {
+          signal?.removeEventListener('abort', onAbort);
+          this.#waiting -= 1;
+          reject(err);
+        },
+      );
+    });
+  }
+}
+
+/** Dashboard queries running now, by cache key. */
+const inFlight = new Map<string, SharedRun<QueryResult>>();
 export const DATASET_NAME = /^[a-z][a-z0-9_]{0,62}$/;
 const MAX_RESULT_CHARS = 120_000;
 
@@ -453,12 +502,28 @@ export class Workspace {
     const key = `${this.who.teamId}|${name}|${stamp[0] ? `${at(stamp[0].updated_at)}|${at(stamp[0].connection_at)}` : ''}|${limit}|${JSON.stringify(params)}`;
     if (!options.fresh) {
       const hit = renderCache.get(key);
-      if (hit && hit.expires > Date.now()) return hit.result;
+      if (hit && hit.expires > Date.now()) {
+        // Recently used entries move to the end, so the oldest unused ones go first.
+        renderCache.delete(key);
+        renderCache.set(key, hit);
+        return hit.result;
+      }
+      if (hit) renderCache.delete(key);
+      // Many people opening the same dashboard at once share one query.
+      const running = inFlight.get(key);
+      if (running) return running.join(signal);
     }
-    const { result } = await this.#execDataset(name, params, (max) => Math.min(limit, max), 'dashboard', signal);
-    renderCache.set(key, { result, expires: Date.now() + RENDER_CACHE_MS });
-    if (renderCache.size > RENDER_CACHE_SIZE) renderCache.delete(renderCache.keys().next().value!);
-    return result;
+    const shared: SharedRun<QueryResult> = new SharedRun(() => this.#execDataset(name, params, (max) => Math.min(limit, max), 'dashboard', shared.signal).then((r) => r.result));
+    inFlight.set(key, shared);
+    try {
+      const result = await shared.join(signal);
+      renderCache.delete(key);
+      renderCache.set(key, { result, expires: Date.now() + RENDER_CACHE_MS });
+      while (renderCache.size > RENDER_CACHE_SIZE) renderCache.delete(renderCache.keys().next().value!);
+      return result;
+    } finally {
+      if (inFlight.get(key) === shared) inFlight.delete(key);
+    }
   }
 
   /** Columns and parameters of every dataset, for validating dashboards. */

@@ -172,7 +172,15 @@ describe('frame and plugin files', () => {
     expect(csp).toContain("default-src 'none'");
     expect(csp).toContain("connect-src 'none'");
     expect(csp).toContain('sandbox allow-scripts');
-    expect(csp).toMatch(/script-src 'nonce-[^']+'/);
+    // Scripts are allowed by address only: code in the frame cannot add a script from elsewhere.
+    const scripts = /script-src ([^;]*)/.exec(csp)?.[1]?.split(' ') ?? [];
+    expect(scripts.map((s) => new URL(s).pathname)).toEqual([
+      '/static/vendor/echarts.min.js',
+      '/static/frame/frame.js',
+      '/plugins/core/index.js',
+      '/plugins/funnel/index.js',
+    ]);
+    expect(csp).not.toContain('nonce-');
     expect(res.text).toContain('/plugins/core/index.js');
     expect(res.text).toContain('/plugins/funnel/index.js');
     expect(res.text).not.toContain('etc');
