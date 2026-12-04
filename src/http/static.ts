@@ -153,22 +153,61 @@ const APP_CSP = [
 ].join('; ');
 
 /**
- * The frame's first script: it asks the parent for the scripts' text and runs
- * them in order, or loads them by address when no text comes, then says the
- * frame is ready. Kept small and fixed: the policy allows it by its hash.
+ * The frame's first script. It asks the parent for what the frame needs: the
+ * scripts' text, the stylesheet's text and the fonts most pages use (as
+ * bytes). It adds the stylesheet without its font declarations, adds every
+ * font itself (from the bytes it got, or by address for subsets few pages
+ * need, which the browser then loads only when such characters appear), runs
+ * the scripts in order, waits a moment for the fonts and says the frame is
+ * ready. When nothing answers (a page of an older version of the app), it
+ * loads everything by address, as the frame always did. Kept small and fixed:
+ * the policy allows it by its hash.
  */
 const BOOT = `(function () {
-  var list = JSON.parse(document.getElementById('pt-scripts').textContent);
+  var boot = JSON.parse(document.getElementById('pt-boot').textContent);
+  var list = boot.scripts;
+  var eager = boot.fonts.filter(function (f) { return f.eager; });
   var started = false;
   window.__ptBoot = true;
   function ready() { window.parent.postMessage({ type: 'ready' }, '*'); }
-  function fromText(texts) {
-    for (var i = 0; i < texts.length; i++) {
+  function linkStyle() {
+    if (!boot.style) return;
+    var l = document.createElement('link');
+    l.rel = 'stylesheet';
+    l.href = boot.style.src;
+    document.head.appendChild(l);
+  }
+  function addFonts(buffers) {
+    var loading = [];
+    var n = 0;
+    for (var i = 0; i < boot.fonts.length; i++) {
+      var f = boot.fonts[i];
+      var bytes = f.eager && buffers ? buffers[n++] : null;
+      try {
+        var face = new FontFace(f.family, bytes || 'url(' + f.src + ')', { style: f.style, weight: f.weight, display: f.display, unicodeRange: f.unicodeRange });
+        document.fonts.add(face);
+        if (bytes) loading.push(face.load());
+      } catch (err) {}
+    }
+    return loading;
+  }
+  function fromParent(d) {
+    var loading = [];
+    if (typeof d.css === 'string') {
+      var st = document.createElement('style');
+      st.textContent = d.css.replace(/@font-face\\s*\\{[^}]*\\}/g, '');
+      document.head.appendChild(st);
+      loading = addFonts(Array.isArray(d.fonts) && d.fonts.length === eager.length ? d.fonts : null);
+    } else linkStyle();
+    for (var i = 0; i < d.texts.length; i++) {
       var s = document.createElement('script');
-      s.textContent = texts[i];
+      s.textContent = d.texts[i];
       document.head.appendChild(s);
     }
-    ready();
+    var done = false;
+    function once() { if (!done) { done = true; ready(); } }
+    Promise.all(loading).then(once, once);
+    setTimeout(once, 1000);
   }
   function byAddress(i) {
     if (i >= list.length) return ready();
@@ -183,17 +222,67 @@ const BOOT = `(function () {
     if (!Array.isArray(d.texts) || d.texts.length !== list.length) return;
     started = true;
     window.removeEventListener('message', onMessage);
-    fromText(d.texts);
+    fromParent(d);
   }
   window.addEventListener('message', onMessage);
-  window.parent.postMessage({ type: 'scripts-needed', scripts: list }, '*');
+  window.parent.postMessage({ type: 'scripts-needed', scripts: list, style: boot.style, fonts: eager.map(function (f) { return f.src; }) }, '*');
   setTimeout(function () {
     if (started) return;
     started = true;
     window.removeEventListener('message', onMessage);
+    linkStyle();
     byAddress(0);
   }, 3000);
 })();`;
+
+interface FrameFont {
+  src: string;
+  family: string;
+  style: string;
+  weight: string;
+  display: string;
+  unicodeRange: string;
+  /** Handed over as bytes by the parent: the subset that covers plain Latin text. */
+  eager: boolean;
+}
+
+/** Font declarations of the frame's stylesheet, read once per build of it. */
+const fontsOf = new Map<string, FrameFont[]>();
+
+/**
+ * The fonts the frame's stylesheet declares, each with the address of its
+ * woff2 file. A file the app page also uses is named by its /assets/ address,
+ * so the parent finds it in its own cache.
+ */
+async function frameFonts(css: Cached): Promise<FrameFont[]> {
+  const hit = fontsOf.get(css.etag);
+  if (hit) return hit;
+  const fonts: FrameFont[] = [];
+  for (const block of css.raw.toString('utf8').matchAll(/@font-face\s*\{([^}]*)\}/g)) {
+    const props = new Map<string, string>();
+    for (const part of block[1]!.split(';')) {
+      const at = part.indexOf(':');
+      if (at > 0) props.set(part.slice(0, at).trim().toLowerCase(), part.slice(at + 1).trim());
+    }
+    const file = /url\(\s*["']?\.\/([\w.-]+\.woff2)["']?\s*\)/.exec(props.get('src') ?? '')?.[1];
+    const family = (props.get('font-family') ?? '').replace(/^["']|["']$/g, '');
+    if (!file || !family) continue;
+    const shared = await load(join(WEB_DIR, 'assets', file));
+    const range = props.get('unicode-range') ?? 'U+0-10FFFF';
+    fonts.push({
+      src: shared ? `/assets/${file}` : `/static/frame/${file}`,
+      family,
+      style: props.get('font-style') ?? 'normal',
+      weight: props.get('font-weight') ?? 'normal',
+      display: props.get('font-display') ?? 'swap',
+      unicodeRange: range,
+      eager: /(^|,)\s*U\+(\?\?|0{0,4}-0{0,2}FF)\s*(,|$)/i.test(range),
+    });
+  }
+  fontsOf.clear();
+  fontsOf.set(css.etag, fonts);
+  return fonts;
+}
 const BOOT_HASH = `sha256-${createHash('sha256').update(BOOT).digest('base64')}`;
 
 export function staticRoutes(app: Hono, plugins: PluginRegistry) {
@@ -243,8 +332,10 @@ export function staticRoutes(app: Hono, plugins: PluginRegistry) {
    * view. The parent fetches each script once, from its own cache, and posts
    * the text; the frame runs it. The policy allows each script by the hash of
    * its text, so only these exact files run, and code in the frame (a
-   * plugin's) cannot add a script of its own. When no text arrives (a page of
-   * an older version of the app), the frame loads the same files by address.
+   * plugin's) cannot add a script of its own. The stylesheet's text and the
+   * fonts most pages need (their bytes) arrive the same way. When nothing
+   * arrives (a page of an older version of the app), the frame loads the same
+   * files by address.
    */
   app.get('/frame', async (c) => {
     const requested = (c.req.query('plugins') ?? '').split(',').filter((n) => plugins.get(n));
@@ -278,16 +369,20 @@ export function staticRoutes(app: Hono, plugins: PluginRegistry) {
       "frame-ancestors 'self'",
       'sandbox allow-scripts',
     ].join('; ');
-    const list = JSON.stringify(scripts.map(({ src, v }) => ({ src, v }))).replace(/</g, '\\u003c');
-    const css = (await load(join(WEB_DIR, 'frame', 'frame.css'))) ? '<link rel="stylesheet" href="/static/frame/frame.css">' : '';
+    // The stylesheet and its fonts come from the parent too (by address when it does not answer).
+    const stylesheet = await load(join(WEB_DIR, 'frame', 'frame.css'));
+    const boot = JSON.stringify({
+      scripts: scripts.map(({ src, v }) => ({ src, v })),
+      style: stylesheet ? { src: '/static/frame/frame.css', v: stylesheet.sha256.slice(0, 16).replace(/\+/g, '-').replace(/\//g, '_') } : null,
+      fonts: stylesheet ? await frameFonts(stylesheet) : [],
+    }).replace(/</g, '\\u003c');
     const html = `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Dashboard</title>
-${css}
-<script type="application/json" id="pt-scripts">${list}</script>
+<script type="application/json" id="pt-boot">${boot}</script>
 <script>${BOOT}</script>
 </head>
 <body></body>

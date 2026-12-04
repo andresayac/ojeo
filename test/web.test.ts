@@ -1,5 +1,8 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createHash } from 'node:crypto';
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
+import { WEB_DIR } from '../src/http/static.js';
 import type { Hono } from 'hono';
 import { createApp } from '../src/app.js';
 import { Dashboards } from '../src/dashboards/service.js';
@@ -192,11 +195,25 @@ describe('frame and plugin files', () => {
     expect(sources).toContain(`'sha256-${createHash('sha256').update(inline[0]!).digest('base64')}'`);
     // The list the bootstrap reads names each script with its version; the versioned
     // address is kept for good, and its text has the hash the policy allows.
-    const list = JSON.parse(/<script type="application\/json" id="pt-scripts">([^<]*)<\/script>/.exec(res.text)![1]!) as { src: string; v: string }[];
-    const echarts = list.find((x) => x.src === '/static/vendor/echarts.min.js')!;
+    const boot = JSON.parse(/<script type="application\/json" id="pt-boot">([^<]*)<\/script>/.exec(res.text)![1]!) as {
+      scripts: { src: string; v: string }[];
+      fonts: { src: string; eager: boolean; family: string; unicodeRange: string }[];
+    };
+    const echarts = boot.scripts.find((x) => x.src === '/static/vendor/echarts.min.js')!;
     const served = await new Browser().req('GET', `${echarts.src}?v=${echarts.v}`);
     expect(served.headers.get('cache-control')).toContain('immutable');
     expect(sources).toContain(`'sha256-${createHash('sha256').update(served.text).digest('base64')}'`);
+    // The stylesheet and its fonts come from the parent as well: no link the frame would load itself.
+    expect(res.text).not.toContain('rel="stylesheet"');
+    if (existsSync(join(WEB_DIR, 'frame', 'frame.css'))) {
+      // Built: each font file is listed, and the Latin subsets are the ones handed over as bytes.
+      expect(boot.fonts.length).toBeGreaterThan(0);
+      expect(boot.fonts.every((f) => /^\/(assets|static\/frame)\/[\w-]+\.woff2$/.test(f.src))).toBe(true);
+      const eager = boot.fonts.filter((f) => f.eager);
+      expect(eager.length).toBeGreaterThan(0);
+      expect(eager.every((f) => /(^|,)U\+\?\?(,|$)/.test(f.unicodeRange) && /latin-(wght|\d+)-normal/.test(f.src))).toBe(true);
+      expect(boot.fonts.filter((f) => !f.eager).every((f) => !/-latin-(wght|\d+)-normal/.test(f.src))).toBe(true);
+    }
     expect(res.text).toContain('/plugins/core/index.js');
     expect(res.text).toContain('/plugins/funnel/index.js');
     expect(res.text).not.toContain('etc');
