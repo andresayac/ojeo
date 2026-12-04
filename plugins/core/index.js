@@ -9,41 +9,6 @@
   var platform = window.platform;
   if (!platform) return;
 
-  function toNumber(v) {
-    if (typeof v === 'number') return Number.isFinite(v) ? v : null;
-    if (typeof v === 'string' && v.trim() !== '') {
-      var n = Number(v);
-      return Number.isFinite(n) ? n : null;
-    }
-    return null;
-  }
-
-  function aggregate(values, fn) {
-    if (fn === 'count') return values.filter(function (v) { return v !== null && v !== undefined && v !== ''; }).length;
-    if (fn === 'last') return values[values.length - 1];
-    if (!fn || fn === 'first') return values[0];
-    var nums = values.map(toNumber).filter(function (n) { return n !== null; });
-    if (!nums.length) return null;
-    if (fn === 'sum') return nums.reduce(function (a, b) { return a + b; }, 0);
-    if (fn === 'avg') return nums.reduce(function (a, b) { return a + b; }, 0) / nums.length;
-    if (fn === 'min') return Math.min.apply(null, nums);
-    if (fn === 'max') return Math.max.apply(null, nums);
-    return values[0];
-  }
-
-  function isDateType(type) {
-    return /^(Nullable\()?(Date|DateTime)/.test(type || '');
-  }
-
-  function isNumericType(type) {
-    return /^(Nullable\()?(LowCardinality\()?(U?Int|Float|Decimal)/.test(type || '');
-  }
-
-  function columnType(table, name) {
-    for (var i = 0; i < table.columns.length; i++) if (table.columns[i].name === name) return table.columns[i].type;
-    return '';
-  }
-
   function addTitle(ctx) {
     var text = ctx.attr('title');
     if (!text) return;
@@ -117,8 +82,8 @@
    * 5 %, or with better="none", stay grey.
    */
   function delta(ctx, current, previous, better, format, rows) {
-    var cur = toNumber(current);
-    var prev = toNumber(previous);
+    var cur = ctx.toNumber(current);
+    var prev = ctx.toNumber(previous);
     if (cur === null || prev === null || prev === 0) return null;
     var change = (cur - prev) / Math.abs(prev);
     var tone = 'flat';
@@ -130,12 +95,54 @@
     return span;
   }
 
-  function shortDate(ctx) {
-    var f = new Intl.DateTimeFormat(ctx.locale, { day: 'numeric', month: 'short', timeZone: 'UTC' });
+  /** A date or date-time as written (2026-11-05, 2026-11-05 14:30:00), read as UTC so it is shown as written. */
+  function parseDate(value) {
+    var m = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2}))?)?/.exec(String(value));
+    if (!m) return null;
+    var d = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3], +(m[4] || 0), +(m[5] || 0), +(m[6] || 0)));
+    return Number.isNaN(d.getTime()) ? null : d;
+  }
+
+  var YEAR_MS = 365 * 86400000;
+
+  /**
+   * Labels for a date axis, chosen from its values: day and month; the time when
+   * date-times are not all at midnight; a short year when the values cover a
+   * year or more; month and year when every value is the first of a month.
+   * Null when the column does not hold dates.
+   */
+  function dateLabels(ctx, column, values) {
+    var kind = ctx.kind(column);
+    if (kind !== 'date' && kind !== 'datetime') return null;
+    var min = Infinity;
+    var max = -Infinity;
+    var distinct = new Set();
+    var withTime = false;
+    var firsts = true;
+    values.forEach(function (v) {
+      var d = parseDate(v);
+      if (!d) return;
+      var t = d.getTime();
+      if (t < min) min = t;
+      if (t > max) max = t;
+      distinct.add(t);
+      if (d.getUTCHours() || d.getUTCMinutes()) withTime = true;
+      if (d.getUTCDate() !== 1) firsts = false;
+    });
+    if (!distinct.size) return null;
+    withTime = withTime && kind === 'datetime';
+    var monthly = !withTime && firsts && distinct.size > 1;
+    var options = monthly ? { month: 'short', year: 'numeric' } : { day: 'numeric', month: 'short' };
+    if (!monthly && max - min >= YEAR_MS) options.year = '2-digit';
+    if (withTime) {
+      options.hour = '2-digit';
+      options.minute = '2-digit';
+    }
+    options.timeZone = 'UTC';
+    var f = new Intl.DateTimeFormat(ctx.locale, options);
     return function (value) {
-      var text = String(value);
-      var d = new Date(text.length <= 10 ? text + 'T00:00:00Z' : text.replace(' ', 'T') + 'Z');
-      return Number.isNaN(d.getTime()) ? text : f.format(d);
+      var d = parseDate(value);
+      return d ? f.format(d) : String(value);
     };
   }
 
@@ -211,7 +218,7 @@
     render: function (ctx) {
       var table = ctx.data();
       var column = ctx.attr('value');
-      var value = table ? aggregate(table.rows.map(function (r) { return r[column]; }), ctx.attr('aggregate') || 'first') : null;
+      var value = table ? ctx.aggregate(table.rows.map(function (r) { return r[column]; }), ctx.attr('aggregate') || 'first') : null;
       // The rows the figure covers: their currency, when the format reads it from a column.
       var covered = table ? ((ctx.attr('aggregate') || 'first') === 'first' ? table.rows.slice(0, 1) : table.rows) : [];
       var card = document.createElement('div');
@@ -234,9 +241,9 @@
       var compareCol = ctx.attr('compare');
       if (compareCol && table) {
         var agg = ctx.attr('aggregate') || 'first';
-        var previous = aggregate(table.rows.map(function (r) { return r[compareCol]; }), agg);
+        var previous = ctx.aggregate(table.rows.map(function (r) { return r[compareCol]; }), agg);
         var cmpCol = ctx.attr('compare-value');
-        var current = cmpCol ? aggregate(table.rows.map(function (r) { return r[cmpCol]; }), agg) : value;
+        var current = cmpCol ? ctx.aggregate(table.rows.map(function (r) { return r[cmpCol]; }), agg) : value;
         var d = delta(ctx, current, previous, ctx.attr('better') || 'none', ctx.attr('compare-format') || ctx.attr('format'), covered);
         if (d) {
           var line = document.createElement('span');
@@ -275,7 +282,7 @@
       var sort = ctx.attr('sort');
       if (sort === 'asc' || sort === 'desc') {
         rows.sort(function (a, b) {
-          var d = (toNumber(a[ys[0]]) || 0) - (toNumber(b[ys[0]]) || 0);
+          var d = (ctx.toNumber(a[ys[0]]) || 0) - (ctx.toNumber(b[ys[0]]) || 0);
           return sort === 'asc' ? d : -d;
         });
       }
@@ -287,7 +294,7 @@
       var chart = startChart(ctx);
       if (!chart) return;
       var c = ctx.theme.color;
-      var dateLabel = isDateType(columnType(table, x)) ? shortDate(ctx) : null;
+      var dateLabel = dateLabels(ctx, x, rows.map(function (r) { return r[x]; }));
       var categories = rows.map(function (r) {
         var v = r[x];
         if (v === null || v === undefined || v === '') return '–';
@@ -304,7 +311,7 @@
           barMaxWidth: horizontal ? 22 : 28,
           barGap: '12%',
           barCategoryGap: '38%',
-          data: rows.map(function (r) { return toNumber(r[col]); }),
+          data: rows.map(function (r) { return ctx.toNumber(r[col]); }),
           itemStyle: {
             borderRadius: stacked && !last ? 0 : radius,
             borderColor: stacked ? c.surface : undefined,
@@ -437,7 +444,7 @@
             values[name] = categories.map(function () { return null; });
             totals[name] = 0;
           }
-          var v = toNumber(r[y]);
+          var v = ctx.toNumber(r[y]);
           var i = index[String(r[x])];
           values[name][i] = (values[name][i] || 0) + (v || 0);
           totals[name] += v || 0;
@@ -455,13 +462,13 @@
       } else {
         ys.forEach(function (col, n) {
           var data = categories.map(function () { return null; });
-          table.rows.forEach(function (r) { data[index[String(r[x])]] = toNumber(r[col]); });
+          table.rows.forEach(function (r) { data[index[String(r[x])]] = ctx.toNumber(r[col]); });
           lines.push({ name: labels[n] || col, data: data });
         });
       }
       var direct = lines.length >= 2 && lines.length <= 4;
       var area = ctx.bool('area', false) && lines.length === 1;
-      var dateLabel = isDateType(columnType(table, x)) ? shortDate(ctx) : null;
+      var dateLabel = dateLabels(ctx, x, categories);
       var option = baseOption(ctx);
       if (lines.length === 1) option.color = [ctx.theme.single || ctx.theme.series[0]];
       option.xAxis = {
@@ -534,7 +541,7 @@
       var numeric = {};
       columns.forEach(function (col) {
         var f = formats[col];
-        numeric[col] = isNumericType(columnType(table, col)) || (f && f !== 'text' && f !== 'date' && f !== 'datetime' && f !== 'month');
+        numeric[col] = ctx.kind(col) === 'number' || Boolean(f && f !== 'text' && f !== 'date' && f !== 'datetime' && f !== 'month');
       });
       var maxRows = ctx.number('max-rows', 50);
       var state = { sort: null, dir: 1, query: '', all: false };
@@ -567,7 +574,7 @@
       function totalOf(rows) {
         var t = {};
         sumCols.forEach(function (c) {
-          t[c] = rows.reduce(function (acc, r) { return acc + (toNumber(r[c]) || 0); }, 0);
+          t[c] = rows.reduce(function (acc, r) { return acc + (ctx.toNumber(r[c]) || 0); }, 0);
         });
         // A column of money in several currencies has no total; one in a single currency keeps it.
         var mixed = {};
@@ -582,8 +589,8 @@
           }
         });
         ratioDefs.forEach(function (d) {
-          var den = toNumber(t[d.den]);
-          t[d.name] = mixed[d.num] || mixed[d.den] ? null : den ? (toNumber(t[d.num]) || 0) / den * d.factor : null;
+          var den = ctx.toNumber(t[d.den]);
+          t[d.name] = mixed[d.num] || mixed[d.den] ? null : den ? (ctx.toNumber(t[d.num]) || 0) / den * d.factor : null;
         });
         t[columns[0]] = (ctx.attr('totals-label') || ctx.t('table.total')).replace('{n}', ctx.format(rows.length, 'int'));
         return t;
@@ -685,7 +692,7 @@
           rows = rows.slice().sort(function (a, b) {
             var x = a[col];
             var y = b[col];
-            if (numeric[col]) return ((toNumber(x) || 0) - (toNumber(y) || 0)) * state.dir;
+            if (numeric[col]) return ((ctx.toNumber(x) || 0) - (ctx.toNumber(y) || 0)) * state.dir;
             return String(x === null || x === undefined ? '' : x).localeCompare(String(y === null || y === undefined ? '' : y), ctx.locale) * state.dir;
           });
         }
@@ -720,7 +727,7 @@
               chip.className = 'chip';
               chip.textContent = text;
               td.appendChild(chip);
-            } else if (drill && !computed && col in drillCells && toNumber(r[col])) {
+            } else if (drill && !computed && col in drillCells && ctx.toNumber(r[col])) {
               var link = document.createElement('span');
               link.textContent = text;
               var inputs = {};
@@ -797,7 +804,7 @@
       // Build the tree in the order rows arrive.
       var root = { label: rootLabel || '', value: 0, children: [], index: {}, depth: 0, key: 'root', rows: [] };
       table.rows.forEach(function (r) {
-        var v = toNumber(r[valueCol]) || 0;
+        var v = ctx.toNumber(r[valueCol]) || 0;
         var node = root;
         node.value += v;
         node.rows.push(r);

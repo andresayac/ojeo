@@ -18,6 +18,7 @@ import {
   aggregate,
   compare,
   formatValue,
+  isAggregate,
   isFormat,
   parseBinding,
   parseCondition,
@@ -29,11 +30,15 @@ import {
   isCurrency,
   MONEY_FORMATS,
   parseFormatSpec,
+  toNumber,
   type FormatSpec,
   type Look,
 } from '../../src/shared/template.js';
 
 type Column = { name: string; type: string };
+
+/** What a column holds, whatever database it came from. */
+export type ColumnKind = 'number' | 'date' | 'datetime' | 'text';
 type SourcePayload = { columns: Column[]; rows: unknown[][]; truncated: boolean } | { error: string };
 type DateRange = { from: string; to: string; preset: string; previous_from: string; previous_to: string };
 
@@ -89,6 +94,16 @@ export interface ComponentContext {
   list(name: string): string[];
   /** The data source named by an attribute (default "data"). */
   data(attribute?: string): Table | undefined;
+  /**
+   * What a column of the data source holds: "number", "date", "datetime" or "text".
+   * Read from its type in ClickHouse's or DuckDB's words (Nullable(Int32), BIGINT,
+   * DECIMAL(18,3), TIMESTAMP…), or from its values when the type says nothing.
+   */
+  kind(column: string, attribute?: string): ColumnKind;
+  /** A value as a number, or null: numbers, numeric text, and true/false as 1/0. */
+  toNumber(value: unknown): number | null;
+  /** Combines values: sum, avg, min, max, count, first or last (the default, and for unknown names: first). */
+  aggregate(values: unknown[], fn?: string): unknown;
   /** Evaluates a condition such as "leads == 0" against one row of data. */
   test(condition: string, row: Record<string, unknown>): boolean;
   /**
@@ -278,6 +293,42 @@ let filters: Record<string, DateRange> = {};
 let locale = 'en-US';
 let currency = DEFAULT_CURRENCY;
 let cleanups: (() => void)[] = [];
+
+// ---- column kinds ---------------------------------------------------------------
+
+/** ClickHouse wraps types in Nullable(…) and LowCardinality(…), in either order. */
+const WRAPPER = /^(?:Nullable|LowCardinality)\((.*)\)$/i;
+/** Number types in ClickHouse's words (Int32, UInt64, Float64, Decimal(18, 3)) and DuckDB's (INTEGER, BIGINT, DOUBLE, DECIMAL(18,3)). */
+const NUMBER_TYPE =
+  /^(?:U?Int(?:8|16|32|64|128|256)|Float(?:32|64)|BFloat16|Decimal(?:32|64|128|256)?|TINYINT|SMALLINT|INTEGER|BIGINT|HUGEINT|UTINYINT|USMALLINT|UINTEGER|UBIGINT|UHUGEINT|VARINT|BIGNUM|NUMERIC|FLOAT|REAL|DOUBLE)(?:\s*\(.*\))?$/i;
+const DATE_TYPE = /^Date(?:32)?$/i;
+const DATETIME_TYPE = /^(?:DateTime(?:64)?(?:\s*\(.*\))?|TIMESTAMP(?:_S|_MS|_NS)?(?: WITH TIME ZONE)?|TIMESTAMPTZ)$/i;
+
+function kindOfType(type: string): ColumnKind | null {
+  let t = type.trim();
+  for (let m = WRAPPER.exec(t); m; m = WRAPPER.exec(t)) t = m[1]!.trim();
+  if (NUMBER_TYPE.test(t)) return 'number';
+  if (DATE_TYPE.test(t)) return 'date';
+  if (DATETIME_TYPE.test(t)) return 'datetime';
+  return null;
+}
+
+let kinds = new WeakMap<Table, Map<string, ColumnKind>>();
+
+/** What a column holds: by its type, or, when the type names none of the kinds, by its first value. */
+function columnKind(table: Table, column: string): ColumnKind {
+  let known = kinds.get(table);
+  if (!known) kinds.set(table, (known = new Map()));
+  let kind = known.get(column);
+  if (kind) return kind;
+  kind = kindOfType(table.columns.find((c) => c.name === column)?.type ?? '') ?? 'text';
+  if (kind === 'text') {
+    const first = table.rows.find((r) => r[column] !== null && r[column] !== undefined && r[column] !== '')?.[column];
+    if (typeof first === 'number') kind = 'number';
+  }
+  known.set(column, kind);
+  return kind;
+}
 
 type Scope = Map<string, Record<string, unknown>>;
 
@@ -489,6 +540,13 @@ function drawComponent(el: HTMLElement, theme: Theme) {
       const name = dataName(attribute);
       return name ? tables.get(name) : undefined;
     },
+    kind: (column, attribute) => {
+      const name = dataName(attribute);
+      const table = name ? tables.get(name) : undefined;
+      return table && typeof column === 'string' ? columnKind(table, column) : 'text';
+    },
+    toNumber,
+    aggregate: (values, fn) => aggregate(Array.isArray(values) ? values : [], fn && isAggregate(fn) ? fn : 'first'),
     format: componentFormat,
     currencies: (format, rows) => formatCurrencies(format ? parseFormatSpec(format) : null, rows),
     resolveFormat: (format, rows) => {
@@ -1094,6 +1152,7 @@ function render(msg: RenderMessage) {
   currency = isCurrency(msg.currency) ? msg.currency : DEFAULT_CURRENCY;
   filters = msg.filters ?? {};
   tables = new Map(Object.entries(msg.data ?? {}).map(([k, v]) => [k, toTable(v)]));
+  kinds = new WeakMap();
   rowSource = new WeakMap();
   for (const [name, table] of tables) for (const row of table.rows) rowSource.set(row, name);
   drawnRows = new WeakMap();
