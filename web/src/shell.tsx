@@ -175,8 +175,14 @@ export function Shell(props: {
     return () => window.removeEventListener('keydown', onKey);
   }, []);
 
-  // Moving to another page closes the drawer on phones.
+  // Moving to another page closes the drawer on phones; so does Escape.
   useEffect(() => setDrawer(false), [path, props.area]);
+  useEffect(() => {
+    if (!drawer) return;
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && setDrawer(false);
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [drawer]);
 
   const shellApi = useMemo<ShellApi>(() => ({ setCompact, refreshLibrary: () => setLibraryKey((n) => n + 1) }), []);
   const rail = folded || compact;

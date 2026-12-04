@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useState } from 'react';
-import { LayoutDashboard, LayoutGrid, LayoutList, Plus, Search, X } from 'lucide-react';
+import { useEffect, useMemo, useState, type FormEvent, type KeyboardEvent } from 'react';
+import { ArrowRight, Eye, LayoutDashboard, LayoutGrid, LayoutList, Plus, Search, Sparkles, X } from 'lucide-react';
 import { api, chat, type DashboardSummary, type Me } from '../api';
 import { currentLanguage, relativeTime, t, type MessageKey } from '../i18n';
 import { Link, navigate, useLocation } from '../router';
@@ -33,6 +33,67 @@ function Status({ d }: { d: DashboardSummary }) {
   if (!d.published) return <span className="tag warn dot">{t('home.card.draft')}</span>;
   if (d.unpublished_changes && d.can_edit) return <span className="tag accent dot">{t('home.card.changes')}</span>;
   return <span className="tag good dot">{t('home.status.published')}</span>;
+}
+
+type Ask = 'create' | 'analyze';
+
+/**
+ * One box to start from: describe a dashboard to create, or ask a question about
+ * the data. It only carries the words to the page that does it; nothing is sent here.
+ */
+function AskBox() {
+  const [text, setText] = useState('');
+  const [mode, setMode] = useState<Ask>('create');
+  const go = () => {
+    const q = text.trim();
+    if (q) navigate(`${mode === 'create' ? '/new' : '/analysis'}?q=${encodeURIComponent(q)}`);
+  };
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    go();
+  };
+  const onKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+      e.preventDefault();
+      go();
+    }
+  };
+  return (
+    <form className="ask-box" onSubmit={submit}>
+      <div className="ask-row">
+        <Icon icon={Sparkles} className="ask-glyph" />
+        <label className="sr-only" htmlFor="home-ask">
+          {t('home.ask.label')}
+        </label>
+        <textarea
+          id="home-ask"
+          rows={2}
+          maxLength={4000}
+          value={text}
+          placeholder={t(mode === 'create' ? 'home.ask.create.placeholder' : 'home.ask.analyze.placeholder')}
+          onChange={(e) => setText(e.target.value)}
+          onKeyDown={onKey}
+        />
+      </div>
+      <div className="ask-foot">
+        <div className="seg" role="group" aria-label={t('home.ask.mode')}>
+          <button type="button" aria-pressed={mode === 'create'} onClick={() => setMode('create')}>
+            <Icon icon={LayoutDashboard} />
+            {t('home.ask.create')}
+          </button>
+          <button type="button" aria-pressed={mode === 'analyze'} onClick={() => setMode('analyze')}>
+            <Icon icon={Eye} />
+            {t('home.ask.analyze')}
+          </button>
+        </div>
+        <span className="muted small ask-hint">{t(mode === 'create' ? 'home.ask.create.hint' : 'home.ask.analyze.hint')}</span>
+        <button type="submit" className="btn btn-primary" disabled={!text.trim()}>
+          {t('home.ask.go')}
+          <Icon icon={ArrowRight} />
+        </button>
+      </div>
+    </form>
+  );
 }
 
 export function Home({ team }: { team: Me['teams'][number] }) {
@@ -184,6 +245,8 @@ export function Home({ team }: { team: Me['teams'][number] }) {
           )}
         </div>
       </div>
+
+      {assistant && scope === 'all' && !area && <AskBox />}
 
       <div className="lib-bar">
         <div className="tabs" role="tablist" aria-label={t('home.scopes')}>

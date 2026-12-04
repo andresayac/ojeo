@@ -713,7 +713,16 @@ export function ChatPanel(props: ChatPanelProps) {
  * The analysis assistant on its own page: questions about the team's data,
  * read-only, with the queries behind each answer in a panel beside it.
  */
-export function AnalysisPage({ conversation, locale }: { conversation: string | null; locale: string }) {
+export function AnalysisPage({
+  conversation,
+  initial,
+  locale,
+}: {
+  conversation: string | null;
+  /** A question written elsewhere (the question box on the home page), put in the box to send. */
+  initial?: string | null | undefined;
+  locale: string;
+}) {
   const [usage, setUsage] = useState<AiUsage | null>(null);
   const [list, setList] = useState<{ id: string; title: string; updated_at: string }[]>([]);
   const [current, setCurrent] = useState<string | null>(conversation);
@@ -813,6 +822,7 @@ export function AnalysisPage({ conversation, locale }: { conversation: string | 
             context={() => ({})}
             mode="analysis"
             locale={locale}
+            draft={initial && !conversation ? { seq: 1, text: initial } : undefined}
             onEvidence={(c, id) => setEvidence({ conversation: c, id })}
             onConversation={(id) => {
               setCurrent(id);

@@ -772,6 +772,20 @@ export const en = {
   'studio.remove': 'Remove',
   'studio.ask': 'Ask the assistant to change it',
   'studio.askPrefix': 'In the block «{block}», ',
+  'home.ask.label': 'Describe a dashboard to create, or ask about your data',
+  'home.ask.mode': 'What to do with it',
+  'home.ask.create': 'Create a dashboard',
+  'home.ask.analyze': 'Ask about the data',
+  'home.ask.create.placeholder': 'Describe the dashboard you need: what it shows, for whom, how often…',
+  'home.ask.analyze.placeholder': 'Ask a question about your data, e.g. which region sold most last month?',
+  'home.ask.create.hint': 'The assistant checks the data, explains its plan and builds a draft for you to review.',
+  'home.ask.analyze.hint': 'Answers with the data and shows how it got them; it changes nothing.',
+  'home.ask.go': 'Continue',
+  'wizard.steps': 'Steps',
+  'wizard.step.start.hint': 'Describe it, bring a report or pick a template',
+  'wizard.step.data.hint': 'Where the numbers come from, and the plan',
+  'wizard.step.look.hint': 'Format, accent color and density',
+  'wizard.step.draft.hint': 'The assistant builds it; you review it',
 } as const;
 
 export type MessageKey = keyof typeof en;

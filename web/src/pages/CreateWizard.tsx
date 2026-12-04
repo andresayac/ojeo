@@ -15,7 +15,8 @@ import {
 } from '../api';
 import { currentLanguage, t, translateError, type MessageKey } from '../i18n';
 import { Link, navigate } from '../router';
-import { formatUsd } from '../ui';
+import { Check } from 'lucide-react';
+import { formatUsd, Icon } from '../ui';
 import { toolLabel } from './ChatPanel';
 import { LookPicker } from './LookPicker';
 import { PlanCard, ProposalList } from './PlanCard';
@@ -93,8 +94,17 @@ const idle = (): Live => ({ steps: [], progress: '', text: '', notices: [], erro
 const HIDDEN_TOOLS = new Set(['submit_plan', 'submit_proposals']);
 const NOTICES = new Set(['refusal', 'limit', 'max_steps', 'truncated', 'stopped', 'fallback', 'budget']);
 
-export function CreateWizard({ conversation, theme }: { conversation: string | null; theme: 'light' | 'dark' }) {
-  const [s, setS] = useState<Saved>(() => load(conversation) ?? fresh());
+export function CreateWizard({
+  conversation,
+  initial,
+  theme,
+}: {
+  conversation: string | null;
+  /** A description written elsewhere (the question box on the home page), to start from. */
+  initial?: string | null | undefined;
+  theme: 'light' | 'dark';
+}) {
+  const [s, setS] = useState<Saved>(() => load(conversation) ?? { ...fresh(), text: (initial ?? '').slice(0, 4000) });
   const set = (patch: Partial<Saved>) => setS((cur) => ({ ...cur, ...patch }));
   const [file, setFile] = useState<File | null>(null);
   const [fileError, setFileError] = useState('');
@@ -356,6 +366,12 @@ export function CreateWizard({ conversation, theme }: { conversation: string | n
   }
 
   const current = STEPS.indexOf(s.step);
+  /** Under each step, what it is about; once passed, what was chosen in it. */
+  const hintOf = (step: Step, i: number): string => {
+    if (i < current && step === 'start') return t(`wizard.start.${s.start}` as MessageKey);
+    if (i < current && step === 'data' && s.connection) return s.connection;
+    return t(`wizard.step.${step}.hint` as MessageKey);
+  };
 
   return (
     <section className="page wizard">
@@ -372,26 +388,36 @@ export function CreateWizard({ conversation, theme }: { conversation: string | n
         </Link>
       </div>
 
-      <ol className="wizard-steps">
-        {STEPS.map((step, i) => {
-          const reachable = i < current && step !== 'draft' && !running && (step !== 'look' || s.plan !== null);
-          return (
-            <li key={step} className={i < current ? 'done' : i === current ? 'current' : ''} aria-current={i === current ? 'step' : undefined}>
-              {reachable ? (
-                <button type="button" onClick={() => set({ step })}>
-                  <span className="wizard-step-n">{i + 1}</span>
-                  {t(`wizard.step.${step}` as MessageKey)}
-                </button>
-              ) : (
-                <span>
-                  <span className="wizard-step-n">{i + 1}</span>
-                  {t(`wizard.step.${step}` as MessageKey)}
+      <div className="wizard-layout">
+        <ol className="wizard-steps" aria-label={t('wizard.steps')}>
+          {STEPS.map((step, i) => {
+            const reachable = i < current && step !== 'draft' && !running && (step !== 'look' || s.plan !== null);
+            const inner = (
+              <>
+                <span className="wizard-step-n" aria-hidden="true">
+                  {i < current ? <Icon icon={Check} /> : i + 1}
                 </span>
-              )}
-            </li>
-          );
-        })}
-      </ol>
+                <span className="wizard-step-text">
+                  <span className="wizard-step-name">{t(`wizard.step.${step}` as MessageKey)}</span>
+                  <span className="wizard-step-hint">{hintOf(step, i)}</span>
+                </span>
+              </>
+            );
+            return (
+              <li key={step} className={i < current ? 'done' : i === current ? 'current' : ''} aria-current={i === current ? 'step' : undefined}>
+                {reachable ? (
+                  <button type="button" onClick={() => set({ step })}>
+                    {inner}
+                  </button>
+                ) : (
+                  <span>{inner}</span>
+                )}
+              </li>
+            );
+          })}
+        </ol>
+
+        <div className="wizard-main">
 
       {error && <p className="form-error">{error}</p>}
       {overLimit && <p className="notice">{t('chat.notice.limit')}</p>}
@@ -609,7 +635,9 @@ export function CreateWizard({ conversation, theme }: { conversation: string | n
         </div>
       )}
 
-      {usage?.enabled && <p className="muted small">{t('chat.usage', { used: formatUsd(usage.used_usd), limit: formatUsd(usage.limit_usd) })}</p>}
+          {usage?.enabled && <p className="muted small">{t('chat.usage', { used: formatUsd(usage.used_usd), limit: formatUsd(usage.limit_usd) })}</p>}
+        </div>
+      </div>
     </section>
   );
 }

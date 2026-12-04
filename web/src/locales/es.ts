@@ -774,6 +774,20 @@ export const es: Record<MessageKey, string> = {
   'studio.remove': 'Quitar',
   'studio.ask': 'Pedir un cambio al asistente',
   'studio.askPrefix': 'En el bloque «{block}», ',
+  'home.ask.label': 'Describe un tablero para crear o pregunta sobre tus datos',
+  'home.ask.mode': 'Qué hacer con esto',
+  'home.ask.create': 'Crear un tablero',
+  'home.ask.analyze': 'Preguntar a los datos',
+  'home.ask.create.placeholder': 'Describe el tablero que necesitas: qué muestra, para quién, cada cuánto…',
+  'home.ask.analyze.placeholder': 'Haz una pregunta a tus datos, p. ej. ¿qué región vendió más el mes pasado?',
+  'home.ask.create.hint': 'El asistente revisa los datos, explica su plan y arma un borrador para que lo revises.',
+  'home.ask.analyze.hint': 'Responde con los datos y muestra cómo los obtuvo; no cambia nada.',
+  'home.ask.go': 'Continuar',
+  'wizard.steps': 'Pasos',
+  'wizard.step.start.hint': 'Descríbelo, trae un reporte o elige una plantilla',
+  'wizard.step.data.hint': 'De dónde salen los números, y el plan',
+  'wizard.step.look.hint': 'Formato, color de acento y densidad',
+  'wizard.step.draft.hint': 'El asistente lo arma; tú lo revisas',
 };
 
 /**

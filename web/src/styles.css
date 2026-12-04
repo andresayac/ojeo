@@ -498,17 +498,26 @@ input[type='checkbox'], input[type='radio'] { min-height: 0; accent-color: var(-
 /* Creation wizard */
 .field textarea { width: 100%; resize: vertical; min-height: 64px; font: inherit; font-size: 14px; color: var(--ink); background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 8px 10px; }
 .field input[type='file'] { padding: 6px 10px; min-height: 40px; }
-.wizard { max-width: 880px; }
-.wizard-steps { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px 4px; align-items: center; }
-.wizard-steps li { display: flex; align-items: center; color: var(--muted); font-size: 13px; font-weight: 500; }
-.wizard-steps li + li::before { content: ''; width: 22px; height: 1px; background: var(--line); margin: 0 6px 0 2px; }
-.wizard-steps li > span, .wizard-steps li > button { display: inline-flex; align-items: center; gap: 8px; padding: 4px 8px 4px 4px; border-radius: var(--radius-full); }
+.wizard { max-width: 1120px; }
+/* The steps in a column beside the step itself; each says what it is about, or what was chosen. */
+.wizard-layout { display: grid; grid-template-columns: 232px minmax(0, 1fr); gap: var(--space-8); align-items: start; }
+.wizard-main { display: flex; flex-direction: column; gap: var(--space-4); min-width: 0; }
+.wizard-steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; position: sticky; top: var(--space-6); }
+.wizard-steps li { position: relative; color: var(--muted); }
+.wizard-steps li:not(:last-child)::after { content: ''; position: absolute; left: 22px; top: 36px; bottom: -6px; width: 1px; background: var(--line); }
+.wizard-steps li.done::after { background: var(--accent); }
+.wizard-steps li > span, .wizard-steps li > button { display: flex; align-items: flex-start; gap: 12px; width: 100%; padding: 8px 10px; border-radius: var(--radius-md); text-align: left; }
 .wizard-steps li > button { border: 0; background: transparent; color: inherit; font: inherit; cursor: pointer; }
 .wizard-steps li > button:hover { background: var(--sunken); color: var(--ink); }
-.wizard-step-n { display: inline-grid; place-items: center; width: 24px; height: 24px; border-radius: 50%; border: 1px solid var(--line); background: var(--surface); font-size: 12px; font-variant-numeric: tabular-nums; }
+.wizard-steps li.current > span { background: var(--surface); box-shadow: var(--shadow-sm); color: var(--ink); }
+.wizard-step-n { flex: none; display: inline-grid; place-items: center; width: 24px; height: 24px; border-radius: 50%; border: 1px solid var(--line); background: var(--surface); font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.wizard-step-n svg { width: 14px; height: 14px; }
 .wizard-steps li.done .wizard-step-n { background: var(--accent-soft); border-color: transparent; color: var(--accent); }
-.wizard-steps li.current { color: var(--ink); font-weight: 600; }
 .wizard-steps li.current .wizard-step-n { background: var(--ink); border-color: var(--ink); color: var(--bg); }
+.wizard-step-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; padding-top: 2px; }
+.wizard-step-name { font-size: 13px; font-weight: 600; line-height: 18px; }
+.wizard-step-hint { font-size: 12px; line-height: 16px; color: var(--muted); overflow-wrap: anywhere; }
+.wizard-steps li.done .wizard-step-hint { color: var(--ink); }
 .wizard-body { display: flex; flex-direction: column; gap: 14px; }
 .wizard-question { font-family: var(--display); font-size: 20px; font-weight: 600; letter-spacing: -0.01em; }
 .wizard-foot { padding-top: 4px; }
@@ -526,9 +535,12 @@ input[type='checkbox'], input[type='radio'] { min-height: 0; accent-color: var(-
 .choice.compact { padding: 10px 12px; }
 .choice.static { cursor: default; }
 .choice.static:hover { border-color: var(--line); }
-@media (max-width: 560px) {
-  .wizard-steps { gap: 6px 10px; }
-  .wizard-steps li + li::before { display: none; }
+@media (max-width: 900px) {
+  .wizard-layout { grid-template-columns: minmax(0, 1fr); gap: var(--space-4); }
+  .wizard-steps { position: static; flex-direction: row; overflow-x: auto; gap: 4px; }
+  .wizard-steps li { flex: none; }
+  .wizard-steps li::after { display: none; }
+  .wizard-step-hint { display: none; }
 }
 .proposal-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
 
@@ -684,8 +696,8 @@ input[type='checkbox'], input[type='radio'] { min-height: 0; accent-color: var(-
   .shell, .shell[data-nav='rail'] { grid-template-columns: minmax(0, 1fr); }
   .mobile-bar { display: flex; align-items: center; gap: 8px; position: sticky; top: 0; z-index: 30; height: var(--topbar-height); padding: 0 8px; background: color-mix(in srgb, var(--bg) 92%, transparent); border-bottom: 1px solid var(--line); backdrop-filter: blur(8px); }
   .mobile-title { flex: 1; font-weight: 600; }
-  .sidebar { position: fixed; left: 0; top: 0; bottom: 0; z-index: 60; width: min(300px, 86vw); transform: translateX(-102%); transition: transform 0.2s ease; box-shadow: var(--shadow-lg); }
-  .shell[data-drawer='open'] .sidebar { transform: none; }
+  .sidebar { position: fixed; left: 0; top: 0; bottom: 0; z-index: 60; width: min(300px, 86vw); transform: translateX(-102%); transition: transform 0.2s ease, visibility 0.2s; visibility: hidden; }
+  .shell[data-drawer='open'] .sidebar { transform: none; visibility: visible; box-shadow: var(--shadow-lg); }
   .sidebar[data-rail] .team-names, .sidebar[data-rail] .nav-text, .sidebar[data-rail] .person-names, .sidebar[data-rail] .nav-label { display: revert; }
   .sidebar-fold { display: none; }
   .sidebar-close { display: inline-flex; }
@@ -748,6 +760,16 @@ input[type='checkbox'], input[type='radio'] { min-height: 0; accent-color: var(-
   .dash-body { padding: var(--space-4) var(--space-3) var(--space-8); }
   .inspector { position: fixed; left: 0; right: 0; bottom: 0; top: auto; z-index: 45; height: min(80vh, 640px); border-left: 0; border-radius: var(--radius-xl) var(--radius-xl) 0 0; box-shadow: var(--shadow-lg); }
 }
+
+/* Home: one box to describe a dashboard to create, or to ask the data a question */
+.ask-box { display: flex; flex-direction: column; gap: var(--space-3); padding: var(--space-4) var(--space-4) var(--space-3); border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--surface); box-shadow: var(--shadow-sm); }
+.ask-box:focus-within { border-color: var(--ai); box-shadow: 0 0 0 3px var(--ai-soft); }
+.ask-row { display: flex; gap: var(--space-3); align-items: flex-start; }
+.ask-glyph { flex: none; width: 20px; height: 20px; margin-top: 2px; color: var(--ai); }
+.ask-box textarea { flex: 1; min-width: 0; min-height: 48px; max-height: 200px; padding: 0; border: 0; outline: none; resize: none; background: transparent; color: var(--ink); font: inherit; font-size: 15px; line-height: 24px; }
+.ask-box textarea::placeholder { color: var(--muted); }
+.ask-foot { display: flex; align-items: center; gap: var(--space-3); flex-wrap: wrap; padding-left: 32px; }
+.ask-hint { flex: 1; min-width: 200px; }
 
 /* Library: recent dashboards, then all of them by area */
 .library .page-head { align-items: center; }
