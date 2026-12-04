@@ -118,7 +118,7 @@ Imported files are kept in the `app-data` volume (`/app/data/files`, one DuckDB 
 
 ## Try it (development)
 
-Node 22 or later and pnpm (`corepack enable` installs the version `package.json` names).
+Node 22 or later and pnpm 12 (`npm install -g pnpm@12.9.1`, the version the Dockerfile and CI use).
 
 ```bash
 pnpm install
