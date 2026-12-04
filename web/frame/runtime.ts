@@ -73,7 +73,7 @@ export interface Theme {
   color: Record<'ink' | 'muted' | 'line' | 'surface' | 'sunken' | 'accent' | 'accentSoft' | 'good' | 'bad' | 'warn' | 'bg', string>;
   /** Categorical palette, in order. Validated for color vision deficiency in both modes. */
   series: string[];
-  /** Color of a chart with a single series: the page's accent when it chose one. */
+  /** Color of a chart with a single series: the page's accent. */
   single: string;
   font: string;
 }
@@ -444,8 +444,8 @@ function readTheme(mode: 'light' | 'dark'): Theme {
       warn: v('--warn'),
     },
     series: PALETTE[mode],
-    // A page with its own accent draws a single series in it; otherwise the first categorical color.
-    single: document.documentElement.style.getPropertyValue('--accent') ? v('--accent') : PALETTE[mode][0]!,
+    // A single series is drawn in the page's accent (emerald unless the page chose another).
+    single: v('--accent'),
     font: v('--font'),
   };
 }
@@ -1012,7 +1012,7 @@ function applyLook(look: Look, mode: 'light' | 'dark') {
   root.dataset['theme'] = mode;
   root.dataset['format'] = look.format ?? 'panel';
   root.dataset['density'] = look.density ?? 'comfortable';
-  if (look.accent && look.accent !== 'blue') {
+  if (look.accent && look.accent !== 'emerald') {
     const [accent, soft] = ACCENTS[look.accent][mode];
     root.style.setProperty('--accent', accent);
     root.style.setProperty('--accent-soft', soft);

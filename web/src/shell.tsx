@@ -7,12 +7,13 @@ import {
   House,
   LayoutDashboard,
   LogOut,
-  Menu as MenuIcon,
   Monitor,
   Moon,
-  PanelLeftClose,
-  PanelLeftOpen,
+  PanelLeft,
+  Pin,
+  PinOff,
   Plug,
+  Plus,
   ScanSearch,
   Search,
   Settings,
@@ -145,7 +146,29 @@ export function areasOf(list: DashboardSummary[]): { id: string; name: string; c
   return [...map.values()].sort((a, b) => a.name.localeCompare(b.name));
 }
 
+/** Kept in this browser: 'pinned' keeps the menu beside the page on wide screens. */
 const NAV_KEY = 'nav';
+/** From this width the menu may be pinned beside the page; below it, it only opens over the page. */
+const PIN_QUERY = '(min-width: 1440px)';
+
+/** Whether a media query matches now, following it as the window changes. */
+export function useMedia(query: string): boolean {
+  const [on, setOn] = useState(() => typeof matchMedia === 'function' && matchMedia(query).matches);
+  useEffect(() => {
+    const mq = matchMedia(query);
+    const update = () => setOn(mq.matches);
+    update();
+    mq.addEventListener('change', update);
+    return () => mq.removeEventListener('change', update);
+  }, [query]);
+  return on;
+}
+
+/** A key press typed into a field or an editable text, which a shortcut should leave alone. */
+export function typing(e: KeyboardEvent): boolean {
+  const el = e.target as HTMLElement | null;
+  return Boolean(el && (el.isContentEditable || /^(input|textarea|select)$/i.test(el.tagName)));
+}
 
 export function Shell(props: {
   me: Me;
@@ -159,15 +182,18 @@ export function Shell(props: {
   children: ReactNode;
 }) {
   const { me, team, canAdmin, path } = props;
-  const [folded, setFolded] = useState(() => {
+  // The menu opens over the page; on a wide screen it may be pinned beside it, never by default.
+  const [pinned, setPinned] = useState(() => {
     try {
-      return localStorage.getItem(NAV_KEY) === 'rail';
+      return localStorage.getItem(NAV_KEY) === 'pinned';
     } catch {
       return false;
     }
   });
+  const wide = useMedia(PIN_QUERY);
   const [compact, setCompact] = useState(false);
   const [drawer, setDrawer] = useState(false);
+  const closeButton = useRef<HTMLButtonElement>(null);
   /** The search: closed, to go somewhere, or to open what is picked in a new tab. */
   const [palette, setPalette] = useState<false | 'go' | 'tab'>(false);
   const [slot, setSlot] = useState<HTMLElement | null>(null);
@@ -196,22 +222,34 @@ export function Shell(props: {
     );
   }, [team]);
 
-  // Ctrl+K (⌘K) searches from anywhere.
+  // Pinned, on a wide screen, and not given up to a page that needs the width (the editor).
+  const docked = pinned && wide && !compact;
+
+  // Ctrl+K (⌘K) searches from anywhere; Ctrl+B (⌘B) opens or closes the menu.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+      if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey) return;
+      const key = e.key.toLowerCase();
+      if (key === 'k') {
         e.preventDefault();
         setPalette((v) => (v ? false : 'go'));
+      } else if (key === 'b' && !docked && !typing(e)) {
+        e.preventDefault();
+        setDrawer((v) => !v);
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, []);
+  }, [docked]);
 
-  // Moving to another page closes the drawer on phones; so does Escape.
+  // Choosing a page closes the menu; so do Escape and a click beside it.
   useEffect(() => setDrawer(false), [path, props.area]);
   useEffect(() => {
+    if (docked) setDrawer(false);
+  }, [docked]);
+  useEffect(() => {
     if (!drawer) return;
+    closeButton.current?.focus();
     const onKey = (e: KeyboardEvent) => e.key === 'Escape' && setDrawer(false);
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
@@ -219,12 +257,11 @@ export function Shell(props: {
 
   const shellApi = useMemo<ShellApi>(() => ({ setCompact, refreshLibrary: () => setLibraryKey((n) => n + 1) }), []);
   const topBar = useMemo<TopBar>(() => ({ slot, search: (newTab) => setPalette(newTab ? 'tab' : 'go') }), [slot]);
-  const rail = folded || compact;
-  const fold = () => {
-    const next = !folded;
-    setFolded(next);
+  const pin = (next: boolean) => {
+    setPinned(next);
+    setDrawer(false);
     try {
-      localStorage.setItem(NAV_KEY, next ? 'rail' : 'full');
+      localStorage.setItem(NAV_KEY, next ? 'pinned' : 'over');
     } catch {
       // Storage blocked: the choice lasts for this visit.
     }
@@ -237,12 +274,11 @@ export function Shell(props: {
   const section = path.startsWith('/admin') ? 'admin' : path.startsWith('/analysis') ? 'analysis' : path === '/new' || path === '/assistant' ? 'new' : path === '/connect' ? 'connect' : path === '/files' ? 'files' : 'home';
 
   const nav = (
-    <nav className="sidebar" aria-label={t('nav.main')} data-rail={rail ? 'true' : undefined}>
+    <nav className="sidebar" id="app-menu" aria-label={t('nav.main')}>
       <div className="sidebar-top">
         {team ? (
           <Popover
             className="team-switch"
-            title={rail ? t('nav.switchTeam') : undefined}
             align="start"
             label={
               <>
@@ -296,27 +332,38 @@ export function Shell(props: {
             </span>
           </span>
         )}
-        <button type="button" className="btn btn-ghost btn-small btn-icon sidebar-fold" onClick={fold} title={folded ? t('nav.expand') : t('nav.collapse')} aria-label={folded ? t('nav.expand') : t('nav.collapse')}>
-          <Icon icon={folded ? PanelLeftOpen : PanelLeftClose} />
+        <button
+          type="button"
+          className="btn btn-ghost btn-small btn-icon sidebar-pin"
+          onClick={() => pin(!pinned)}
+          aria-pressed={docked}
+          title={docked ? t('nav.unpin') : t('nav.pin')}
+          aria-label={docked ? t('nav.unpin') : t('nav.pin')}
+        >
+          <Icon icon={docked ? PinOff : Pin} />
         </button>
-        <button type="button" className="btn btn-ghost btn-icon sidebar-close" onClick={() => setDrawer(false)} aria-label={t('nav.menuClose')}>
+        <button ref={closeButton} type="button" className="btn btn-ghost btn-small btn-icon sidebar-close" onClick={() => setDrawer(false)} aria-label={t('nav.menuClose')} title={t('nav.menuClose')}>
           <Icon icon={X} />
         </button>
       </div>
 
+      {team && assistant && (
+        <Link href="/new" className="btn btn-primary sidebar-new" aria-current={section === 'new' ? 'page' : undefined}>
+          <Icon icon={Plus} />
+          {t('nav.new')}
+        </Link>
+      )}
+
       {team && (
         <div className="nav-group">
-          <NavLink href="/" look={moduleOf('/')} label={t('nav.home')} current={section === 'home' && onHome && !props.area} rail={rail} />
-          {assistant && <NavLink href="/new" look={moduleOf('/new')} label={t('nav.new')} current={section === 'new'} rail={rail} />}
-          <NavLink href="/analysis" look={moduleOf('/analysis')} label={t('nav.analysis')} current={section === 'analysis'} rail={rail} />
-          <NavLink href="/files" look={moduleOf('/files')} label={t('nav.files')} current={section === 'files'} rail={rail} />
-          {canAdmin && team.role === 'lead' && (
-            <NavLink href={`/admin/t/${team.id}?tab=datasets`} look={moduleOf('/data')} label={t('nav.data')} current={false} rail={rail} />
-          )}
+          <NavLink href="/" look={moduleOf('/')} label={t('nav.home')} current={section === 'home' && onHome && !props.area} />
+          <NavLink href="/analysis" look={moduleOf('/analysis')} label={t('nav.analysis')} current={section === 'analysis'} />
+          <NavLink href="/files" look={moduleOf('/files')} label={t('nav.files')} current={section === 'files'} />
+          {canAdmin && team.role === 'lead' && <NavLink href={`/admin/t/${team.id}?tab=datasets`} look={moduleOf('/data')} label={t('nav.data')} current={false} />}
         </div>
       )}
 
-      {team && !rail && areas.length > 0 && (
+      {team && areas.length > 0 && (
         <div className="nav-group">
           <p className="nav-label">{t('nav.areas')}</p>
           {areas.map((a, i) => (
@@ -329,7 +376,7 @@ export function Shell(props: {
         </div>
       )}
 
-      {team && !rail && recentShown.length > 0 && (
+      {team && recentShown.length > 0 && (
         <div className="nav-group">
           <p className="nav-label">{t('nav.recent')}</p>
           {recentShown.map((r) => {
@@ -346,27 +393,33 @@ export function Shell(props: {
         </div>
       )}
 
-      <div className="sidebar-foot">
-        {canAdmin && <NavLink href="/admin" look={moduleOf('/admin')} label={t('nav.settings')} current={section === 'admin'} rail={rail} />}
-        <Popover
-          className="person"
-          side="above"
-          align="start"
-          title={rail ? me.user.name : undefined}
-          label={
-            <>
-              <span className="avatar small" aria-hidden="true">
-                {initials(me.user.name)}
-              </span>
-              <span className="person-names">
-                <span className="ellipsis">{me.user.name}</span>
-                <span className="muted small ellipsis">{me.user.email}</span>
-              </span>
-            </>
-          }
-        >
+      {canAdmin && (
+        <div className="sidebar-foot">
+          <NavLink href="/admin" look={moduleOf('/admin')} label={t('nav.settings')} current={section === 'admin'} />
+        </div>
+      )}
+    </nav>
+  );
+
+  // The person, at the end of the top bar: who is signed in, the theme, the language, signing out.
+  const person = (
+    <Popover
+      className="person"
+      align="end"
+      title={me.user.name}
+      label={
+        <span className="avatar small" aria-hidden="true">
+          {initials(me.user.name)}
+        </span>
+      }
+    >
           {(close) => (
             <>
+              <div className="person-card">
+                <span className="ellipsis">{me.user.name}</span>
+                <span className="muted small ellipsis">{me.user.email}</span>
+              </div>
+              <hr className="menu-sep" />
               <p className="menu-label">{t('nav.theme')}</p>
               {(
                 [
@@ -418,35 +471,44 @@ export function Shell(props: {
               </button>
             </>
           )}
-        </Popover>
-      </div>
-    </nav>
+    </Popover>
   );
 
   return (
     <ShellContext.Provider value={shellApi}>
       <TopBarContext.Provider value={topBar}>
-        <div className="shell" data-nav={rail ? 'rail' : 'full'} data-drawer={drawer ? 'open' : undefined}>
+        <div className="shell" data-docked={docked ? 'true' : undefined} data-drawer={drawer && !docked ? 'open' : undefined}>
           <a className="skip-link" href="#main">
             {t('nav.skip')}
           </a>
           {nav}
-          {drawer && <div className="drawer-scrim" onClick={() => setDrawer(false)} aria-hidden="true" />}
+          {drawer && !docked && <div className="drawer-scrim" onClick={() => setDrawer(false)} aria-hidden="true" />}
           <div className="shell-body">
             <header className="topbar">
-              <button type="button" className="btn btn-ghost btn-icon topbar-menu" onClick={() => setDrawer(true)} aria-label={t('nav.menu')}>
-                <Icon icon={MenuIcon} />
-              </button>
+              {!docked && (
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-icon topbar-menu"
+                  onClick={() => setDrawer((v) => !v)}
+                  aria-expanded={drawer}
+                  aria-controls="app-menu"
+                  aria-label={t('nav.menu')}
+                  title={`${t('nav.menu')} (Ctrl B)`}
+                >
+                  <Icon icon={PanelLeft} />
+                </button>
+              )}
               <div className="topbar-tabs" ref={setSlot}>
                 {!team && <span className="topbar-title ellipsis">{t('app.name')}</span>}
               </div>
               {team && (
-                <button type="button" className="topbar-search" onClick={() => setPalette('go')} title={`${t('nav.search')} (Ctrl K)`}>
+                <button type="button" className="topbar-search" onClick={() => setPalette('go')} title={`${t('nav.search')} (Ctrl K)`} aria-label={t('nav.search')}>
                   <Icon icon={Search} />
                   <span className="topbar-search-text">{t('nav.search')}</span>
                   <span className="kbd topbar-search-text">Ctrl K</span>
                 </button>
               )}
+              {person}
             </header>
             <main className="content" id="main" tabIndex={-1}>
               {props.children}
@@ -461,9 +523,9 @@ export function Shell(props: {
   );
 }
 
-function NavLink(props: { href: string; look: ModuleLook; label: string; current: boolean; rail: boolean }) {
+function NavLink(props: { href: string; look: ModuleLook; label: string; current: boolean }) {
   return (
-    <Link href={props.href} className="nav-item" style={hueStyle(props.look.hue)} aria-current={props.current ? 'page' : undefined} title={props.rail ? props.label : undefined}>
+    <Link href={props.href} className="nav-item" style={hueStyle(props.look.hue)} aria-current={props.current ? 'page' : undefined}>
       <span className="nav-ico" aria-hidden="true">
         <Icon icon={props.look.icon} />
       </span>

@@ -23,6 +23,7 @@ import {
   History,
   Link as LinkIcon,
   MousePointerClick,
+  PanelLeftClose,
   PanelRightClose,
   Pencil,
   Redo2,
@@ -579,6 +580,18 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, []);
+  // Ctrl+J (⌘J) opens or closes the assistant beside the dashboard, from anywhere on the page.
+  const canAsk = Boolean(aiUsage?.enabled) && dash !== null && dash !== 'missing' && !dash.archived;
+  useEffect(() => {
+    if (!canAsk || !active) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || e.key.toLowerCase() !== 'j') return;
+      e.preventDefault();
+      setPanel((now) => (now === 'assistant' ? null : 'assistant'));
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [canAsk, active]);
   const tabs = dash && dash !== 'missing' ? (dash.doc.tabs ?? []) : [];
   const activeTab = tabs.some((x) => x.id === tab) ? tab : tabs[0]?.id;
 
@@ -1039,7 +1052,7 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
     );
   } else if (dash.version.kind === 'draft') {
     strip = (
-      <div className="strip" role="status">
+      <div className="strip neutral" role="status">
         <Icon icon={FilePen} />
         <span className="strip-text">{t('dash.draftNotice')}</span>
         {assumptions.length > 0 && (
@@ -1058,7 +1071,7 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
   ) : dash.version.kind === 'history' ? (
       <span className="tag">{t('hist.version', { n: dash.version.number })}</span>
     ) : dash.version.kind === 'draft' ? (
-      <span className="tag warn dot">{dash.published ? t('dash.unpublished') : t('dash.version.draft')}</span>
+      <span className="tag dot">{dash.published ? t('dash.unpublished') : t('dash.version.draft')}</span>
     ) : (
       <span className="tag good dot">{t('dash.version.published')}</span>
     );
@@ -1066,7 +1079,7 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
   const filters = (dash.doc.filters ?? []).filter((f) => !f.tabs || !activeTab || f.tabs.includes(activeTab));
 
   return (
-    <div className={`dash${shown ? ' has-inspector' : ''}${studio ? ' is-editing' : ''}`}>
+    <div className={`dash${shown ? ' has-inspector' : ''}${studio ? ' is-editing' : ' is-reading'}`}>
       {studio && (
         <aside className="studio-outline" aria-label={t('studio.outline')}>
           <div className="studio-section">
@@ -1471,8 +1484,18 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
             />
           )}
         </div>
+        {canAsk && !studio && !shown && !editing && !selecting && (
+          <div className="ask-dock">
+            <button type="button" className="ask-bar" onClick={() => setPanel('assistant')} title={`${t('dash.ask')} (Ctrl J)`}>
+              <Icon icon={Sparkles} />
+              <span className="ask-bar-text">{t('dash.ask')}</span>
+              <span className="kbd ask-bar-kbd">Ctrl J</span>
+            </button>
+          </div>
+        )}
       </div>
 
+      {shown && <div className="inspector-scrim" onClick={() => setPanel(null)} aria-hidden="true" />}
       {(shown || (chatAlive && aiUsage?.enabled)) && (
         <aside className="inspector" aria-label={t('insp.label')} hidden={!shown}>
           <div className="inspector-head">
@@ -1493,7 +1516,7 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
               ))}
             </div>
             <button type="button" className="btn btn-icon btn-ghost" onClick={() => setPanel(null)} aria-label={t('insp.close')} title={t('insp.close')}>
-              <Icon icon={PanelRightClose} />
+              <Icon icon={studio ? PanelRightClose : PanelLeftClose} />
             </button>
           </div>
           {chatAlive && aiUsage?.enabled && (

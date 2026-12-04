@@ -91,7 +91,7 @@ Classes:
 "look" (optional) sets how the page looks; changing it never changes the content:
 "look": { "format": "panel", "accent": "teal", "density": "compact" }
 - format: panel (default) draws the blocks on the 12-column grid. report is a visual analysis: a narrated document read top to bottom in one column (block widths are ignored). Write it as a story: a first block with the main conclusion in one or two sentences; then sections, each with a heading, a sentence or two that read the figures (put the figures in bindings) and the chart or table that shows them; a last block with conclusions and what to watch. Sentences must stay true when the filters change: words like "rose" or "fell" go in elements shown with data-if.
-- accent: ${ACCENT_NAMES.join(', ')} (default blue). It sets var(--accent) and var(--accent-soft): use them for highlights, never fixed colors.
+- accent: ${ACCENT_NAMES.join(', ')} (default emerald). It sets var(--accent) and var(--accent-soft): use them for highlights, never fixed colors.
 - density: comfortable (default) or compact (less space between and inside blocks).
 
 ## Assumptions

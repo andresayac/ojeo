@@ -6,7 +6,7 @@ import { t, type MessageKey } from '../i18n';
 export function LookPicker(props: { look: Look; onChange: (look: Look) => void; theme: 'light' | 'dark'; preview?: boolean; disabled?: boolean }) {
   const { look, onChange, theme } = props;
   const format = look.format ?? 'panel';
-  const accent = look.accent ?? 'blue';
+  const accent = look.accent ?? 'emerald';
   const density = look.density ?? 'comfortable';
   const [accentColor, accentSoft] = ACCENTS[accent][theme];
 

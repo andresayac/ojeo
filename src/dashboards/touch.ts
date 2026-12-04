@@ -32,7 +32,7 @@ export type TouchEdit = z.infer<typeof TouchEditSchema>;
 /** The edits that change the page's html. */
 export type HtmlTouchEdit = Exclude<TouchEdit, { op: 'look' | 'assumptions' }>;
 
-const LOOK_DEFAULTS: Required<Look> = { format: 'panel', accent: 'blue', density: 'comfortable' };
+const LOOK_DEFAULTS: Required<Look> = { format: 'panel', accent: 'emerald', density: 'comfortable' };
 
 /** A look without its default values, so choosing the default leaves the document as it was. */
 export function lookWithoutDefaults(look: Look): Look | undefined {

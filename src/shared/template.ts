@@ -477,6 +477,7 @@ export type Density = (typeof DENSITIES)[number];
  * Each accent reads as text at 4.5:1 or more on the page and its panels.
  */
 export const ACCENTS = {
+  emerald: { light: ['#047857', '#e6f4ed'], dark: ['#34d399', '#123228'] },
   blue: { light: ['#2b50d4', '#e8ecfb'], dark: ['#8fa6ff', '#252c4c'] },
   teal: { light: ['#0f766e', '#e0f2f0'], dark: ['#5fd4c4', '#173a37'] },
   violet: { light: ['#6d3fd6', '#efe9fb'], dark: ['#b4a0ff', '#2e2650'] },

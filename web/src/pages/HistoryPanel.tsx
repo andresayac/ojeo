@@ -63,7 +63,7 @@ export function HistoryPanel(props: {
               <li key={v.number} className={v.number === props.shown ? 'current' : undefined} aria-current={v.number === props.shown ? 'true' : undefined}>
                 <div className="hist-row">
                   <strong>{t('hist.version', { n: v.number })}</strong>
-                  {latest && <span className="tag warn">{t('dash.version.draft')}</span>}
+                  {latest && <span className="tag">{t('dash.version.draft')}</span>}
                   {v.number === data.published && <span className="tag good">{t('dash.version.published')}</span>}
                   {v.number === props.shown && <span className="muted small">{t('hist.onScreen')}</span>}
                 </div>

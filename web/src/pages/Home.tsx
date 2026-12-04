@@ -32,7 +32,7 @@ const href = (d: DashboardSummary) => `/d/${encodeURIComponent(d.name)}${d.publi
 
 function Status({ d }: { d: DashboardSummary }) {
   if (d.archived) return <span className="tag">{t('home.card.archived')}</span>;
-  if (!d.published) return <span className="tag warn dot">{t('home.card.draft')}</span>;
+  if (!d.published) return <span className="tag dot">{t('home.card.draft')}</span>;
   if (d.unpublished_changes && d.can_edit) return <span className="tag accent dot">{t('home.card.changes')}</span>;
   return <span className="tag good dot">{t('home.status.published')}</span>;
 }

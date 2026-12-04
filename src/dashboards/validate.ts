@@ -83,7 +83,7 @@ export const DashboardDocSchema = z.object({
   look: z
     .object({
       format: z.enum(PAGE_FORMATS).optional().describe('panel (default): figures and charts in a grid. report: a visual analysis, a narrated document in one column.'),
-      accent: z.enum(ACCENT_NAMES).optional().describe(`Accent color. Default: blue.`),
+      accent: z.enum(ACCENT_NAMES).optional().describe(`Accent color. Default: emerald.`),
       density: z.enum(DENSITIES).optional().describe('comfortable (default) or compact: less space between and inside blocks.'),
     })
     .optional()

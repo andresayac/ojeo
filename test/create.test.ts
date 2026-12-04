@@ -209,7 +209,7 @@ describe('the look and the assumptions of a dashboard', () => {
     expect((await boards.get('looks', 'draft')).doc.look).toEqual({ format: 'report', accent: 'teal' });
     const b = await boards.touch('looks', { op: 'assumptions', keep: ['Two.', 'Made up.'] }, a.version, 'copy');
     expect((await boards.get('looks', 'draft')).doc.assumptions).toEqual(['Two.']);
-    const c = await boards.touch('looks', { op: 'look', look: { format: 'panel', accent: 'blue' } }, b.version, 'copy');
+    const c = await boards.touch('looks', { op: 'look', look: { format: 'panel', accent: 'emerald' } }, b.version, 'copy');
     const last = await boards.touch('looks', { op: 'assumptions', keep: [] }, c.version, 'copy');
     const doc = (await boards.get('looks', 'draft')).doc;
     expect(doc.look).toBeUndefined();

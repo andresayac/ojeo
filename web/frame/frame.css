@@ -1,17 +1,19 @@
 /* Dashboard page theme. Light by default; the parent page sets data-theme. */
 :root {
-  --bg: #ffffff;
+  /* The ground a report's cards sit on; the cards are white surfaces. */
+  --bg: #f4f5f7;
   --surface: #ffffff;
-  --sunken: #f3f2ee;
-  --ink: #1c1c1a;
-  --muted: #5c5b55;
-  --line: #e7e5df;
-  --accent: #2b50d4;
-  --accent-soft: #e8ecfb;
-  --good: #1f7a4d;
-  --good-soft: #e4f3ea;
-  --bad: #b3261e;
-  --bad-soft: #fbe9e7;
+  --sunken: #edeff2;
+  --ink: #15171b;
+  --muted: #585e68;
+  --line: #e2e5e9;
+  /* Emerald unless the dashboard's look picks another accent. */
+  --accent: #047857;
+  --accent-soft: #e6f4ed;
+  --good: #047857;
+  --good-soft: #e6f4ed;
+  --bad: #b93d0a;
+  --bad-soft: #fdefe7;
   --warn: #8a5a00;
   --warn-soft: #fbf0d9;
   /* Categorical palette, validated for color vision deficiency; use in order. */
@@ -22,18 +24,18 @@
   color-scheme: light;
 }
 :root[data-theme='dark'] {
-  --bg: #191917;
-  --surface: #1f1f1c;
-  --sunken: #262622;
-  --ink: #ecebe6;
-  --muted: #a9a79f;
-  --line: #31312b;
-  --accent: #8fa6ff;
-  --accent-soft: #252c4c;
-  --good: #6ccb95;
-  --good-soft: #1c3327;
-  --bad: #ff8a80;
-  --bad-soft: #3b1f1c;
+  --bg: #0e1013;
+  --surface: #17191e;
+  --sunken: #1f2228;
+  --ink: #edeff2;
+  --muted: #a2a8b2;
+  --line: #2a2e35;
+  --accent: #34d399;
+  --accent-soft: #123228;
+  --good: #34d399;
+  --good-soft: #123228;
+  --bad: #e8693a;
+  --bad-soft: #3a2117;
   --warn: #e3b45a;
   --warn-soft: #3a2f16;
   --s1: #338ced; --s2: #e76624; --s3: #00a888; --s4: #d28e05; --s5: #e24d8b; --s6: #0aac23; --s7: #9887ef; --s8: #eb6263;
@@ -248,3 +250,6 @@ details[open] > summary { margin-bottom: 8px; }
 :root[data-density='compact'] .kpis, :root[data-density='compact'] .grid-2, :root[data-density='compact'] .grid-3, :root[data-density='compact'] .grid-4 { gap: 8px; }
 :root[data-density='compact'] .stack, :root[data-density='compact'] .row { gap: 6px; }
 :root[data-density='compact'] .table th, :root[data-density='compact'] .table td, :root[data-density='compact'] .pt-table th, :root[data-density='compact'] .pt-table td { padding: 5px 8px; }
+
+/* Printed (or saved as PDF): the page on white paper. */
+@media print { :root { --bg: #ffffff; } }
