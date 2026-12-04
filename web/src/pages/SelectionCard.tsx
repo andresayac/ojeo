@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { api, type Dashboard, type DashboardData, type FrameSelection, type SourceInfo } from '../api';
 import { t, type MessageKey } from '../i18n';
+import { ErrorText } from '../ui';
 
 /**
  * What the person selected in the drawn dashboard and where it comes from:
@@ -42,7 +43,8 @@ const KINDS: Record<string, MessageKey> = {
 };
 
 export function kindOf(tag: string): string {
-  const key = KINDS[tag];
+  // The tag comes from the page: only the table's own names count ("constructor" is not one).
+  const key = Object.hasOwn(KINDS, tag) ? KINDS[tag] : undefined;
   if (key) return t(key);
   return tag.startsWith('pt-') ? t('sel.kind.component') : t('sel.kind.element');
 }
@@ -80,7 +82,7 @@ function Source({ dashboard, version, source, loadedAt }: { dashboard: Dashboard
   const [info, setInfo] = useState<SourceInfo | null>(null);
   const [error, setError] = useState('');
   const [open, setOpen] = useState(false);
-  const entry = dashboard.doc.data?.[source];
+  const entry = dashboard.doc.data && Object.hasOwn(dashboard.doc.data, source) ? dashboard.doc.data[source] : undefined;
   useEffect(() => {
     setInfo(null);
     setOpen(false);
@@ -110,7 +112,7 @@ function Source({ dashboard, version, source, loadedAt }: { dashboard: Dashboard
       </button>
       {open && (
         <div className="sel-query">
-          {error && <p className="form-error small">{error}</p>}
+          <ErrorText small>{error}</ErrorText>
           {!info && !error && <p className="muted small">{t('app.loading')}</p>}
           {info?.certified && (
             <p className="small">

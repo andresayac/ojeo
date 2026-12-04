@@ -977,6 +977,11 @@ export const en = {
   'nav.signOutFailed': 'Could not sign out: {error}',
   'tabs.full': 'All {n} tabs are open, and the others are pinned or working. Close one to open another.',
   'tabs.pinsFull': 'At most {n} tabs can be pinned: one place always stays free. Unpin one first.',
+  'dash.frameError': 'This page could not be drawn: {message}',
+  'dash.frameError.unknown': 'an error in the page',
+  'share.createdDone': 'Done',
+  'share.passwordShow': 'Show the password',
+  'share.passwordHide': 'Hide the password',
 } as const;
 
 export type MessageKey = keyof typeof en;

@@ -503,7 +503,7 @@ a.auth-fine { color: var(--accent); }
 .chat-about { display: block; font-size: 12px; color: var(--accent); margin-bottom: 2px; }
 
 /* Editing by touching */
-.edit-status { font-weight: 600; white-space: nowrap; }
+.edit-status { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; white-space: nowrap; }
 .edit-status.saved { color: var(--good); }
 .edit-status.saving { color: var(--muted); }
 .edit-status.error { color: var(--bad); white-space: normal; }
@@ -1058,7 +1058,7 @@ a.auth-fine { color: var(--accent); }
 @media print {
   @page { margin: 12mm; }
   body { background: #fff; }
-  .sidebar, .topbar, .dash-top, .inspector, .studio-outline, .strip, .dash-data, .shared-top, .shared-foot, .frame-progress, .dash-tabs button[aria-selected='false'], .form-error { display: none !important; }
+  .sidebar, .topbar, .dash-top, .inspector, .inspector-scrim, .studio-outline, .strip, .dash-data, .shared-top, .shared-foot, .frame-progress, .dash-tabs button[aria-selected='false'], .form-error, .ask-dock, .modal-backdrop, .app-toast, .skip-link { display: none !important; }
   .shell, .shell-body, .dash, .dash.has-inspector, .dash.is-editing { display: block; height: auto; min-height: 0; overflow: visible; background: #fff; }
   .content { overflow: visible; border: 0; border-radius: 0; }
   .dash-body, .page, .page.wide { max-width: none; padding: 0; }

@@ -82,7 +82,7 @@ const lookup = (catalog: Record<string, string>, key: string): string | undefine
 
 /** A message in the interface language; the English one if that language lacks it, else the key itself. */
 export function t(key: MessageKey, vars: Record<string, string | number> = {}): string {
-  return fill(lookup(catalogs[current], key) ?? lookup(en, key) ?? key, vars);
+  return fill(lookup(catalogs[current], key) ?? lookup(en, key) ?? String(key), vars);
 }
 
 /** The singular or the plural message for a count, by the language's rules; {n} is the count. */

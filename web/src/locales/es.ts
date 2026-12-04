@@ -979,6 +979,11 @@ export const es: Record<MessageKey, string> = {
   'nav.signOutFailed': 'No se pudo cerrar la sesión: {error}',
   'tabs.full': 'Están abiertas las {n} pestañas y las demás están fijadas o trabajando. Cierra una para abrir otra.',
   'tabs.pinsFull': 'Se pueden fijar {n} pestañas como mucho: siempre queda un sitio libre. Quita antes alguna.',
+  'dash.frameError': 'No se pudo dibujar esta página: {message}',
+  'dash.frameError.unknown': 'un error en la página',
+  'share.createdDone': 'Hecho',
+  'share.passwordShow': 'Mostrar la contraseña',
+  'share.passwordHide': 'Ocultar la contraseña',
 };
 
 /**
