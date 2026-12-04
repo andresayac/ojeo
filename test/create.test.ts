@@ -12,6 +12,7 @@ import { Workspace } from '../src/workspace.js';
 import type { ModelCall } from '../src/ai/agent.js';
 import { CREATE_SYSTEM_PROMPT } from '../src/ai/create.js';
 import { readUpload } from '../src/files.js';
+import { todayIn } from '../src/shared/template.js';
 import { buildWorld, DATASET, PASSWORD, sampleDashboard, type World } from './helpers.js';
 
 /** The creation wizard: start, plan the data in plain words, pick a look, and a draft built from the plan. */
@@ -307,6 +308,9 @@ describe('the creation wizard', () => {
     for (const n of ['submit_plan', 'submit_proposals', 'save_dashboard', 'run_query']) expect(names).toContain(n);
     const context = JSON.stringify(first.messages.at(-1));
     expect(context).toContain('Creation wizard, step: propose');
+    // Where the team works: its own today, whatever the database's clock says.
+    expect(context).toContain(`The team works in the time zone Europe/Madrid: today is ${todayIn('Europe/Madrid')} there`);
+    expect(context).toContain('Its money is USD unless a page or a row says another currency');
     // The only connection is chosen without asking.
     expect(context).toContain('use only the connection \\"replica\\"');
     // Writing is refused in this step.

@@ -14,8 +14,8 @@ import type { Session } from '../sessions.js';
 import { body, fail, str, type ApiApp, type Ctx } from './common.js';
 import { STARTER_NAMES, STARTS, WIZARD_PHASES, wizardLines, type Starter, type WizardContext } from '../ai/create.js';
 import { MAX_FILES_PER_MESSAGE, readUpload } from '../files.js';
-import { cleanLook } from '../shared/template.js';
-import { Workspace } from '../workspace.js';
+import { cleanLook, todayIn } from '../shared/template.js';
+import { teamRegion, Workspace } from '../workspace.js';
 
 /**
  * The assistant next to the dashboard. A turn streams to the browser as
@@ -114,6 +114,8 @@ export function chatRoutes(app: ApiApp, services: McpServices, options: ChatApiO
     if (LANGUAGE.test(language)) context.language = language;
     const guides = await listGuides(db, who.teamId);
     if (guides.length) context.guides = guides;
+    const region = await teamRegion(services, who.teamId);
+    context.region = { today: todayIn(region.timeZone), timeZone: region.timeZone, currency: region.currency, locale: region.locale };
     const name = typeof r['dashboard'] === 'string' ? r['dashboard'] : '';
     if (name) {
       const v = r['version'];

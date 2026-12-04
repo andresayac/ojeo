@@ -55,6 +55,8 @@ export interface ChatContext {
   selection?: ChatSelection | undefined;
   /** The team's guides: name and when to use each. */
   guides?: { name: string; description: string }[] | undefined;
+  /** Where the team works: its date today, time zone, currency and number format. */
+  region?: { today: string; timeZone: string; currency: string; locale: string } | undefined;
 }
 
 const MAX_SNIPPET = 4_000;
@@ -76,6 +78,12 @@ export function contextMessage(c: ChatContext): string {
     lines.push('- No dashboard is open: the person wants to start a new one or ask about the data.');
   }
   if (c.language) lines.push(`- Interface language: ${LANGUAGE_NAMES[c.language] ?? c.language} (${c.language}).`);
+  if (c.region) {
+    const r = c.region;
+    lines.push(
+      `- The team works in the time zone ${r.timeZone}: today is ${r.today} there, and date filters count from that day (the database's today() may be another day). Its money is ${r.currency} unless a page or a row says another currency; numbers read as ${r.locale}.`,
+    );
+  }
   if (c.guides?.length) {
     lines.push("- The team's guides (read one with read_guide when it fits the request):");
     for (const g of c.guides) lines.push(`  - ${g.name}: ${JSON.stringify(g.description)}`);
