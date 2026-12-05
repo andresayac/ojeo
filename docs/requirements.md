@@ -103,7 +103,7 @@ Connections:
 | FUE-10 | Status and freshness of each connection. | Support | Done |
 | FUE-9 | MySQL/MariaDB and PostgreSQL connectors. | Later | Done. The address says the kind (postgres://, mysql://); read-only transactions with time limits, read-only checks in each dialect, and the PostgreSQL plan checked against the team's schemas |
 | FUE-11 | Tunnel or agent for databases on another network. | Later | Not started |
-| FUE-12 | Finer split: by table or by rows. | Later | Not started |
+| FUE-12 | Finer split: by table or by rows. | Later | Done. A team lead gives an area of the team, on a connection, a database user of its own (tried before it is saved) or no access (**Access by area**). Its members' queries, everywhere they run, use that user, so the database's privileges and row policies decide the tables and rows they read; the platform never rewrites a query. Cached results are kept per user, no access wins over another area, and two areas with users of their own are refused rather than one chosen. Guide with ClickHouse and PostgreSQL examples: [row-access.md](row-access.md) |
 | FUE-13 | More connectors and scheduled extracts. | Later | Not started |
 
 Datasets (the named, reusable queries behind every figure):
@@ -303,7 +303,7 @@ Core requirements, by step of the loop:
 | Sign-in and tokens | 2 | 0 | 0 |
 | **Core, total (61)** | **60** | **1** | **0** |
 
-Around the core: the 33 support requirements are done. Of the 38 later requirements, 16 are done (ANA-13, AUT-3, CMP-7, CMP-8, CON-3, CON-4, CRE-12, FUE-9, IA-9, IA-10, SHR-3, SHR-4, SHR-5, TAB-8, TAB-14, TAB-16), 2 are partly covered (ANA-12, AUT-4) and the rest are not started.
+Around the core: the 33 support requirements are done. Of the 38 later requirements, 17 are done (ANA-13, AUT-3, CMP-7, CMP-8, CON-3, CON-4, CRE-12, FUE-9, FUE-12, IA-9, IA-10, SHR-3, SHR-4, SHR-5, TAB-8, TAB-14, TAB-16), 2 are partly covered (ANA-12, AUT-4) and the rest are not started.
 
 So the loop from creating a report to delivering it is built, and a first report no longer needs a database: a file or the sample data is enough. What is left in the core is the product's name (OSS-1).
 

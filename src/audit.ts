@@ -97,6 +97,8 @@ const ADMIN_ACTIONS: [method: string, pattern: string, action: string][] = [
   ['POST', '/api/admin/teams/:org/:team/connections/check', 'connection.check'],
   ['PATCH', '/api/admin/teams/:org/:team/connections/:name', 'connection.update'],
   ['DELETE', '/api/admin/teams/:org/:team/connections/:name', 'connection.delete'],
+  ['PUT', '/api/admin/teams/:org/:team/connections/:name/access/:area', 'connection.access'],
+  ['DELETE', '/api/admin/teams/:org/:team/connections/:name/access/:area', 'connection.access_clear'],
   ['PUT', '/api/admin/teams/:org/:team/plugins/:plugin', 'plugin.enable'],
   ['PUT', '/api/admin/teams/:org/:team/region', 'team.region'],
   ['DELETE', '/api/admin/teams/:org/:team/plugins/:plugin', 'plugin.disable'],

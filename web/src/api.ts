@@ -839,6 +839,8 @@ export interface TeamAdmin {
     max_rows: number;
     datasets: number;
     health: ConnectionHealth;
+    /** Areas that query it otherwise than with the team's database user. */
+    access: AreaConnectionAccess[];
   }[];
   plugins: { name: string; title: string; description: string; version: string; builtin: boolean; enabled: boolean; components: string[] }[];
   ai: AiUsage;
@@ -1053,6 +1055,14 @@ export interface WizardChoices {
   connection?: string;
   template?: { dashboard: string } | { shared: string } | { starter: string };
   look?: Look;
+}
+
+/** How an area queries a connection when not with the team's database user: one of its own, or none. */
+export interface AreaConnectionAccess {
+  area: string;
+  area_name: string;
+  access: 'own' | 'none';
+  username: string | null;
 }
 
 /** How long an organization keeps what its people asked and did, in days; null: as long as it exists. */
@@ -1280,6 +1290,11 @@ export const admin = {
   testConnection: (team: string, name: string) =>
     request<{ ok: true; missing: string[]; extra: string[] }>('POST', `${teamPath(team)}/connections/${enc(name)}/test`, {}),
   deleteConnection: (team: string, name: string) => request<{ ok: true }>('DELETE', `${teamPath(team)}/connections/${enc(name)}`),
+  /** An area queries the connection as a database user of its own (tried first), or not at all. */
+  setAreaAccess: (team: string, conn: string, area: string, body: { access: 'own'; username: string; password: string } | { access: 'none' }) =>
+    request<{ access: 'own' | 'none'; missing: string[] }>('PUT', `${teamPath(team)}/connections/${enc(conn)}/access/${enc(area)}`, body),
+  /** The area queries the connection with the team's database user again. */
+  clearAreaAccess: (team: string, conn: string, area: string) => request<{ ok: true }>('DELETE', `${teamPath(team)}/connections/${enc(conn)}/access/${enc(area)}`),
   setShareLinks: (org: string, enabled: boolean) => request<{ enabled: boolean }>('PUT', `/api/admin/orgs/${enc(org)}/share-links`, { enabled }),
   setTwoFactorRequired: (org: string, required: boolean) => request<{ required: boolean }>('PUT', `/api/admin/orgs/${enc(org)}/two-factor`, { required }),
   setRetention: (org: string, retention: Partial<Retention>) => request<Retention>('PUT', `/api/admin/orgs/${enc(org)}/retention`, retention),

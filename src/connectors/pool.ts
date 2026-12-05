@@ -1,5 +1,6 @@
 import type { SecretBox } from '../crypto.js';
 import type { ConnectionRow } from '../admin.js';
+import type { PersonAccess } from '../connection-access.js';
 import { UserError } from '../errors.js';
 import type { QuerySlots } from './slots.js';
 import type { ConnectionSettings, Connector, ConnectorFactory } from './types.js';
@@ -80,20 +81,32 @@ export class ConnectorPool {
     this.#slots = options.slots;
   }
 
-  get(conn: ConnectionRow): Connector {
+  /**
+   * The connector of a connection, with the team's credential or, for the
+   * members of an area that has its own, with that one (connection-access.ts).
+   * Each credential has its own connector; they share the connection's limit
+   * of queries at once.
+   */
+  get(conn: ConnectionRow, access?: PersonAccess | null): Connector {
     // The team's databases are part of what the connector checks: a change rebuilds it.
-    const stamp = `${new Date(conn.updated_at).toISOString()}|${conn.databases.join(',')}`;
-    const hit = this.#cache.get(conn.id);
+    const stamp = `${new Date(conn.updated_at).toISOString()}|${conn.databases.join(',')}|${access?.stamp ?? ''}`;
+    const key = access ? `${conn.id}|${access.id}` : conn.id;
+    const hit = this.#cache.get(key);
     if (hit && hit.stamp === stamp) return hit.connector;
     if (hit) void hit.connector.close().catch(() => undefined);
     const factory = this.#factories[conn.kind];
     if (!factory) throw new Error(`No connector for kind "${conn.kind}"`);
     const connector = factory(
-      { ...conn.settings, ...(conn.databases[0] ? { defaultDatabase: conn.databases[0] } : {}), databases: [...conn.databases] },
-      this.#box.open(conn.secret),
+      {
+        ...conn.settings,
+        ...(access ? { username: access.username } : {}),
+        ...(conn.databases[0] ? { defaultDatabase: conn.databases[0] } : {}),
+        databases: [...conn.databases],
+      },
+      this.#box.open(access ? access.secret : conn.secret),
       { connectionId: conn.id, ...(this.#slots ? { slots: this.#slots } : {}) },
     );
-    this.#cache.set(conn.id, { stamp, connector });
+    this.#cache.set(key, { stamp, connector });
     return connector;
   }
 

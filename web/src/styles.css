@@ -955,6 +955,11 @@ svg.lucide.md-link-ico { width: 12px; height: 12px; }
 .wf-text i + i { width: 55%; }
 .tpl-choice { gap: 6px; }
 .keep-fields .field.inline > span { min-width: 220px; }
+.area-access { margin-top: var(--space-2); border-top: 1px solid var(--line); padding-top: var(--space-2); }
+.area-access > summary { cursor: pointer; font-size: 13px; font-weight: 600; }
+.area-access-list { list-style: none; margin: var(--space-2) 0 0; padding: 0; display: flex; flex-direction: column; gap: var(--space-2); }
+.area-access-form { margin-top: var(--space-2); padding: var(--space-3); border-radius: 8px; background: var(--sunken); }
+.area-access-form fieldset { border: 0; margin: 0; padding: 0; }
 .tpl-card { gap: 8px; }
 .tpl-others > summary { cursor: pointer; color: var(--muted); font-size: 13px; margin-bottom: var(--space-2); }
 @media (max-width: 900px) {

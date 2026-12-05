@@ -80,6 +80,7 @@ import { body, fail, str, type ApiApp, type Ctx } from './common.js';
 import { canonicalLocale, DEFAULT_CURRENCY, isCurrency, isTimeZone } from '../shared/template.js';
 import { clearTwoFactor } from '../two-factor.js';
 import { retentionOf, setRetention } from '../retention.js';
+import { clearAreaAccess, setAreaAccess } from '../connection-access.js';
 
 /**
  * Administration API. Installation admins manage organizations and people,
@@ -1186,6 +1187,45 @@ export function adminRoutes(app: ApiApp, services: PlatformServices, options: Ad
     guarded(async (c, s) => {
       const team = await managedTeam(c, s.userId);
       await deleteConnection(db, { team: teamRef(team), name: c.req.param('name') ?? '' });
+      return c.json({ ok: true });
+    }),
+  );
+
+  // How an area's members query a connection: a database user of its own, whose privileges and
+  // row policies the database enforces, or no access. The user is tried before it is saved.
+  app.put(
+    '/api/admin/teams/:org/:team/connections/:name/access/:area',
+    guarded(async (c, s) => {
+      const team = await managedTeam(c, s.userId);
+      const conn = await getConnection(db, teamRef(team), c.req.param('name') ?? '');
+      const b = await body(c);
+      const access = b['access'];
+      if (access !== 'own' && access !== 'none') throw new UserError('access must be "own" or "none".', 'invalid', 'connection.bad_access');
+      let missing: string[] = [];
+      if (access === 'own') {
+        if (conn.kind === 'files') {
+          throw new UserError('Imported files have no database users: an area either reads them all or has no access.', 'invalid', 'connection.files_access');
+        }
+        const username = str(b, 'username')?.trim() ?? '';
+        const password = str(b, 'password') ?? '';
+        if (!username || !password) throw new UserError('Give the database user of the area, and its password.', 'invalid', 'connection.access_credential');
+        const found = await reachable({ url: conn.settings.url, username }, password);
+        // Databases of the team this user does not reach: the area's queries on them will fail, as its rules may want.
+        missing = conn.databases.filter((d) => !found.includes(d));
+        await setAreaAccess(db, pool.box, { teamId: team.id, conn, area: c.req.param('area') ?? '', access, username, password, by: s.userId });
+      } else {
+        await setAreaAccess(db, pool.box, { teamId: team.id, conn, area: c.req.param('area') ?? '', access, by: s.userId });
+      }
+      return c.json({ access, missing });
+    }),
+  );
+
+  app.delete(
+    '/api/admin/teams/:org/:team/connections/:name/access/:area',
+    guarded(async (c, s) => {
+      const team = await managedTeam(c, s.userId);
+      const conn = await getConnection(db, teamRef(team), c.req.param('name') ?? '');
+      await clearAreaAccess(db, { teamId: team.id, conn, area: c.req.param('area') ?? '' });
       return c.json({ ok: true });
     }),
   );

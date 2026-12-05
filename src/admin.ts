@@ -8,6 +8,7 @@ import type { PluginRegistry } from './plugins.js';
 import { clearSignInBrake, hashPassword } from './sessions.js';
 import { MAX_EMAIL_LENGTH, MAX_PASSWORD_LENGTH } from './limiter.js';
 import { connectionKind, type ConnectionKind } from './shared/connection-kind.js';
+import { teamAccess } from './connection-access.js';
 
 /**
  * Administration of organizations, teams, areas, people, tokens, connections
@@ -608,6 +609,7 @@ export async function connectionHealth(db: Db, connectionId: string) {
 }
 
 export async function teamAdminView(db: Db, plugins: PluginRegistry, teamId: string) {
+  const access = await teamAccess(db, teamId);
   // Someone who signed in once (with a password or through single sign-on) is active.
   const members = await db.query<{ email: string; name: string; role: Role; has_password: boolean; managed_by: string | null; two_factor: boolean }>(
     `SELECT u.email, u.name, m.role, m.managed_by, (u.password_hash IS NOT NULL OR EXISTS (SELECT 1 FROM user_identities i WHERE i.user_id = u.id)) AS has_password,
@@ -658,6 +660,8 @@ export async function teamAdminView(db: Db, plugins: PluginRegistry, teamId: str
         max_rows: c.settings.maxRows,
         datasets: c.datasets,
         health: await connectionHealth(db, c.id),
+        // Areas that query it otherwise than with the team's credential: their own database user, or none.
+        access: access.filter((x) => x.connection === c.name).map(({ area, area_name, access: kind, username }) => ({ area, area_name, access: kind, username })),
       })),
     ),
     plugins: plugins.list().map((p) => ({

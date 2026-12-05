@@ -12,6 +12,7 @@ import { checkParamDefs, resolveParams, type ParamDef } from './params.js';
 import type { DatasetInfo } from './dashboards/validate.js';
 import { cached, MemoryResults, RESULT_TTL_MS, type CachedResult, type ResultCache } from './results.js';
 import { metrics } from './metrics.js';
+import { accessOf, canQuery, type PersonAccess } from './connection-access.js';
 import { checkFileSql, checkMysqlSql, checkPostgresSql, checkReadOnlySql, findDatasetRefs, type SqlDialect } from './sql-guard.js';
 
 /** The SQL dialect of a kind of connection: imported files are read with DuckDB. */
@@ -242,10 +243,12 @@ interface Built {
   bases: BaseVersion[];
 }
 
-/** A dataset version ready to run: its connection, and its query with its bases written in. */
+/** A dataset version ready to run: its connection, the credential it runs with, and its query with its bases written in. */
 interface Prepared {
   ds: DatasetVersionRow;
   conn: ConnectionRow;
+  /** The person's area's database user, or null for the team's. */
+  access: PersonAccess | null;
   built: Built;
 }
 
@@ -402,7 +405,9 @@ export class Workspace {
   }
 
   async info() {
-    const conns = await this.#connections();
+    // A connection the person's area has no access to is not offered.
+    const conns = [];
+    for (const c of await this.#connections()) if (await canQuery(this.#s.db, c, this.who.userId)) conns.push(c);
     const datasets = await this.#s.db.query<{ name: string; certified: boolean; description: string }>(
       'SELECT name, certified_at IS NOT NULL AS certified, description FROM datasets WHERE team_id = $1 ORDER BY (certified_at IS NULL), name',
       [this.who.teamId],
@@ -432,7 +437,7 @@ export class Workspace {
   async listTables(input: { connection?: string; database?: string }) {
     const conn = await this.#connection(input.connection);
     const databases = input.database ? [this.#database(conn, input.database)] : conn.databases;
-    const tables = await this.#s.pool.get(conn).listTables(databases);
+    const tables = await (await this.#connector(conn)).listTables(databases);
     return { connection: conn.name, tables };
   }
 
@@ -441,7 +446,7 @@ export class Workspace {
     const named = splitTableName(conn.databases, input.database, input.table);
     const database = this.#database(conn, named.database);
     const table = named.table;
-    const connector = this.#s.pool.get(conn);
+    const connector = await this.#connector(conn);
     const columns = await connector.describeTable(database, table);
     if (!columns.length) {
       throw new UserError(`Table "${database}.${table}" was not found. Use list_tables to see the available tables.`);
@@ -471,10 +476,11 @@ export class Workspace {
     const given = input.params ?? {};
     const params = built.inherited.length ? { ...resolveParams(built.inherited.filter((p) => !Object.hasOwn(given, p.name)), {}), ...given } : input.params;
     const maxRows = clampRows(input.max_rows, conn.settings.maxRows);
+    const connector = await this.#connector(conn);
     const result = await this.#logged(
       { connectionId: conn.id, source: 'run_query', sql, ...(params ? { params } : {}) },
       () =>
-        this.#s.pool.get(conn).query(sql, {
+        connector.query(sql, {
           maxRows,
           maxBytes: RESULT_BYTES.tool,
           timeoutMs: conn.settings.timeoutMs,
@@ -593,10 +599,11 @@ export class Workspace {
       [this.who.teamId, input.name],
     );
     const old = before[0];
+    const trialConnector = await this.#connector(conn);
     const trial = await this.#logged(
       { connectionId: conn.id, source: 'save_dataset', sql: runSql, params: values },
       () =>
-        this.#s.pool.get(conn).query(runSql, {
+        trialConnector.query(runSql, {
           params: values,
           maxRows: 5,
           timeoutMs: conn.settings.timeoutMs,
@@ -827,11 +834,20 @@ export class Workspace {
       throw new UserError(`The connection that version ${ds.version} of dataset "${ds.name}" read no longer exists.`);
     }
     const conn = await this.#connection(ds.connection_name);
-    return { ds, conn, built: await this.#expand(ds.sql, dialectOf(conn.kind), conn.id, pins, [ds.name]) };
+    return { ds, conn, access: await accessOf(this.#s.db, conn, this.who.userId), built: await this.#expand(ds.sql, dialectOf(conn.kind), conn.id, pins, [ds.name]) };
+  }
+
+  /**
+   * The connector this person queries a connection with: their area's own
+   * database user, or the team's. Asked every time, so a lead's change applies
+   * to the next query, also in a long session.
+   */
+  async #connector(conn: ConnectionRow) {
+    return this.#s.pool.get(conn, await accessOf(this.#s.db, conn, this.who.userId));
   }
 
   async #run(
-    { ds, conn, built }: Prepared,
+    { ds, conn, access, built }: Prepared,
     params: Record<string, unknown>,
     rowLimit: (connectionMax: number) => number,
     source: string,
@@ -841,7 +857,7 @@ export class Workspace {
     const sql = checkSqlFor(conn, built.sql);
     const values = bindValues(ds.parameters, built.inherited, params);
     const result = await this.#logged({ connectionId: conn.id, datasetId: ds.id, source, sql, params: values }, () =>
-      this.#s.pool.get(conn).query(sql, {
+      this.#s.pool.get(conn, access).query(sql, {
         params: values,
         maxRows: rowLimit(conn.settings.maxRows),
         timeoutMs: conn.settings.timeoutMs,
@@ -888,7 +904,9 @@ export class Workspace {
     const at = (v: Date | string | null) => (v === null ? '' : new Date(v).toISOString());
     // How long the dataset's results are kept is part of the key: a new choice applies at once.
     const ttlMs = ds.cache_seconds === null ? RESULT_TTL_MS : ds.cache_seconds * 1000;
-    const key = `${this.who.teamId}|${ds.id}|${ds.version}|${bases}|${at(ds.connection_at)}|${limit}|${ttlMs}|${JSON.stringify(params)}`;
+    // So is the credential it runs with: rows an area's own database user reads are never served to others.
+    const credential = prepared.access ? `${prepared.access.id}@${prepared.access.stamp}` : 'team';
+    const key = `${this.who.teamId}|${credential}|${ds.id}|${ds.version}|${bases}|${at(ds.connection_at)}|${limit}|${ttlMs}|${JSON.stringify(params)}`;
     const results = this.#s.results ?? processResults;
     if (!options.fresh) {
       const hit = ttlMs > 0 ? await results.get(key) : undefined;

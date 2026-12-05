@@ -11,6 +11,7 @@ import { SHOW_PARAM, SHOW_UNMENTIONED } from '../guideReader';
 import { Datasets } from './AdminDatasets';
 import { CONNECTION_KIND_NAMES, connectionKind, type ConnectionKind } from '../../../src/shared/connection-kind';
 import { AuditLog } from './AdminAudit';
+import { AreaAccess } from './AreaAccess';
 import { OwnComponents } from './AdminComponents';
 
 const ROLES: Role[] = ['lead', 'editor', 'viewer'];
@@ -701,9 +702,9 @@ function Connections({ team, data, reload, active }: { team: string; data: TeamA
       {data.connections.length === 0 && !adding && <p className="muted">{t('team.conn.empty')}</p>}
       {data.connections.map((c) =>
         c.kind === 'files' ? (
-          <FilesConnectionCard key={c.name} conn={c} active={active} />
+          <FilesConnectionCard key={c.name} team={team} conn={c} areas={data.areas} reload={reload} active={active} />
         ) : (
-          <ConnectionCard key={c.name} team={team} conn={c} reload={reload} setNotice={setNotice} />
+          <ConnectionCard key={c.name} team={team} conn={c} areas={data.areas} reload={reload} setNotice={setNotice} />
         ),
       )}
       {adding ? (
@@ -728,7 +729,19 @@ function Connections({ team, data, reload, active }: { team: string; data: TeamA
 }
 
 /** The connection of the team's imported files: its tables change by importing files, not by a credential. */
-function FilesConnectionCard({ conn, active }: { conn: TeamAdmin['connections'][number]; active: boolean }) {
+function FilesConnectionCard({
+  team,
+  conn,
+  areas,
+  reload,
+  active,
+}: {
+  team: string;
+  conn: TeamAdmin['connections'][number];
+  areas: TeamAdmin['areas'];
+  reload: () => Promise<void>;
+  active: boolean;
+}) {
   return (
     <div className="panel">
       <div className="row spread">
@@ -747,6 +760,7 @@ function FilesConnectionCard({ conn, active }: { conn: TeamAdmin['connections'][
           <span className="muted small">{t('team.conn.filesOther')}</span>
         )}
       </div>
+      <AreaAccess team={team} conn={conn} areas={areas} reload={reload} />
     </div>
   );
 }
@@ -783,11 +797,13 @@ function Health({ health: h }: { health: TeamAdmin['connections'][number]['healt
 function ConnectionCard({
   team,
   conn,
+  areas,
   reload,
   setNotice,
 }: {
   team: string;
   conn: TeamAdmin['connections'][number];
+  areas: TeamAdmin['areas'];
   reload: () => Promise<void>;
   setNotice: (notice: { text: string; warn: boolean }) => void;
 }) {
@@ -881,6 +897,7 @@ function ConnectionCard({
         </Notice>
       )}
       <ErrorText>{action.error}</ErrorText>
+      <AreaAccess team={team} conn={conn} areas={areas} reload={reload} />
 
       {mode === 'databases' && (
         <form
