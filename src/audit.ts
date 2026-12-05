@@ -94,6 +94,7 @@ const ADMIN_ACTIONS: [method: string, pattern: string, action: string][] = [
   ['POST', '/api/admin/teams/:org/:team/guides/import', 'guide.import'],
   // * is the rest of the path: a file's path inside its guide, slashes and all.
   ['DELETE', '/api/admin/teams/:org/:team/guides/:name/files/*', 'guide.file_delete'],
+  ['DELETE', '/api/admin/teams/:org/:team/guides/:name/removed', 'guide.files_allowed'],
   ['PUT', '/api/admin/teams/:org/:team/datasets/:name/certified', 'dataset.certify'],
   ['DELETE', '/api/admin/teams/:org/:team/datasets/:name/certified', 'dataset.uncertify'],
   ['DELETE', '/api/admin/teams/:org/:team/datasets/:name', 'dataset.delete'],

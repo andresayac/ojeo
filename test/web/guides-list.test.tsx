@@ -132,16 +132,17 @@ describe('the list of guides', () => {
     const user = userEvent.setup({ delay: null });
     const menu = await menuOf(user, 'sales-analysis');
     expect(location.search).toBe('?tab=guides');
+    // A guide with files downloads as its folder, zipped.
     expect(within(menu).getAllByRole('menuitem').map((i) => i.textContent)).toEqual([
       t('team.guides.edit'),
-      t('team.guides.download'),
+      t('team.guides.downloadZip'),
       t('team.guides.replace'),
       t('team.guides.delete'),
     ]);
     // The keyboard moves through the items and Escape gives the focus back to the button.
     await waitFor(() => expect(document.activeElement).toBe(within(menu).getAllByRole('menuitem')[0]));
     await user.keyboard('{ArrowDown}');
-    expect(document.activeElement!.textContent).toBe(t('team.guides.download'));
+    expect(document.activeElement!.textContent).toBe(t('team.guides.downloadZip'));
     await user.keyboard('{Escape}');
     expect(screen.queryByRole('menu')).toBeNull();
     expect(document.activeElement).toBe(screen.getByRole('button', { name: t('team.guides.actionsFor', { name: 'sales-analysis' }) }));
@@ -167,6 +168,12 @@ describe('the list of guides', () => {
 
     await user.click(within(await menuOf(user, 'weekly-report')).getByRole('menuitem', { name: t('team.guides.download') }));
     await waitFor(() => expect(saved).toEqual(['weekly-report.SKILL.md']));
+    // One with files, as its folder in a zip the server makes.
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+      saved.push(new URL(this.href).pathname);
+    });
+    await user.click(within(await menuOf(user, 'campaign-review')).getByRole('menuitem', { name: t('team.guides.downloadZip') }));
+    await waitFor(() => expect(saved).toEqual(['weekly-report.SKILL.md', `${BASE}/campaign-review/zip`]));
 
     await user.click(within(await menuOf(user, 'weekly-report')).getByRole('menuitem', { name: t('team.guides.delete') }));
     await waitFor(() => expect(server.to(`DELETE ${BASE}/weekly-report`)).toHaveLength(1));

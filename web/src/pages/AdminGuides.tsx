@@ -19,7 +19,7 @@ import {
   Trash2,
   type LucideIcon,
 } from 'lucide-react';
-import { admin, type GuideImport, type TeamAdmin, type TeamGuideSummary } from '../api';
+import { admin, downloadFile, type GuideImport, type TeamAdmin, type TeamGuideSummary } from '../api';
 import { compactSize, guideUrl, tokensOf } from '../guideReader';
 import { currentLanguage, plural, relativeTime, t, type MessageKey } from '../i18n';
 import { Link } from '../router';
@@ -129,10 +129,15 @@ export function Guides({ team, data, reload }: { team: string; data: TeamAdmin; 
   // The guide a picked folder must replace, when it was picked from that guide's menu.
   const replacing = useRef<string | null>(null);
 
-  const download = (name: string) =>
+  // A guide with files downloads as its whole folder, zipped; one without, as its SKILL.md.
+  const download = (summary: TeamGuideSummary) =>
     void action.run(async () => {
-      const g = await admin.guide(team, name);
-      saveFile(skillFile(g), `${name}.SKILL.md`, 'text/markdown;charset=utf-8');
+      if (summary.files > 0) {
+        await downloadFile(admin.guideZipUrl(team, summary.name), `${summary.name}.zip`);
+        return;
+      }
+      const g = await admin.guide(team, summary.name);
+      saveFile(skillFile(g), `${summary.name}.SKILL.md`, 'text/markdown;charset=utf-8');
     });
 
   const remove = async (name: string) => {
@@ -236,7 +241,7 @@ export function Guides({ team, data, reload }: { team: string; data: TeamAdmin; 
                 guide={g}
                 busy={action.busy || importing.busy}
                 onEdit={() => setEditing(g.name)}
-                onDownload={() => download(g.name)}
+                onDownload={() => download(g)}
                 onReplace={() => pickFolder(g.name)}
                 onDelete={() => void remove(g.name)}
               />
@@ -437,7 +442,7 @@ function GuideRow(props: {
         {(close) => (
           <>
             {item('team.guides.edit', Pencil, props.onEdit, close)}
-            {item('team.guides.download', Download, props.onDownload, close)}
+            {item(g.files > 0 ? 'team.guides.downloadZip' : 'team.guides.download', Download, props.onDownload, close)}
             {item('team.guides.replace', FolderSync, props.onReplace, close)}
             <hr className="menu-sep" />
             {item('team.guides.delete', Trash2, props.onDelete, close, true)}

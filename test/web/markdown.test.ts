@@ -47,6 +47,18 @@ describe('headings, quotes and rules', () => {
     expect(blocks[3]).toEqual({ kind: 'paragraph', lines: ['####### seven is text', '#hashtag'], line: 4 });
   });
 
+  it('read a line of text underlined with === or --- as a heading', () => {
+    const blocks = parseMarkdown('Overview\n========\nIntro\n\nRules\n---\n- item\n---\n\n==');
+    expect(blocks).toEqual([
+      { kind: 'heading', level: 1, text: 'Overview', line: 1 },
+      { kind: 'paragraph', lines: ['Intro'], line: 3 },
+      { kind: 'heading', level: 2, text: 'Rules', line: 5 },
+      expect.objectContaining({ kind: 'list', line: 7 }),
+      { kind: 'rule', line: 8 },
+      { kind: 'paragraph', lines: ['=='], line: 10 },
+    ]);
+  });
+
   it('read a quote as blocks of its own, with the lines they are on', () => {
     const blocks = parseMarkdown('Before\n\n> A **rule** to keep.\n> - one\n> - two\n>\n> ## Inside\nAfter');
     expect(kinds(blocks)).toEqual(['paragraph', 'quote', 'paragraph']);
@@ -59,9 +71,9 @@ describe('headings, quotes and rules', () => {
   });
 
   it('read ---, *** and _ _ _ as rules, not as list items or text', () => {
-    const blocks = parseMarkdown('Text\n---\n* * *\n- item\n___');
+    const blocks = parseMarkdown('Text\n\n---\n* * *\n- item\n___');
     expect(kinds(blocks)).toEqual(['paragraph', 'rule', 'rule', 'list', 'rule']);
-    expect(blocks.map((b) => b.line)).toEqual([1, 2, 3, 4, 5]);
+    expect(blocks.map((b) => b.line)).toEqual([1, 3, 4, 5, 6]);
     expect(kinds(parseMarkdown('--'))).toEqual(['paragraph']);
   });
 
@@ -98,6 +110,12 @@ describe('links', () => {
       { kind: 'text', text: '.' },
     ]);
     expect(parseInline('[`rules.md`](rules.md)')).toEqual([{ kind: 'link', text: '`rules.md`', href: 'rules.md' }]);
+    // Parentheses in pairs belong to the address; the one after it is text.
+    expect(parseInline('(see [Revenue](https://en.wikipedia.org/wiki/Revenue_(accounting)))')).toEqual([
+      { kind: 'text', text: '(see ' },
+      { kind: 'link', text: 'Revenue', href: 'https://en.wikipedia.org/wiki/Revenue_(accounting)' },
+      { kind: 'text', text: ')' },
+    ]);
   });
 
   it('leave brackets that are not links as text', () => {

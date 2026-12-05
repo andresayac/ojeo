@@ -147,6 +147,7 @@ export function GuideReader(props: {
   const outlineBox = useRef<HTMLUListElement>(null);
 
   const files = list.data?.files;
+  const removed = list.data?.removed ?? [];
   const tree = useMemo(() => (files ? buildTree(files) : null), [files]);
   const index = useMemo(() => guideIndex(files?.map((f) => f.path) ?? []), [files]);
   const entry = files?.find((f) => f.path === current);
@@ -336,6 +337,14 @@ export function GuideReader(props: {
     });
   };
 
+  const [allowedNote, setAllowedNote] = useState(false);
+  const allowRemoved = () =>
+    void action.run(async () => {
+      await admin.allowRemovedFiles(team, name);
+      await list.reload();
+      setAllowedNote(true);
+    });
+
   const removeGuide = async () => {
     if (!(await confirmAction(t('team.guides.confirmDelete', { name }), { danger: true, confirm: t('common.delete') }))) return;
     void action.run(async () => {
@@ -518,6 +527,15 @@ export function GuideReader(props: {
                 </div>
               </dl>
               <p className="muted small">{t('team.guides.filesHint')}</p>
+              {removed.length > 0 && (
+                <div className="guide-removed small">
+                  <p>{t('team.guides.removed', { files: removed.join(', ') })}</p>
+                  <button type="button" className="btn btn-small" disabled={action.busy} onClick={allowRemoved}>
+                    {t('team.guides.removedAllow')}
+                  </button>
+                </div>
+              )}
+              {allowedNote && <p className="muted small" role="status">{t('team.guides.removedAllowed')}</p>}
             </section>
           )}
           <div className="guide-doc-bar">

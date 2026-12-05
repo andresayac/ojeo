@@ -70,8 +70,8 @@ export const GUIDE_FILE_EXTENSIONS: readonly string[] = [
 /** The file of a skill folder that holds the guide itself. */
 export const SKILL_FILE = 'SKILL.md';
 
-/** Why a file cannot come with a guide. */
-export type GuideFileProblem = 'path' | 'hidden' | 'extension' | 'binary' | 'too_large' | 'empty' | 'duplicate';
+/** Why a file stays out of a guide; removed: a lead removed it from the guide before, so importing again leaves it out. */
+export type GuideFileProblem = 'path' | 'hidden' | 'extension' | 'binary' | 'too_large' | 'empty' | 'duplicate' | 'removed';
 
 /** One part of a path: letters, digits, dot, underscore and hyphen, not starting with a dot. */
 const PATH_SEGMENT = /^[\p{L}\p{N}_-][\p{L}\p{N}._-]*$/u;

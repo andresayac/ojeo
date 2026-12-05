@@ -1,3 +1,4 @@
+import { crc32, inflateRawSync } from 'node:zlib';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { Hono } from 'hono';
 import { createApp } from '../src/app.js';
@@ -106,9 +107,20 @@ describe('guide files, unit', () => {
     expect(findSections(all, 'A > C').map((h) => h.text)).toEqual(['C']);
   });
 
+  it('reads a line of text on its own underlined with === or --- as a heading', () => {
+    // A list item, two lines of a paragraph and a code block are not headings, underlined or not.
+    const rules = ['Rules', '-----', 'r', '', '- item', '---', '', 'two', 'lines', '---', '```', 'Code', '===', '```'].join('\n');
+    const all = headings(['Overview', '========', 'intro', '', rules].join('\n'));
+    expect(all.map((h) => [h.level, h.text, h.line, h.parents])).toEqual([
+      [1, 'Overview', 1, []],
+      [2, 'Rules', 5, ['Overview']],
+    ]);
+    expect(all[1]!.size).toBe(rules.length);
+  });
+
   it('collapses folders of many files into one line', () => {
     const files = Array.from({ length: 13 }, (_, i) => ({ path: `cols/c${i}.md`, size: 10, title: '' }));
-    expect(fileIndex([{ path: 'a.md', size: 5, title: 'A' }, ...files])).toEqual(['a.md — 5 chars — A', 'cols/ — 13 files, 130 chars, e.g. c0.md, c1.md, c10.md']);
+    expect(fileIndex([{ path: 'a.md', size: 5, title: 'A' }, ...files])).toEqual(['a.md — 5 chars — A', 'cols/ — 13 files, 130 chars, e.g. c0.md, c1.md, c2.md']);
     expect(fileIndex(files, 'cols/')).toHaveLength(13);
     // Many small folders: the index stays short all the same.
     const many = Array.from({ length: 60 }, (_, i) => ({ path: `f${i % 6}/x${i}.md`, size: 1, title: '' }));
@@ -246,6 +258,44 @@ describe('guide files in the administration, MCP and the assistant', () => {
     expect(r.json).toMatchObject({ name: 'root-guide', status: 'replaced', files: 1 });
     expect((await req('GET', `${BASE}/root-guide/files`, undefined, ana)).json.files.map((f: { path: string }) => f.path)).toEqual(['new.md']);
     expect((await req('GET', `${BASE}/root-guide`, undefined, ana)).json.description).toMatch(/^Use only when/);
+  });
+
+  it('remembers files removed from a guide: importing its folder again leaves them out until they are allowed back', async () => {
+    const files = [
+      { path: 'root-guide/SKILL.md', text: SKILL.replace('sales-playbook', 'root-guide') },
+      { path: 'root-guide/new.md', text: '# New file' },
+      { path: 'root-guide/old.md', text: '# Old file' },
+    ];
+    const paths = async () => {
+      const r = (await req('GET', `${BASE}/root-guide/files`, undefined, ana)).json as { files: { path: string }[]; removed: string[] };
+      return { files: r.files.map((f) => f.path), removed: r.removed };
+    };
+    await req('POST', `${BASE}/import`, { files, replace: true }, ana);
+    expect((await req('DELETE', `${BASE}/root-guide/files/old.md`, undefined, ana)).status).toBe(200);
+    expect(await paths()).toEqual({ files: ['new.md'], removed: ['old.md'] });
+    const again = await req('POST', `${BASE}/import`, { files, replace: true }, ana);
+    expect(again.json).toMatchObject({ status: 'replaced', files: 1, skipped: [{ path: 'root-guide/old.md', reason: 'removed' }] });
+    expect(await paths()).toEqual({ files: ['new.md'], removed: ['old.md'] });
+    expect((await req('DELETE', `${BASE}/root-guide/removed`, undefined, eva)).status).toBe(404);
+    expect((await req('DELETE', `${BASE}/root-guide/removed`, undefined, ana)).json).toEqual({ allowed: 1 });
+    const log = await req('GET', '/api/admin/teams/demo/spain/audit', undefined, ana);
+    expect(log.json.entries[0]).toMatchObject({ action: 'guide.files_allowed', target: 'root-guide' });
+    expect((await req('POST', `${BASE}/import`, { files, replace: true }, ana)).json).toMatchObject({ files: 2, skipped: [] });
+    expect(await paths()).toEqual({ files: ['new.md', 'old.md'], removed: [] });
+  });
+
+  it('downloads a guide as the skill folder it can be imported from, zipped', async () => {
+    const res = await app.request(`${ORIGIN}${BASE}/root-guide/zip`, { headers: { host: 'localhost', cookie: ana } });
+    expect(res.status).toBe(200);
+    expect(res.headers.get('content-type')).toBe('application/zip');
+    expect(res.headers.get('content-disposition')).toBe('attachment; filename="root-guide.zip"');
+    const files = unzip(Buffer.from(await res.arrayBuffer()));
+    expect(Object.keys(files)).toEqual(['root-guide/SKILL.md', 'root-guide/new.md', 'root-guide/old.md']);
+    expect(files['root-guide/SKILL.md']).toMatch(/^---\nname: root-guide\ndescription: /);
+    expect(files['root-guide/old.md']).toBe('# Old file');
+    const back = await req('POST', `${BASE}/import`, { files: Object.entries(files).map(([path, text]) => ({ path, text })), replace: true }, ana);
+    expect(back.json).toMatchObject({ name: 'root-guide', files: 2, skipped: [] });
+    expect((await app.request(`${ORIGIN}${BASE}/root-guide/zip`, { headers: { host: 'localhost', cookie: eva } })).status).toBe(404);
   });
 
   it('refuses a folder over the limits of a guide', async () => {
@@ -464,3 +514,22 @@ describe("the assistant's instructions about guide files", () => {
     expect(ANALYSIS_TOOLS.has('search_guides')).toBe(true);
   });
 });
+
+/** The files of a zip archive, checking each one's checksum. */
+function unzip(buf: Buffer): Record<string, string> {
+  const out: Record<string, string> = {};
+  let at = 0;
+  while (buf.readUInt32LE(at) === 0x04034b50) {
+    const crc = buf.readUInt32LE(at + 14);
+    const size = buf.readUInt32LE(at + 18);
+    const nameLength = buf.readUInt16LE(at + 26);
+    const extra = buf.readUInt16LE(at + 28);
+    const name = buf.subarray(at + 30, at + 30 + nameLength).toString('utf8');
+    const start = at + 30 + nameLength + extra;
+    const data = inflateRawSync(buf.subarray(start, start + size));
+    expect(crc32(data)).toBe(crc);
+    out[name] = data.toString('utf8');
+    at = start + size;
+  }
+  return out;
+}

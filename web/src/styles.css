@@ -1327,6 +1327,9 @@ svg.lucide.md-link-ico { width: 12px; height: 12px; }
 .schedule-error { display: inline-flex; align-items: center; gap: 6px; color: var(--warn); }
 .schedule-form fieldset { border: 0; margin: 0; padding: 0; }
 .schedule-form legend { padding: 0; margin-bottom: 6px; font-size: 12px; font-weight: 500; color: var(--muted); }
+/* Files removed from a guide that its next import leaves out. */
+.guide-removed { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; padding: 8px 12px; border: 1px solid var(--line); border-radius: var(--radius-md); }
+.guide-removed p { margin: 0; flex: 1 1 260px; overflow-wrap: anywhere; color: var(--muted); }
 .schedule-people { display: flex; flex-direction: column; gap: 6px; max-height: 220px; overflow-y: auto; }
 .schedule-form .row .field { flex: 1 1 120px; }
 .schedule-form .hint { margin-top: -4px; }

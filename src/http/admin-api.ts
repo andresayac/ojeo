@@ -53,13 +53,16 @@ import {
 import type { PlatformServices } from '../dashboards/service.js';
 import { UserError } from '../errors.js';
 import {
+  allowRemovedFiles,
   deleteGuide,
   deleteGuideFile,
   GUIDE_ADMIN_MATCHES,
   importGuide,
+  guideZip,
   listGuideFiles,
   listGuidesForAdmin,
   readGuide,
+  removedGuideFiles,
   readGuideFile,
   saveGuide,
   searchGuides,
@@ -684,7 +687,32 @@ export function adminRoutes(app: ApiApp, services: PlatformServices, options: Ad
     '/api/admin/teams/:org/:team/guides/:name/files',
     guarded(async (c, s) => {
       const team = await managedTeam(c, s.userId);
-      return c.json({ files: await listGuideFiles(db, team.id, c.req.param('name') ?? '') });
+      const name = c.req.param('name') ?? '';
+      return c.json({ files: await listGuideFiles(db, team.id, name), removed: await removedGuideFiles(db, team.id, name) });
+    }),
+  );
+
+  /** Lets the files removed from a guide come back with its next import. */
+  app.delete(
+    '/api/admin/teams/:org/:team/guides/:name/removed',
+    guarded(async (c, s) => {
+      const team = await managedTeam(c, s.userId);
+      return c.json(await allowRemovedFiles(db, { teamId: team.id, name: c.req.param('name') ?? '' }));
+    }),
+  );
+
+  /** The guide as the skill folder it can be imported from, zipped. */
+  app.get(
+    '/api/admin/teams/:org/:team/guides/:name/zip',
+    guarded(async (c, s) => {
+      const team = await managedTeam(c, s.userId);
+      const name = c.req.param('name') ?? '';
+      const zip = await guideZip(db, team.id, name);
+      return c.body(new Uint8Array(zip), 200, {
+        'content-type': 'application/zip',
+        'content-disposition': `attachment; filename="${name}.zip"`,
+        'cache-control': 'no-store',
+      });
     }),
   );
 

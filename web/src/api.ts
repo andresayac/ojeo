@@ -887,7 +887,12 @@ export const admin = {
   /** Imports a skill folder; replace swaps a guide of the same name for it. */
   importGuide: (team: string, files: { path: string; text: string }[], replace: boolean) =>
     request<GuideImport>('POST', `${teamPath(team)}/guides/import`, { files, replace }),
-  guideFiles: (team: string, name: string) => request<{ files: GuideFile[] }>('GET', `${teamPath(team)}/guides/${enc(name)}/files`),
+  /** A guide's files, and the paths removed from it that its next import leaves out. */
+  guideFiles: (team: string, name: string) => request<{ files: GuideFile[]; removed: string[] }>('GET', `${teamPath(team)}/guides/${enc(name)}/files`),
+  /** Lets the files removed from a guide come back with its next import. */
+  allowRemovedFiles: (team: string, name: string) => request<{ allowed: number }>('DELETE', `${teamPath(team)}/guides/${enc(name)}/removed`),
+  /** Where the guide downloads as its skill folder, zipped. */
+  guideZipUrl: (team: string, name: string) => `${teamPath(team)}/guides/${enc(name)}/zip`,
   guideFile: (team: string, name: string, path: string) =>
     request<GuideFile & { body: string }>('GET', `${teamPath(team)}/guides/${enc(name)}/files/${filePath(path)}`),
   deleteGuideFile: (team: string, name: string, path: string) =>

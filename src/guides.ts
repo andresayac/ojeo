@@ -2,6 +2,7 @@ import type { Db } from './db.js';
 import { UserError } from './errors.js';
 import {
   accentPattern,
+  byPath,
   cutText,
   fileIndex,
   fileTitle,
@@ -29,9 +30,11 @@ import {
   guideReadMode,
   parseSkillFile,
   SKILL_FILE,
+  skillFile,
   type GuideFileProblem,
   type GuideText,
 } from './shared/skill.js';
+import { zipFiles } from './zip.js';
 
 /**
  * Team guides (Agent Skills format): instructions the team's leads write for
@@ -281,27 +284,40 @@ export async function importGuide(
     if (problem) skipped.push({ path: sent, reason: problem });
     else files.set(path, text);
   }
-  if (files.size > GUIDE_LIMITS.files) throw tooManyFiles(files.size);
   const characters = [...files.values()].reduce((n, t) => n + t.length, 0);
-  if (guide.body.length + characters > GUIDE_LIMITS.guideChars) {
-    throw new UserError(
-      `A guide can have up to ${GUIDE_LIMITS.guideChars} characters with its files; this folder has ${guide.body.length + characters}.`,
-      'invalid',
-      'guide.too_large',
-      { p1: GUIDE_LIMITS.guideChars, p2: guide.body.length + characters },
-    );
-  }
 
   return db.transaction(async (tx) => {
-    const found = (await tx.query('SELECT 1 FROM team_guides WHERE team_id = $1 AND name = $2', [input.teamId, guide.name])).length > 0;
+    const existing = await tx.query<{ removed_files: string[] }>('SELECT removed_files FROM team_guides WHERE team_id = $1 AND name = $2 FOR UPDATE', [
+      input.teamId,
+      guide.name,
+    ]);
+    const found = existing.length > 0;
     if (found && !input.replace) throw exists(guide.name);
     if (!found) await roomForAnother(tx, input.teamId);
+    // Files a lead removed from this guide stay out when its folder comes again.
+    let kept = characters;
+    for (const path of existing[0]?.removed_files ?? []) {
+      const text = files.get(path);
+      if (text === undefined) continue;
+      files.delete(path);
+      kept -= text.length;
+      skipped.push({ path: skill.prefix + path, reason: 'removed' });
+    }
+    if (files.size > GUIDE_LIMITS.files) throw tooManyFiles(files.size);
+    if (guide.body.length + kept > GUIDE_LIMITS.guideChars) {
+      throw new UserError(
+        `A guide can have up to ${GUIDE_LIMITS.guideChars} characters with its files; this folder has ${guide.body.length + kept}.`,
+        'invalid',
+        'guide.too_large',
+        { p1: GUIDE_LIMITS.guideChars, p2: guide.body.length + kept },
+      );
+    }
     const others = await tx.query<{ n: number | string }>(
       `SELECT (SELECT coalesce(sum(length(body)), 0) FROM team_guides WHERE team_id = $1 AND name <> $2)
             + (SELECT coalesce(sum(length(body)), 0) FROM team_guide_files WHERE team_id = $1 AND guide_name <> $2) AS n`,
       [input.teamId, guide.name],
     );
-    if (Number(others[0]?.n ?? 0) + guide.body.length + characters > GUIDE_LIMITS.teamChars) {
+    if (Number(others[0]?.n ?? 0) + guide.body.length + kept > GUIDE_LIMITS.teamChars) {
       throw new UserError(
         `A team's guides can have up to ${GUIDE_LIMITS.teamChars} characters with their files. Remove files or guides it no longer needs.`,
         'invalid',
@@ -328,7 +344,7 @@ export async function importGuide(
       ]);
     }
     await insertFiles(tx, input.teamId, guide.name, input.userId, [...files]);
-    return { name: guide.name, status: found ? ('replaced' as const) : ('created' as const), files: files.size, characters, skipped };
+    return { name: guide.name, status: found ? ('replaced' as const) : ('created' as const), files: files.size, characters: kept, skipped };
   });
 }
 
@@ -375,7 +391,7 @@ export async function listGuideFiles(db: Db, teamId: string, name: string) {
   const mentioned = mentionedFiles(guide[0].body, rows);
   // Counted anyway: the list of guides needs not read this version again.
   keepUnmentioned(teamId, name, guide[0].version, rows.length - mentioned.size);
-  return rows.map(({ body, ...r }) => ({
+  return rows.sort((a, b) => byPath(a.path, b.path)).map(({ body, ...r }) => ({
     ...r,
     size: body.length,
     updated_at: new Date(r.updated_at).toISOString(),
@@ -418,8 +434,45 @@ export async function deleteGuideFile(db: Db, input: { teamId: string; userId: s
       cleanGuidePath(input.path),
     ]);
     if (!rows.length) throw noFile(input.name, input.path);
-    await tx.query('UPDATE team_guides SET updated_by = $3, updated_at = now() WHERE team_id = $1 AND name = $2', [input.teamId, input.name, input.userId]);
+    // Remembered, so importing the folder again does not bring it back.
+    await tx.query(
+      `UPDATE team_guides SET updated_by = $3, updated_at = now(),
+              removed_files = CASE WHEN $4 = ANY(removed_files) THEN removed_files ELSE array_append(removed_files, $4) END
+        WHERE team_id = $1 AND name = $2`,
+      [input.teamId, input.name, input.userId, cleanGuidePath(input.path)],
+    );
   });
+}
+
+/** The files removed from a guide that its next import leaves out. */
+export async function removedGuideFiles(db: Db, teamId: string, name: string): Promise<string[]> {
+  const rows = await db.query<{ removed_files: string[] }>('SELECT removed_files FROM team_guides WHERE team_id = $1 AND name = $2', [teamId, name]);
+  if (!rows[0]) throw await notFound(db, teamId, name);
+  return rows[0].removed_files;
+}
+
+/** Lets the files removed from a guide come back with its next import. */
+export async function allowRemovedFiles(db: Db, input: { teamId: string; name: string }): Promise<{ allowed: number }> {
+  const rows = await db.query<{ n: number }>(
+    `UPDATE team_guides g SET removed_files = '{}' FROM (SELECT cardinality(removed_files) AS n FROM team_guides WHERE team_id = $1 AND name = $2) old
+      WHERE g.team_id = $1 AND g.name = $2 RETURNING old.n`,
+    [input.teamId, input.name],
+  );
+  if (!rows[0]) throw await notFound(db, input.teamId, input.name);
+  return { allowed: Number(rows[0].n) };
+}
+
+/**
+ * A guide as the skill folder it can be imported from: a folder named after
+ * it, with its SKILL.md (name, description and instructions) and its files.
+ */
+export async function guideZip(db: Db, teamId: string, name: string): Promise<Buffer> {
+  const guide = await readGuide(db, teamId, name);
+  const files = await db.query<{ path: string; body: string }>('SELECT path, body FROM team_guide_files WHERE team_id = $1 AND guide_name = $2 ORDER BY path', [
+    teamId,
+    name,
+  ]);
+  return zipFiles([{ path: `${guide.name}/${SKILL_FILE}`, text: skillFile(guide) }, ...files.map((f) => ({ path: `${guide.name}/${f.path}`, text: f.body }))]);
 }
 
 // ------------------------------------------------------ the assistant reading
@@ -624,7 +677,7 @@ export async function searchGuides(
     params,
   );
   // Each guide's instructions first, then its files in order.
-  rows.sort((a, b) => (a.guide !== b.guide ? (a.guide < b.guide ? -1 : 1) : a.path === null ? -1 : b.path === null ? 1 : a.path < b.path ? -1 : 1));
+  rows.sort((a, b) => (a.guide !== b.guide ? (a.guide < b.guide ? -1 : 1) : a.path === null ? -1 : b.path === null ? 1 : byPath(a.path, b.path)));
   let total = 0;
   const matches: { guide: string; file: string; line: number; heading?: string; text: string }[] = [];
   for (const r of rows) {

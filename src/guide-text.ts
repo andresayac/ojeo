@@ -41,7 +41,19 @@ export interface Heading {
   parents: string[];
 }
 
-/** The text's Markdown headings (# to ######), outside code blocks and the YAML header. */
+const PATHS = new Intl.Collator('en', { numeric: true });
+/** File paths in the order people expect: "step-2" before "step-10". */
+export const byPath = (a: string, b: string): number => PATHS.compare(a, b) || (a < b ? -1 : a > b ? 1 : 0);
+
+/** A line that underlines the one above as a heading: === for level 1, --- for level 2. */
+const UNDERLINE = /^ {0,3}(=+|-{2,})[ \t]*$/;
+/** A line that is not a heading's text when underlined: a list item, quote, table row or heading. */
+const NOT_TEXT = /^\s*(?:[-*+][ \t]|\d+[.)][ \t]|>|\||#)/;
+
+/**
+ * The text's Markdown headings, outside code blocks and the YAML header:
+ * # to ######, and a line of text on its own underlined with === or ---.
+ */
 export function headings(text: string): Heading[] {
   const lines = text.split('\n');
   const out: Heading[] = [];
@@ -54,14 +66,25 @@ export function headings(text: string): Heading[] {
     }
   }
   let fence: string | null = null;
+  /** The line before, when it is a line of text on its own that an underline makes a heading. */
+  let above: { text: string; line: number; start: number } | null = null;
+  const first = i;
   for (; i < lines.length; i++) {
     const line = lines[i]!;
     if (fence === null) {
       const open = /^ {0,3}(`{3,}|~{3,})/.exec(line);
-      if (open) fence = open[1]!;
-      else {
+      const under = above ? UNDERLINE.exec(line) : null;
+      if (open) {
+        fence = open[1]!;
+        above = null;
+      } else if (under && above) {
+        out.push({ level: under[1]![0] === '=' ? 1 : 2, text: above.text, line: above.line, start: above.start, end: text.length, size: 0, parents: [] });
+        above = null;
+      } else {
         const h = /^ {0,3}(#{1,6})[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$/.exec(line);
         if (h && h[2]!.trim()) out.push({ level: h[1]!.length, text: h[2]!.trim(), line: i + 1, start: offset, end: text.length, size: 0, parents: [] });
+        const alone = i === first || !lines[i - 1]!.trim();
+        above = !h && alone && line.trim() !== '' && !NOT_TEXT.test(line) && !UNDERLINE.test(line) ? { text: line.trim(), line: i + 1, start: offset } : null;
       }
     } else {
       const close = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line);
@@ -241,7 +264,7 @@ function folderLine(d: Folder): string {
 export function fileIndex(files: FileEntry[], folder = ''): string[] {
   const root: Folder = { path: folder, parent: null, files: [], folders: new Map(), count: 0, size: 0 };
   const all: Folder[] = [];
-  for (const f of [...files].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))) {
+  for (const f of [...files].sort((a, b) => byPath(a.path, b.path))) {
     if (!f.path.startsWith(folder)) continue;
     let at = root;
     at.count++;

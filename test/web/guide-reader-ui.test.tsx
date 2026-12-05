@@ -66,9 +66,16 @@ function setup(start = START, description = guide.description) {
       reads: path === 'references/rules.md' ? 'outline' : 'whole',
     }),
   );
+  // Files deleted from the guide, which its next import leaves out.
+  let removed: string[] = [];
   const routes: Record<string, Parameters<typeof fakeServer>[0][string]> = {
     [`GET ${BASE}`]: () => ({ ...guide, description }),
-    [`GET ${BASE}/files`]: () => ({ files }),
+    [`GET ${BASE}/files`]: () => ({ files, removed }),
+    [`DELETE ${BASE}/removed`]: () => {
+      const allowed = removed.length;
+      removed = [];
+      return { allowed };
+    },
     [`GET ${BASE}/search`]: (r): GuideSearch => ({
       query: r.query.get('q') ?? '',
       total: 1,
@@ -80,6 +87,7 @@ function setup(start = START, description = guide.description) {
     routes[`GET ${BASE}/files/${path}`] = () => ({ ...entry(path), size: BODIES[path]!.length, body: BODIES[path] });
     routes[`DELETE ${BASE}/files/${path}`] = () => {
       files = files.filter((f) => f.path !== path);
+      removed = [...removed, path];
       return { ok: true };
     };
   }
@@ -189,6 +197,23 @@ describe('the guide reader', () => {
     // The last such file gone, the filter goes too: the whole tree shows again.
     expect(item(/^rules\.md/).getAttribute('aria-selected')).toBe('true');
     expect(item(/^SKILL\.md/)).toBeTruthy();
+  });
+
+  it('says which deleted files a new import leaves out, and lets them come back', async () => {
+    const server = setup(`${START}&file=references/old.md`);
+    const user = userEvent.setup({ delay: null });
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    await screen.findByRole('heading', { name: /Old notes/ });
+    await act(async () => {
+      await user.click(screen.getByRole('button', { name: t('team.guides.file.delete') }));
+    });
+    await waitFor(() => expect(server.to(`DELETE ${BASE}/files/references/old.md`)).toHaveLength(1));
+    await user.click(item(/^SKILL\.md/));
+    const note = await screen.findByText(t('team.guides.removed', { files: 'references/old.md' }));
+    await user.click(within(note.closest('.guide-removed')! as HTMLElement).getByRole('button', { name: t('team.guides.removedAllow') }));
+    await screen.findByText(t('team.guides.removedAllowed'));
+    expect(server.to(`DELETE ${BASE}/removed`)).toHaveLength(1);
+    expect(screen.queryByText(t('team.guides.removed', { files: 'references/old.md' }))).toBeNull();
   });
 
   it('opens with only the files nothing mentions when the list of guides asks for them', async () => {

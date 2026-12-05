@@ -50,6 +50,9 @@ function headingOf(line: string): { level: number; text: string } | null {
   return { level: m[1]!.length, text };
 }
 
+/** A line that underlines the one above as a heading: === for level 1, --- for level 2. */
+const UNDERLINE = /^ {0,3}(=+|-{2,})[ \t]*$/;
+
 /** Up to three spaces, then three or more ` or ~: the start of a fenced code block, with the word after it. */
 function fenceOf(line: string): { mark: string; size: number; lang: string } | null {
   let at = 0;
@@ -248,6 +251,13 @@ function parseLines(lines: string[], offset: number): MdBlock[] {
       i++;
       continue;
     }
+    // A line of text on its own, underlined with === or ---, is a heading too.
+    const under = UNDERLINE.exec(lines[i + 1] ?? '');
+    if (under && !startsBlock(line) && !UNDERLINE.test(line)) {
+      blocks.push({ kind: 'heading', level: under[1]![0] === '=' ? 1 : 2, text: line.trim(), line: lineNo(i) });
+      i += 2;
+      continue;
+    }
     if (fenceOf(line)) {
       blocks.push(readFence(indentOf(line)));
       continue;
@@ -301,11 +311,12 @@ export type MdSpan =
   | { kind: 'link'; text: string; href: string; image?: boolean };
 
 /*
- * Inline marks, earliest first. A link's text holds no brackets and its address
- * no parentheses or spaces, so each part stops at the first character that
- * could start the next match: the scan stays linear.
+ * Inline marks, earliest first. A link's text holds no brackets, and its
+ * address no spaces and parentheses only in pairs, one deep (a Wikipedia page
+ * such as Sales_(accounting)): each part stops at the first character that
+ * could start the next match, so the scan stays linear.
  */
-const INLINE = /(\*\*[^*\n]+?\*\*|__[^_\n]+?__|`[^`\n]+`|!?\[[^[\]\n]+\]\([^()\s]+\)|\*(?![\s*])[^*\n]+?(?<!\s)\*|(?<![\w])_(?!\s)[^_\n]+?(?<!\s)_(?![\w]))/g;
+const INLINE = /(\*\*[^*\n]+?\*\*|__[^_\n]+?__|`[^`\n]+`|!?\[[^[\]\n]+\]\((?:[^()\s]|\([^()\s]*\))+\)|\*(?![\s*])[^*\n]+?(?<!\s)\*|(?<![\w])_(?!\s)[^_\n]+?(?<!\s)_(?![\w]))/g;
 
 /** Bold, italic, inline code and links inside a line. */
 export function parseInline(text: string): MdSpan[] {
