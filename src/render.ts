@@ -1,24 +1,26 @@
 import { Hono } from 'hono';
-import type { Browser, BrowserContext } from 'playwright-core';
+import type { Browser, BrowserContext, Page } from 'playwright-core';
 import { staticRoutes } from './http/static.js';
 import type { PluginRegistry } from './plugins.js';
 
 /**
- * Dashboards as PDF files, made on the server for scheduled deliveries. A
- * headless Chromium opens the frame the web app draws dashboards in, gets the
- * page and its data (already read, as whoever scheduled the delivery) and
- * prints it, as the browser's own "Save as PDF" would.
+ * Dashboards drawn on the server by a headless Chromium: printed as PDF files
+ * for scheduled deliveries, and pictured for the assistant, which looks at
+ * a dashboard to see how it really looks. The browser opens the frame the
+ * web app draws dashboards in and gets the page and its data, already read
+ * as whoever asked.
  *
  * The browser reaches nothing. Every request it makes is answered here, in
  * this process, from the frame's own files (its script, the chart library,
  * plugins, fonts); anything else is refused. The frame's policy already
- * forbids the page any connection. The browser starts with the first PDF and
- * stops after a minute without one.
+ * forbids the page any connection. The browser starts with the first page
+ * and stops after a minute without one.
  */
 
 type SourceData = { columns: { name: string; type: string }[]; rows: unknown[][]; truncated: boolean } | { error: string };
 
-export interface PdfPage {
+/** A page to draw: what the frame gets from the web app. */
+export interface DrawnPage {
   /** The page's HTML, as the frame draws it. */
   html: string;
   /** Plugins whose components the page may use. */
@@ -32,6 +34,9 @@ export interface PdfPage {
   look?: unknown;
   /** Tokens of the design system it is drawn with; null or left out: the platform's look. */
   design?: unknown;
+}
+
+export interface PdfPage extends DrawnPage {
   /** Written above the page: its title, and lines such as the period and when the data is from. */
   heading: { title: string; lines: string[] };
   /** Small print at the foot of every sheet, before the page number. */
@@ -39,10 +44,46 @@ export interface PdfPage {
   paper: 'a4' | 'letter';
 }
 
-export interface PdfRenderer {
+export const SHOT_DEVICES = ['desktop', 'phone'] as const;
+export type ShotDevice = (typeof SHOT_DEVICES)[number];
+
+export interface ShotPage extends DrawnPage {
+  theme: 'light' | 'dark';
+  device: ShotDevice;
+  /** Only this block, by its data-block. */
+  block?: string | undefined;
+}
+
+/** What the drawing found wrong, by block. */
+export interface ShotProblems {
+  /** Components that could not draw, with what they said. */
+  errors: { block: string; message: string }[];
+  /** Blocks with content wider than their box: it scrolls sideways or is cut. */
+  overflow: string[];
+  /** Blocks with a component that had no data to show. */
+  empty: string[];
+}
+
+export interface Shot {
+  /** JPEG pictures, top to bottom, each at most one screen tall. */
+  images: Buffer[];
+  /** Width and height of what was pictured, in CSS pixels (the whole page or the block). */
+  width: number;
+  height: number;
+  /** Pixels from the top that the pictures cover; less than height when the page is taller than they can show. */
+  shown: number;
+  /** Where each picture starts and ends, in CSS pixels from the top of what was pictured. */
+  tiles: { from: number; to: number }[];
+  /** Device pixels per CSS pixel: 2 on a phone. */
+  scale: number;
+  problems: ShotProblems;
+}
+
+export interface PageRenderer {
   /** Whether a browser starts. Known after the first try; a failed one is tried again ten minutes later. */
   available(): Promise<boolean>;
-  render(page: PdfPage): Promise<Buffer>;
+  pdf(page: PdfPage): Promise<Buffer>;
+  screenshot(page: ShotPage): Promise<Shot>;
   close(): Promise<void>;
 }
 
@@ -60,6 +101,21 @@ const RECHECK_MS = 10 * 60_000;
 const PAPER = { a4: { format: 'A4', width: 297 }, letter: { format: 'Letter', width: 279.4 } } as const;
 const MARGIN_MM = 10;
 const PX_PER_MM = 96 / 25.4;
+
+/**
+ * Screens a picture is taken on, in CSS pixels, and the height of each
+ * picture. Each one stays under what the model reads without shrinking it
+ * (about 1.15 million pixels, 1,568 on the long side), so text stays legible.
+ */
+const DEVICES: Record<ShotDevice, { width: number; height: number; scale: number; tile: number }> = {
+  desktop: { width: 1280, height: 900, scale: 1, tile: 880 },
+  phone: { width: 390, height: 844, scale: 2, tile: 700 },
+};
+/** Pictures of one page at most: a taller page is shown from its top, and the answer says how much is left. */
+export const MAX_SHOTS = 4;
+/** Room around a block pictured alone. */
+const BLOCK_MARGIN = 8;
+const JPEG_QUALITY = 80;
 
 /** Countries that print on US Letter; the rest of the world uses A4. */
 const LETTER = new Set(['US', 'CA', 'MX', 'PH', 'CL', 'CO', 'VE', 'CR', 'GT', 'PA', 'DO', 'PR', 'SV', 'NI', 'HN']);
@@ -81,22 +137,35 @@ const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replac
 interface PageElement {
   textContent: string | null;
   className: string;
-  style: { cssText: string };
+  style: { cssText: string; overflow: string };
+  scrollWidth: number;
+  clientWidth: number;
+  scrollHeight: number;
   appendChild(child: PageElement): void;
+  getAttribute(name: string): string | null;
+  querySelector(selector: string): PageElement | null;
+  querySelectorAll(selector: string): ArrayLike<PageElement>;
+  getBoundingClientRect(): { x: number; y: number; width: number; height: number };
 }
 declare const window: {
   __ptReady?: boolean;
   __ptDrawn?: { type: string; message?: unknown } | null;
   __ptFiles(asked: unknown): Promise<{ texts: string[]; css?: string }>;
+  scrollX: number;
+  scrollY: number;
   addEventListener(type: 'message', listener: (event: { source: unknown; data: unknown }) => void): void;
   postMessage(message: unknown, target: string): void;
 };
 declare const document: {
   title: string;
   fonts: { ready: Promise<unknown>; forEach(cb: (face: { load(): Promise<unknown> }) => void): void };
+  documentElement: PageElement;
   body: PageElement & { firstChild: unknown; insertBefore(child: PageElement, before: unknown): void };
   createElement(tag: string): PageElement;
+  querySelector(selector: string): PageElement | null;
+  querySelectorAll(selector: string): ArrayLike<PageElement>;
 };
+declare function getComputedStyle(el: PageElement): { overflowX: string };
 declare function requestAnimationFrame(cb: () => void): number;
 
 /**
@@ -156,6 +225,46 @@ function settle() {
   return document.fonts.ready.then(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
 }
 
+/**
+ * The drawn page measured for a picture, and what is wrong in it: components
+ * that failed, content wider than its block, components without data. The
+ * frame never scrolls itself (its parent sizes it), so it is opened up first.
+ */
+function inspect(block: string | null) {
+  document.documentElement.style.overflow = 'visible';
+  const problems: { errors: { block: string; message: string }[]; overflow: string[]; empty: string[] } = { errors: [], overflow: [], empty: [] };
+  const blocks = Array.from(document.querySelectorAll('main.pt-page > [data-block]'));
+  for (const el of blocks) {
+    const name = el.getAttribute('data-block') ?? '';
+    if (block !== null && name !== block) continue;
+    for (const error of Array.from(el.querySelectorAll('.pt-error'))) problems.errors.push({ block: name, message: (error.textContent ?? '').trim().slice(0, 300) });
+    let wide = el.scrollWidth > el.clientWidth + 1;
+    if (!wide) {
+      for (const inner of Array.from(el.querySelectorAll('*'))) {
+        const x = getComputedStyle(inner).overflowX;
+        if ((x === 'auto' || x === 'scroll') && inner.scrollWidth > inner.clientWidth + 1) {
+          wide = true;
+          break;
+        }
+      }
+    }
+    if (wide) problems.overflow.push(name);
+    if (el.querySelector('.pt-empty')) problems.empty.push(name);
+  }
+  const page = document.documentElement;
+  const target = block === null ? null : (blocks.find((el) => el.getAttribute('data-block') === block) ?? null);
+  const box = target ? target.getBoundingClientRect() : null;
+  // Down to the end of the page's content: the window is taller than a short page.
+  const main = document.querySelector('main.pt-page');
+  const end = main ? main.getBoundingClientRect() : null;
+  return {
+    problems,
+    found: block === null || target !== null,
+    page: { width: page.scrollWidth, height: end ? Math.ceil(end.y + end.height + window.scrollY) + 2 : page.scrollHeight },
+    box: box ? { x: box.x + window.scrollX, y: box.y + window.scrollY, width: box.width, height: box.height } : null,
+  };
+}
+
 /** What the frame asks for: its scripts and stylesheet by address and version. Anything else is refused. */
 function askedFiles(asked: unknown): { scripts: string[]; style: string | null } | null {
   if (!asked || typeof asked !== 'object') return null;
@@ -170,7 +279,14 @@ function askedFiles(asked: unknown): { scripts: string[]; style: string | null }
   return { scripts: scripts as string[], style: a.style ? address(a.style) : null };
 }
 
-export function createPdfRenderer(plugins: PluginRegistry, options: { executablePath?: string | undefined } = {}): PdfRenderer {
+/** Where the pictures of a region start, top to bottom: each at most tile tall, MAX_SHOTS at most. */
+export function tilesOf(top: number, height: number, tile: number): { y: number; height: number }[] {
+  const out: { y: number; height: number }[] = [];
+  for (let y = 0; y < height && out.length < MAX_SHOTS; y += tile) out.push({ y: top + y, height: Math.min(tile, height - y) });
+  return out;
+}
+
+export function createPageRenderer(plugins: PluginRegistry, options: { executablePath?: string | undefined } = {}): PageRenderer {
   // The frame's files, served by the same routes as the app's, without its pages or API.
   const files = new Hono();
   staticRoutes(files, plugins);
@@ -214,7 +330,7 @@ export function createPdfRenderer(plugins: PluginRegistry, options: { executable
       (err: unknown) => {
         if (browser === launching) browser = null;
         checked = { ok: false, at: Date.now() };
-        console.warn('[pdf] the browser did not start:', (err instanceof Error ? err.message : String(err)).split('\n')[0]);
+        console.warn('[render] the browser did not start:', (err instanceof Error ? err.message : String(err)).split('\n')[0]);
       },
     );
     return launching;
@@ -255,14 +371,20 @@ export function createPdfRenderer(plugins: PluginRegistry, options: { executable
     if (!running) stopWhenIdle();
   }
 
-  async function print(b: Browser, input: PdfPage, opened: (c: BrowserContext) => void): Promise<Buffer> {
-    const paper = PAPER[input.paper];
-    // The page is laid out at the width it prints at, so charts are drawn at their printed size.
-    const width = Math.floor((paper.width - 2 * MARGIN_MM) * PX_PER_MM);
+  /** A browser page with the frame in it, the dashboard drawn and settled. */
+  async function open(
+    b: Browser,
+    input: DrawnPage,
+    screen: { width: number; height: number; scale: number; mobile: boolean; media: 'print' | 'screen'; theme: 'light' | 'dark' },
+    opened: (c: BrowserContext) => void,
+  ): Promise<Page> {
     const context = await b.newContext({
-      viewport: { width, height: 800 },
+      viewport: { width: screen.width, height: screen.height },
+      deviceScaleFactor: screen.scale,
+      isMobile: screen.mobile,
+      hasTouch: screen.mobile,
       reducedMotion: 'reduce',
-      colorScheme: 'light',
+      colorScheme: screen.theme,
       serviceWorkers: 'block',
       acceptDownloads: false,
       locale: input.locale,
@@ -282,8 +404,8 @@ export function createPdfRenderer(plugins: PluginRegistry, options: { executable
     });
     await context.addInitScript(listen);
     const page = await context.newPage();
-    // Drawn for paper from the start: the print colors, and nothing laid out again when printing.
-    await page.emulateMedia({ media: 'print' });
+    // For paper, drawn in the print colors from the start, so nothing is laid out again when printing.
+    await page.emulateMedia({ media: screen.media });
     await page.goto(`${ORIGIN}/frame?plugins=${encodeURIComponent(input.plugins.join(','))}`);
     await page.waitForFunction(() => window.__ptReady === true);
     await page.evaluate(loadFonts);
@@ -291,7 +413,7 @@ export function createPdfRenderer(plugins: PluginRegistry, options: { executable
       html: input.html,
       data: input.data,
       filters: input.filters,
-      theme: 'light',
+      theme: screen.theme,
       locale: input.locale,
       currency: input.currency,
       ...(input.tab ? { tab: input.tab } : {}),
@@ -300,6 +422,14 @@ export function createPdfRenderer(plugins: PluginRegistry, options: { executable
     });
     const drawn = await (await page.waitForFunction(() => window.__ptDrawn)).jsonValue();
     if (drawn && drawn.type === 'error') throw new Error(`The page could not be drawn: ${String(drawn.message ?? '')}`);
+    return page;
+  }
+
+  async function print(b: Browser, input: PdfPage, opened: (c: BrowserContext) => void): Promise<Buffer> {
+    const paper = PAPER[input.paper];
+    // The page is laid out at the width it prints at, so charts are drawn at their printed size.
+    const width = Math.floor((paper.width - 2 * MARGIN_MM) * PX_PER_MM);
+    const page = await open(b, input, { width, height: 800, scale: 1, mobile: false, media: 'print', theme: 'light' }, opened);
     await page.evaluate(writeHeading, input.heading);
     await page.evaluate(settle);
     return page.pdf({
@@ -311,6 +441,70 @@ export function createPdfRenderer(plugins: PluginRegistry, options: { executable
       headerTemplate: '<span></span>',
       footerTemplate: `<div style="width:100%;margin:0 ${MARGIN_MM}mm;display:flex;justify-content:space-between;gap:16px;font-family:Arial,sans-serif;font-size:8px;color:#585e68;"><span>${esc(input.footer)}</span><span><span class="pageNumber"></span> / <span class="totalPages"></span></span></div>`,
     });
+  }
+
+  async function picture(b: Browser, input: ShotPage, opened: (c: BrowserContext) => void): Promise<Shot> {
+    const device = DEVICES[input.device];
+    const mobile = input.device === 'phone';
+    const page = await open(b, input, { width: device.width, height: device.height, scale: device.scale, mobile, media: 'screen', theme: input.theme }, opened);
+    await page.evaluate(settle);
+    const seen = await page.evaluate(inspect, input.block ?? null);
+    if (!seen.found) throw new Error(`Block "${input.block}" is not on the page drawn.`);
+    // The whole page, or the block with a little room around it.
+    const region = seen.box
+      ? {
+          x: Math.max(0, Math.floor(seen.box.x - BLOCK_MARGIN)),
+          y: Math.max(0, Math.floor(seen.box.y - BLOCK_MARGIN)),
+          width: Math.min(seen.page.width, Math.ceil(seen.box.width + 2 * BLOCK_MARGIN)),
+          height: Math.ceil(seen.box.height + 2 * BLOCK_MARGIN),
+        }
+      : { x: 0, y: 0, width: Math.min(seen.page.width, device.width), height: seen.page.height };
+    const images: Buffer[] = [];
+    const tiles = tilesOf(region.y, region.height, device.tile);
+    for (const tile of tiles) {
+      images.push(
+        await page.screenshot({
+          type: 'jpeg',
+          quality: JPEG_QUALITY,
+          fullPage: true,
+          animations: 'disabled',
+          caret: 'hide',
+          clip: { x: region.x, y: tile.y, width: region.width, height: tile.height },
+        }),
+      );
+    }
+    return {
+      images,
+      width: region.width,
+      height: region.height,
+      shown: Math.min(region.height, MAX_SHOTS * device.tile),
+      tiles: tiles.map((t) => ({ from: t.y - region.y, to: t.y - region.y + t.height })),
+      scale: device.scale,
+      problems: seen.problems,
+    };
+  }
+
+  /** Runs one drawing with a place in the browser, given up (with the browser) if it takes too long. */
+  async function run<T>(work: (b: Browser, opened: (c: BrowserContext) => void) => Promise<T>, tooLong: string): Promise<T> {
+    await take();
+    let context: BrowserContext | null = null;
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      const b = await start();
+      checked = { ok: true, at: Date.now() };
+      const timeout = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          // A page stuck in its own code would hold the browser: it goes, and the next page starts another.
+          stop();
+          reject(new Error(tooLong));
+        }, RENDER_TIMEOUT);
+      });
+      return await Promise.race([work(b, (c) => (context = c)), timeout]);
+    } finally {
+      clearTimeout(timer);
+      await (context as BrowserContext | null)?.close().catch(() => undefined);
+      leave();
+    }
   }
 
   return {
@@ -326,27 +520,9 @@ export function createPdfRenderer(plugins: PluginRegistry, options: { executable
       }
     },
 
-    async render(input) {
-      await take();
-      let context: BrowserContext | null = null;
-      let timer: NodeJS.Timeout | undefined;
-      try {
-        const b = await start();
-        checked = { ok: true, at: Date.now() };
-        const timeout = new Promise<never>((_, reject) => {
-          timer = setTimeout(() => {
-            // A page stuck in its own code would hold the browser: it goes, and the next PDF starts another.
-            stop();
-            reject(new Error('The PDF took too long to make.'));
-          }, RENDER_TIMEOUT);
-        });
-        return await Promise.race([print(b, input, (c) => (context = c)), timeout]);
-      } finally {
-        clearTimeout(timer);
-        await (context as BrowserContext | null)?.close().catch(() => undefined);
-        leave();
-      }
-    },
+    pdf: (input) => run((b, opened) => print(b, input, opened), 'The PDF took too long to make.'),
+
+    screenshot: (input) => run((b, opened) => picture(b, input, opened), 'The picture took too long to take.'),
 
     async close() {
       if (idle) clearTimeout(idle);

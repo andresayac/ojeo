@@ -240,6 +240,27 @@ test('the assistant answers a turn (a scripted model, without the API)', async (
   await expect(page.getByPlaceholder('Ask for a change or a figure…')).toBeHidden();
 });
 
+test('the assistant looks at the dashboard, drawn on the server, and its pictures show in its steps', async () => {
+  await page.getByRole('button', { name: 'Assistant' }).click();
+  const input = page.getByPlaceholder('Ask for a change or a figure…');
+  await input.fill(`${SCRIPTED.lookWords}?`);
+  await page.getByRole('button', { name: 'Send' }).click();
+  await expect(page.getByText(SCRIPTED.look)).toBeVisible();
+  await expect(page.getByText(SCRIPTED.answer).last()).toBeVisible({ timeout: 30_000 });
+  // The steps of the turn fold once it ends: opened, they show what the assistant saw.
+  await expect(page.getByRole('button', { name: 'Send' })).toBeVisible();
+  const steps = page.locator('details.chat-steps').last();
+  await expect(steps).not.toHaveAttribute('open');
+  await steps.locator('summary').click();
+  await expect(steps.getByText('Look at the dashboard')).toBeVisible();
+  const picture = steps.getByRole('link', { name: /What the assistant saw \(1 of \d\)/ });
+  await expect(picture).toBeVisible();
+  // A real picture of the page, served to the person who owns the conversation.
+  await expect.poll(() => picture.locator('img').evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth)).toBe(1280);
+  await page.getByRole('button', { name: 'Assistant' }).click();
+  await expect(input).toBeHidden();
+});
+
 test('a part of the page is selected and says where its data comes from', async () => {
   await page.getByRole('button', { name: 'More actions' }).click();
   await page.getByRole('menuitem', { name: 'Select a part' }).click();

@@ -8,12 +8,16 @@ import { ALLOWED_TAG_LIST } from './dashboards/validate.js';
 import { isUserError } from './errors.js';
 import { readGuideForAssistant, searchGuides } from './guides.js';
 import { ParamDefSchema, ParamValue, PARAM_TYPES } from './params.js';
+import { pictureDashboard } from './dashboards/picture.js';
+import { MAX_SHOTS, SHOT_DEVICES, type PageRenderer } from './render.js';
 import { TOOL_ROW_LIMIT, Workspace } from './workspace.js';
 
 export const SERVER_INFO = { name: 'dashboard-platform', version: '0.2.0' };
 
 export interface McpServices extends PlatformServices {
   publicUrl: string;
+  /** The server's headless browser, when it has one: it pictures dashboards for the assistant (view_dashboard). */
+  renderer?: PageRenderer | undefined;
 }
 
 const INSTRUCTIONS = `This server gives read access to the databases of one team, lets you save reusable queries (datasets) and build dashboards on them.
@@ -293,6 +297,44 @@ Changing the query of a certified dataset removes its certification until a team
         return { ...d, url: link(d.name, d.version.kind === 'history' ? d.version.number : d.version.kind) };
       }),
   );
+
+  // Only where the server has a browser to draw with: the tools stay the same for every request of an installation.
+  const renderer = services.renderer;
+  if (renderer) {
+    server.registerTool(
+      'view_dashboard',
+      {
+        title: 'See a dashboard as people see it',
+        description: `Pictures of a dashboard drawn with its data, exactly as people see it in the web app, to check how it looks: layout, block widths, charts, colors, text that does not fit. Each filter is at its default value. A tall page comes in up to ${MAX_SHOTS} pictures, top to bottom; to see one part, name a block. With the pictures comes what the drawing found wrong: components that failed, content wider than its block, blocks without data.
+Use it after visual changes (widths, charts, styles, a new layout) to check and fix them, and when the person asks how something looks. Pictures cost more than text: look once after a set of changes, and at one block when that is all that changed.`,
+        inputSchema: z.object({
+          name: dashboardName,
+          version: z
+            .union([z.enum(['draft', 'published']), z.int().min(1)])
+            .optional()
+            .describe('Default: the latest draft if you can edit it, else the version you can see.'),
+          tab: z.string().max(60).optional().describe('Tab id, for a page with tabs. Default: the first tab, or the tab of block.'),
+          block: z.string().max(60).optional().describe('Only this block (its data-block), larger and cheaper than the whole page.'),
+          theme: z.enum(['light', 'dark']).optional().describe('Default: light.'),
+          device: z.enum(SHOT_DEVICES).optional().describe('desktop: a 1280 px wide screen (default). phone: 390 px wide.'),
+        }),
+        annotations: read,
+      },
+      async (args, ctx) => {
+        try {
+          const picture = await pictureDashboard(boards, renderer, args, ctx.mcpReq.signal);
+          return {
+            content: [
+              { type: 'text', text: JSON.stringify(picture.summary) },
+              ...picture.images.map((image) => ({ type: 'image' as const, data: image.toString('base64'), mimeType: 'image/jpeg' })),
+            ],
+          };
+        } catch (err) {
+          return fail(err);
+        }
+      },
+    );
+  }
 
   server.registerTool(
     'get_shared_template',

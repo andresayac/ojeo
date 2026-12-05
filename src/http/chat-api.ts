@@ -317,6 +317,24 @@ export function chatRoutes(app: ApiApp, services: McpServices, options: ChatApiO
     }
   });
 
+  /** A picture of a conversation (attached, or taken by the assistant to look at a dashboard), for the person who owns it. */
+  app.get('/api/chat/:id/files/:file', async (c) => {
+    const ctx = withTeam(c);
+    if (ctx instanceof Response) return ctx;
+    try {
+      const conversations = new Conversations(db, ctx.who);
+      const conv = await conversations.get(c.req.param('id'));
+      const image = await conversations.image(conv.id, c.req.param('file'));
+      // Only pictures the platform made or checked on upload; never drawn as a page.
+      const type = /^image\/(png|jpeg|gif|webp)$/.test(image.media_type) ? image.media_type : 'application/octet-stream';
+      return new Response(new Uint8Array(image.bytes), {
+        headers: { 'content-type': type, 'cache-control': 'private, max-age=86400', 'x-content-type-options': 'nosniff', 'content-security-policy': "default-src 'none'" },
+      });
+    } catch (err) {
+      return fail(c, err);
+    }
+  });
+
   /** A query result an analysis cites: what was asked and the rows it returned. */
   app.get('/api/chat/:id/evidence/:evidence', async (c) => {
     const ctx = withTeam(c);

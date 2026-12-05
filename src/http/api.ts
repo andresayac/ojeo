@@ -27,7 +27,7 @@ import { clientAddress } from '../limiter.js';
 import type { checkApiKey } from '../ai/agent.js';
 import type { checkOpenAiKey } from '../ai/openai-compatible.js';
 import type { McpServices } from '../mcp.js';
-import type { PdfRenderer } from '../pdf.js';
+import type { PageRenderer } from '../render.js';
 import { adminRoutes } from './admin-api.js';
 import { chatRoutes, type ChatApiOptions } from './chat-api.js';
 import { filesRoutes } from './files-api.js';
@@ -58,7 +58,7 @@ export interface ApiOptions {
   locale: string;
   mailer?: Mailer | undefined;
   /** Prints dashboards as PDF for scheduled deliveries. */
-  pdf?: PdfRenderer | undefined;
+  pdf?: PageRenderer | undefined;
   /** The assistant's model client and key check; tests replace them. */
   ai?: (ChatApiOptions & { checkKey?: typeof checkApiKey | undefined; checkOpenAiKey?: typeof checkOpenAiKey | undefined }) | undefined;
   /** Reverse proxies in front of the platform (TRUST_PROXY): where a visitor's address is read. */

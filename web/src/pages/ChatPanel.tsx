@@ -88,10 +88,28 @@ const TOOL_KEYS = new Set([
   'replace_in_dashboard',
   'read_guide',
   'list_dashboard_versions',
+  'view_dashboard',
 ]);
 
 export function toolLabel(name: string): string {
   return TOOL_KEYS.has(name) ? t(`chat.tool.${name}` as MessageKey) : name;
+}
+
+/** What the assistant saw when it looked at a dashboard: small pictures, each opening full size in a new tab. */
+function Pictures({ conversation, images }: { conversation: string; images: string[] }) {
+  return (
+    <span className="chat-pictures">
+      {images.map((file, i) => {
+        const url = chat.pictureUrl(conversation, file);
+        const label = t('chat.picture', { n: i + 1, total: images.length });
+        return (
+          <a key={file} href={url} target="_blank" rel="noopener noreferrer" title={label} aria-label={label}>
+            <img src={url} alt="" loading="lazy" />
+          </a>
+        );
+      })}
+    </span>
+  );
 }
 
 function Inline({ text }: { text: string }) {
@@ -329,6 +347,7 @@ const ChatLog = memo(function ChatLog(props: LogProps) {
                       <span>{toolLabel(e.name)}</span>
                       {e.evidence && conv && <EvidenceChip id={e.evidence} onOpen={props.onEvidence} />}
                       {e.ok === false && <span className="sr-only">{t('chat.tool.failed')}</span>}
+                      {e.images && conv && <Pictures conversation={conv} images={e.images} />}
                     </li>
                   ),
                 )}
@@ -592,7 +611,9 @@ export function ChatPanel(props: ChatPanelProps) {
         setItems((prev) => [...prev, { kind: 'tool', turn: now, id: e.id, name: e.name, ok: null }]);
         return;
       case 'tool_done':
-        setItems((prev) => prev.map((i) => (i.kind === 'tool' && i.id === e.id ? { ...i, ok: e.ok, ...(e.evidence ? { evidence: e.evidence } : {}) } : i)));
+        setItems((prev) =>
+          prev.map((i) => (i.kind === 'tool' && i.id === e.id ? { ...i, ok: e.ok, ...(e.evidence ? { evidence: e.evidence } : {}), ...(e.images ? { images: e.images } : {}) } : i)),
+        );
         return;
       case 'analysis':
         newBlock.current = true;

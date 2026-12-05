@@ -4,4 +4,8 @@ export const SCRIPTED = {
   first: 'Let me read the dashboard first.',
   /** The answer once the page is read. */
   answer: 'Scripted answer: I read the dashboard and nothing needs to change.',
+  /** A message with these words makes it look at the page (view_dashboard) instead of reading it. */
+  lookWords: 'how does it look',
+  /** Said before it looks at the page. */
+  look: 'Let me look at the dashboard.',
 };

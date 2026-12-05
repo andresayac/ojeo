@@ -10,7 +10,7 @@ import { csvFileName, toCsv } from '../http/csv.js';
 import { Limiter } from '../limiter.js';
 import type { MailAttachment, Mailer, MailMessage } from '../mail.js';
 import type { McpServices } from '../mcp.js';
-import { paperFor, type PdfRenderer } from '../pdf.js';
+import { paperFor, type PageRenderer } from '../render.js';
 import { DATE_PRESETS, type DatePreset, type DateRange } from '../shared/template.js';
 import { teamRegion } from '../workspace.js';
 import { figuresOf } from './figures.js';
@@ -168,7 +168,7 @@ async function compose(
   runAs: Principal,
   input: { slug: string; filters: FilterValues; attachCsv: boolean; attachPdf: boolean; when: When; scheduledBy: string; test: boolean },
   to: Addressee[],
-  pdf: PdfRenderer | undefined,
+  pdf: PageRenderer | undefined,
 ): Promise<{ messages: MailMessage[]; failedSources: number; pdfFailed: boolean }> {
   const dashboards = new Dashboards(services, runAs);
   const page = await dashboards.get(input.slug, 'published');
@@ -189,7 +189,7 @@ async function compose(
       // With tabs, the first one: the data read above is its data.
       const tab = page.doc.tabs?.[0];
       const words = pdfText({ title: page.doc.title, team: runAs.teamName, periods, loadedAt, timeZone: region.timeZone }, region, tab?.label);
-      const file = await pdf.render({
+      const file = await pdf.pdf({
         html: numberNodes(page.doc.html),
         plugins: await dashboards.pluginScripts(),
         data: result.data,
@@ -252,9 +252,9 @@ export class Schedules {
   readonly #s: McpServices;
   readonly #who: Principal;
   readonly #mailer: Mailer | undefined;
-  readonly #pdf: PdfRenderer | undefined;
+  readonly #pdf: PageRenderer | undefined;
 
-  constructor(services: McpServices, who: Principal, mailer?: Mailer, pdf?: PdfRenderer) {
+  constructor(services: McpServices, who: Principal, mailer?: Mailer, pdf?: PageRenderer) {
     this.#s = services;
     this.#who = who;
     this.#mailer = mailer;
@@ -541,7 +541,7 @@ async function record(services: McpServices, id: string, status: 'sent' | 'faile
  * moved forward in one statement), so another process that saw it due too
  * skips it. A delivery missed while the server was off goes out once.
  */
-export async function runDueSchedules(services: McpServices, mailer: Mailer, now = new Date(), pdf?: PdfRenderer): Promise<{ sent: number; failed: number }> {
+export async function runDueSchedules(services: McpServices, mailer: Mailer, now = new Date(), pdf?: PageRenderer): Promise<{ sent: number; failed: number }> {
   const due = await services.db.query<ScheduleRow>(`${SELECT} WHERE NOT s.paused AND s.next_run_at <= $1 ORDER BY s.next_run_at LIMIT 20`, [now]);
   let sent = 0;
   let failed = 0;
@@ -692,7 +692,7 @@ export async function stopDelivery(services: McpServices, token: string): Promis
 }
 
 /** Looks for due deliveries now and every minute. The timer never keeps the process alive. */
-export function startSchedules(services: McpServices, mailer: Mailer, pdf?: PdfRenderer, everyMs = 60_000): NodeJS.Timeout {
+export function startSchedules(services: McpServices, mailer: Mailer, pdf?: PageRenderer, everyMs = 60_000): NodeJS.Timeout {
   let running = false;
   const once = async () => {
     if (running) return;

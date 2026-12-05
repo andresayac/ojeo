@@ -99,6 +99,28 @@ describe('ChatPanel', () => {
     expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toBe('');
   });
 
+  it('shows what the assistant saw when it looked at the dashboard, each picture opening full size', async () => {
+    setup(() =>
+      eventStream([
+        { type: 'turn', turn: 1, conversation: 'c1' },
+        { type: 'tool', id: 't1', name: 'view_dashboard' },
+        { type: 'tool_done', id: 't1', ok: true, images: ['f1', 'f2'] },
+        { type: 'block', kind: 'text' },
+        { type: 'text', delta: 'The chart is cut on the right; I widened it.' },
+        { type: 'done', turn: 1 },
+      ]),
+    );
+    await ask('Does it look right?');
+    await waitFor(() => expect(within(log()).getByText(t('chat.tool.view_dashboard'))).toBeTruthy());
+    const pictures = within(log()).getAllByRole('link', { name: /What the assistant saw/ });
+    expect(pictures.map((a) => [a.getAttribute('href'), a.getAttribute('aria-label')])).toEqual([
+      ['/api/chat/c1/files/f1', t('chat.picture', { n: 1, total: 2 })],
+      ['/api/chat/c1/files/f2', t('chat.picture', { n: 2, total: 2 })],
+    ]);
+    expect(pictures[0]!.getAttribute('target')).toBe('_blank');
+    expect(pictures[0]!.querySelector('img')!.getAttribute('src')).toBe('/api/chat/c1/files/f1');
+  });
+
   it('shows notices and errors in Spanish when the interface is in Spanish', async () => {
     await loadLanguage('es');
     setLanguage('es');

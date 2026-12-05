@@ -308,6 +308,8 @@ export const es: Record<MessageKey, string> = {
   'chat.tool.edit_dashboard_block': 'Cambiar un bloque',
   'chat.tool.read_guide': 'Leer una guía del equipo',
   'chat.tool.list_dashboard_versions': 'Ver las versiones',
+  'chat.tool.view_dashboard': 'Mirar el tablero',
+  'chat.picture': 'Lo que vio el asistente ({n} de {total}); se abre en grande',
   'chat.tool.failed': 'falló',
   'chat.change.title': 'Borrador guardado: {title}',
   'chat.change.undoneTitle': 'Deshecho: {title}',

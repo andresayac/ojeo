@@ -4,7 +4,7 @@ import { authenticate, type Principal } from '../src/auth.js';
 import { Dashboards } from '../src/dashboards/service.js';
 import type { DashboardDoc } from '../src/dashboards/validate.js';
 import type { Mailer, MailMessage } from '../src/mail.js';
-import { paperFor, type PdfPage, type PdfRenderer } from '../src/pdf.js';
+import { paperFor, type PdfPage, type PageRenderer } from '../src/render.js';
 import { figuresOf } from '../src/schedules/figures.js';
 import { deliveryMail } from '../src/schedules/mail.js';
 import { runDueSchedules, Schedules } from '../src/schedules/service.js';
@@ -187,12 +187,15 @@ describe('the dashboard as a PDF', () => {
   let ready = true;
   let fails = false;
   /** Stands for the browser (pdf.test.ts prints with a real one): it keeps what it was asked to print. */
-  const browser: PdfRenderer = {
+  const browser: PageRenderer = {
     available: async () => ready,
-    render: async (page) => {
+    pdf: async (page) => {
       printed.push(page);
       if (fails) throw new Error('The page could not be drawn');
       return Buffer.from('%PDF-1.7 printed');
+    },
+    screenshot: async () => {
+      throw new Error('Not here');
     },
     close: async () => undefined,
   };

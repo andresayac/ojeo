@@ -135,7 +135,7 @@ Datasets (the named, reusable queries behind every figure):
 | IA-7 | Organization AI key; spending cap per team; each team sees its usage. | Core | Done |
 | MCP-1 | The platform as an MCP server: the IA-1 operations available from Claude Code or Claude Desktop, with the token of a person and a team. | Core | Done |
 | IA-8 | Guides per team (Agent Skills format), with progressive loading: how the team investigates, names and formats things. A guide may carry the files of its skill folder (references, examples, SQL), which the assistant reads on demand: one file, one section or a few lines, or the passage a search finds. | Support | Done |
-| IA-9 | The AI sees a screenshot of the dashboard to fix the design. | Later | Not started |
+| IA-9 | The AI sees a screenshot of the dashboard to fix the design. | Later | Done. `view_dashboard` draws the dashboard on the server, as in the web app, and gives the assistant (and Claude over MCP) pictures of the page or of one block, on a desktop or a phone, light or dark, with what the drawing found wrong |
 | IA-10 | Other model providers. | Later | Done. Any OpenAI-compatible API (OpenAI, Gemini, Mistral, DeepSeek, OpenRouter, Ollama, vLLM), with the organization's address, model, key and prices; the assistant's loop, tools and stored conversations are unchanged |
 
 ### 5.4 Adjust by talking and by touching
@@ -303,7 +303,7 @@ Core requirements, by step of the loop:
 | Sign-in and tokens | 2 | 0 | 0 |
 | **Core, total (61)** | **60** | **1** | **0** |
 
-Around the core: the 33 support requirements are done. Of the 38 later requirements, 4 are done (FUE-9, IA-10, SHR-3, TAB-16), 4 are partly covered and the rest are not started.
+Around the core: the 33 support requirements are done. Of the 38 later requirements, 5 are done (FUE-9, IA-9, IA-10, SHR-3, TAB-16), 4 are partly covered and the rest are not started.
 
 So the loop from creating a report to delivering it is built, and a first report no longer needs a database: a file or the sample data is enough. What is left in the core is the product's name (OSS-1).
 
@@ -328,9 +328,9 @@ In this order. Each item closes a gap in the core.
 5. **Open source basics** (OSS-1): license, contribution guide and public repository are done; the name is still the owner's decision.
 6. **Components from real reports** (CMP-6): done, with dependent and search filters (TAB-13).
 
-After the core, in the order they are most likely to matter: the dashboard screenshot for the assistant (IA-9), SSO (AUT-3), custom components and the plugin kit (CMP-7, CMP-8), and application connectors over MCP (MCP-2 to MCP-10).
+After the core, in the order they are most likely to matter: SSO (AUT-3), custom components and the plugin kit (CMP-7, CMP-8), and application connectors over MCP (MCP-2 to MCP-10).
 
-What has been delivered so far is described in the README: the MCP server and the data layer, the page format with its components and plugins, administration, the Docker installation, the assistant next to the dashboard, the creation wizard, editing by selecting and touching, version history, the analysis assistant, guides, certified datasets, the audit log, the regional and currency settings, the controls to edit a component by hand and the design systems.
+What has been delivered so far is described in the README: the MCP server and the data layer, the page format with its components and plugins, administration, the Docker installation, the assistant next to the dashboard, the creation wizard, editing by selecting and touching, version history, the analysis assistant, guides, certified datasets, the audit log, the regional and currency settings, the controls to edit a component by hand, the design systems and the assistant looking at the dashboard.
 
 ## 8. The model
 

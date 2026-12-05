@@ -794,7 +794,8 @@ export type ChatItem =
   | { kind: 'user'; turn: number; text: string }
   | { kind: 'text'; turn: number; text: string }
   | { kind: 'progress'; turn: number; text: string }
-  | { kind: 'tool'; turn: number; id: string; name: string; ok: boolean | null; evidence?: string }
+  /** images: pictures the tool took (the assistant looking at a dashboard), as files of the conversation. */
+  | { kind: 'tool'; turn: number; id: string; name: string; ok: boolean | null; evidence?: string; images?: string[] }
   | { kind: 'analysis'; turn: number; answer: AnalysisAnswer }
   | { kind: 'file'; turn: number; name: string; media_type: string; file_kind: 'image' | 'pdf' | 'text' }
   | { kind: 'plan'; turn: number; plan: Plan }
@@ -866,7 +867,7 @@ export type ChatEvent =
   | { type: 'text'; delta: string }
   | { type: 'progress'; delta: string }
   | { type: 'tool'; id: string; name: string }
-  | { type: 'tool_done'; id: string; ok: boolean; evidence?: string }
+  | { type: 'tool_done'; id: string; ok: boolean; evidence?: string; images?: string[] }
   | { type: 'analysis'; answer: AnalysisAnswer }
   | { type: 'plan'; plan: Plan }
   | { type: 'proposals'; proposals: Proposal[] }
@@ -1088,6 +1089,8 @@ export const chat = {
     ),
   create: (dashboard?: string, mode: ConversationMode = 'build') => request<{ id: string }>('POST', '/api/chat', { ...(dashboard ? { dashboard } : {}), mode }),
   evidence: (id: string, evidence: string) => request<Evidence>('GET', `/api/chat/${enc(id)}/evidence/${enc(evidence)}`),
+  /** Where a picture of a conversation is served: one the assistant took looking at a dashboard. */
+  pictureUrl: (id: string, file: string) => `/api/chat/${enc(id)}/files/${enc(file)}`,
   /** Pins a table or chart of an answer to a dashboard: a new dataset and a block in its draft. */
   pin: (id: string, input: { dashboard: string; tab?: string; visual: AnalysisAnswer['visuals'][number] }) =>
     request<{ dashboard: string; version: number; from: number; block: string; dataset: string }>('POST', `/api/chat/${enc(id)}/pin`, input),

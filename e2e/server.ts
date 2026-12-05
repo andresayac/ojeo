@@ -9,7 +9,7 @@ import { SAMPLE_DASHBOARD } from '../src/sample.js';
 import type { ModelCall } from '../src/ai/agent.js';
 import { SCRIPTED } from './scripted.js';
 import type { Mailer, MailMessage } from '../src/mail.js';
-import { createPdfRenderer } from '../src/pdf.js';
+import { createPageRenderer } from '../src/render.js';
 
 /**
  * The platform as the end-to-end suite runs it: the same start as src/main.ts
@@ -18,22 +18,31 @@ import { createPdfRenderer } from '../src/pdf.js';
  * script instead of the API, so a turn costs nothing and always goes the same
  * way. Any key is accepted. Email (scheduled deliveries) is not sent: each
  * message is added as a line of JSON to the file E2E_OUTBOX names, for the
- * tests to read, with files in base64. PDF files are printed as in
- * production, with Playwright's Chromium.
+ * tests to read, with files in base64. Dashboards are drawn on the server as
+ * in production (PDF files, pictures the assistant looks at), with
+ * Playwright's Chromium.
  *
  * It stops cleanly when its standard input closes, so the suite can end it the
  * same way on every system.
  */
 
-/** Reads the sample dashboard with a tool, then answers. Anything else in the conversation is ignored. */
+/**
+ * Reads the sample dashboard with a tool, then answers; asked how it looks, it
+ * looks at it (view_dashboard) instead. Anything else in the conversation is ignored.
+ */
 const scriptedModel: ModelCall = async (params, on) => {
   const last = params.messages.at(-1);
   const answered = Array.isArray(last?.content) && last.content.some((b) => b.type === 'tool_result');
+  const asked = params.messages.filter((m) => m.role === 'user' && Array.isArray(m.content) && m.content.some((b) => b.type === 'text')).at(-1);
+  const words = Array.isArray(asked?.content) ? asked.content.map((b) => (b.type === 'text' ? b.text : '')).join(' ').toLowerCase() : '';
+  const looking = words.includes(SCRIPTED.lookWords);
   const content: BetaContentBlock[] = answered
     ? [{ type: 'text', text: SCRIPTED.answer, citations: null }]
     : [
-        { type: 'text', text: SCRIPTED.first, citations: null },
-        { type: 'tool_use', id: `toolu_e2e_${Date.now()}`, name: 'get_dashboard', input: { name: SAMPLE_DASHBOARD, version: 'draft' } },
+        { type: 'text', text: looking ? SCRIPTED.look : SCRIPTED.first, citations: null },
+        looking
+          ? { type: 'tool_use', id: `toolu_e2e_${Date.now()}`, name: 'view_dashboard', input: { name: SAMPLE_DASHBOARD } }
+          : { type: 'tool_use', id: `toolu_e2e_${Date.now()}`, name: 'get_dashboard', input: { name: SAMPLE_DASHBOARD, version: 'draft' } },
       ];
   for (const block of content) {
     if (block.type === 'text') {
@@ -63,7 +72,8 @@ const mailer: Mailer | undefined = outbox ? { send: async (m) => appendFileSync(
 
 const config = loadConfig();
 const runtime = await openRuntime(config);
-const pdf = mailer && config.pdfBrowser ? createPdfRenderer(runtime.plugins, config.pdfBrowser) : undefined;
+const renderer = config.pdfBrowser ? createPageRenderer(runtime.plugins, config.pdfBrowser) : undefined;
+const pdf = mailer ? renderer : undefined;
 const startup = await ensureInstallationAdmin(runtime.db, { admin: config.admin, publicUrl: config.publicUrl, mail: { locale: config.locale, timeZone: config.timeZone } });
 const { app, close } = createApp(
   {
@@ -75,6 +85,7 @@ const { app, close } = createApp(
     publicUrl: config.publicUrl,
     currency: config.currency,
     locale: config.locale,
+    ...(renderer ? { renderer } : {}),
   },
   { host: config.host, locale: config.locale, mailer, pdf, ai: { model: () => scriptedModel, checkKey: async () => ({ ok: true }) } },
 );
@@ -93,7 +104,7 @@ async function stop() {
   server.close();
   try {
     await close();
-    await pdf?.close();
+    await renderer?.close();
     await runtime.close();
   } catch (err) {
     console.error('Error while stopping:', err);

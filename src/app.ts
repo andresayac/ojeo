@@ -17,7 +17,7 @@ import { staticRoutes } from './http/static.js';
 import { unsubscribeRoutes } from './http/unsubscribe.js';
 import { buildMcpServer, SERVER_INFO, type McpServices } from './mcp.js';
 import type { Mailer } from './mail.js';
-import type { PdfRenderer } from './pdf.js';
+import type { PageRenderer } from './render.js';
 
 export interface AppOptions {
   host: string;
@@ -26,7 +26,7 @@ export interface AppOptions {
   /** Sends invitations and recovery links. Without it, the web app shows links to copy. */
   mailer?: Mailer | undefined;
   /** Prints dashboards as PDF for scheduled deliveries. Without it, deliveries carry no PDF. */
-  pdf?: PdfRenderer | undefined;
+  pdf?: PageRenderer | undefined;
   /** Replaces the assistant's model client (tests). */
   ai?: ApiOptions['ai'];
   /** Reverse proxies in front of the platform (TRUST_PROXY). */

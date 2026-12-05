@@ -148,7 +148,8 @@ export type ChatEvent =
   | { type: 'text'; delta: string }
   | { type: 'progress'; delta: string }
   | { type: 'tool'; id: string; name: string }
-  | { type: 'tool_done'; id: string; ok: boolean; evidence?: string }
+  /** images: the pictures the tool took, as files of the conversation (GET /api/chat/:id/files/:file). */
+  | { type: 'tool_done'; id: string; ok: boolean; evidence?: string; images?: string[] }
   | { type: 'analysis'; answer: AnalysisAnswer }
   | { type: 'plan'; plan: PlanView }
   | { type: 'proposals'; proposals: Proposals }
@@ -274,10 +275,17 @@ export async function checkApiKey(apiKey: string, model: string): Promise<{ ok: 
 
 // ---------------------------------------------------------------- tools
 
+/** What a tool answered: its text, and the pictures it took (view_dashboard). */
+export interface ToolOutput {
+  text: string;
+  isError: boolean;
+  images?: { data: string; mediaType: string }[];
+}
+
 export interface ToolBox {
   tools: BetaTool[];
   /** Runs a tool; the signal stops it (the person pressed Stop). */
-  call(name: string, input: unknown, signal?: AbortSignal): Promise<{ text: string; isError: boolean }>;
+  call(name: string, input: unknown, signal?: AbortSignal): Promise<ToolOutput>;
   close(): Promise<void>;
 }
 
@@ -304,10 +312,13 @@ export async function openToolBox(services: McpServices, who: Principal): Promis
         { name, arguments: (input ?? {}) as Record<string, unknown> },
         { timeout: TOOL_TIMEOUT_MS, ...(signal ? { signal } : {}) },
       );
-      const text = (result.content as { type: string; text?: string }[])
+      const content = result.content as { type: string; text?: string; data?: string; mimeType?: string }[];
+      const text = content
+        .filter((c) => c.type !== 'image')
         .map((c) => (c.type === 'text' ? (c.text ?? '') : `[${c.type}]`))
         .join('\n');
-      return { text, isError: Boolean(result.isError) };
+      const images = content.flatMap((c) => (c.type === 'image' && c.data && c.mimeType ? [{ data: c.data, mediaType: c.mimeType }] : []));
+      return { text, isError: Boolean(result.isError), ...(images.length ? { images } : {}) };
     },
     async close() {
       await client.close().catch(() => undefined);
@@ -869,7 +880,9 @@ export async function runTurn(deps: TurnDeps, input: TurnInput, emit: (e: ChatEv
         { role: 'user', content: results },
       ];
       await store(stepMessages);
-      messages = [...messages.filter((m) => !noted.includes(m)), ...stepMessages];
+      // A picture a tool took is stored as a reference: the model reads the picture itself.
+      const pictured = results.some((r) => Array.isArray(r.content) && (r.content as { type: string }[]).some((b) => b.type === 'platform_file'));
+      messages = [...messages.filter((m) => !noted.includes(m)), ...(pictured ? await conversations.withFiles(conv.id, stepMessages) : stepMessages)];
       // The answer is delivered: the turn ends without another call.
       if (answered) break;
     }
@@ -898,7 +911,7 @@ export async function runTurn(deps: TurnDeps, input: TurnInput, emit: (e: ChatEv
   emit({ type: 'done', turn });
 
   /** One tool the model asked for: the platform's own, or one of the MCP tools. */
-  async function runTool(use: BetaToolUseBlock, stepSaves: Map<string, { from: number; to: number }>): Promise<{ text: string; isError: boolean }> {
+  async function runTool(use: BetaToolUseBlock, stepSaves: Map<string, { from: number; to: number }>): Promise<ToolOutput> {
     if (lastCall && use.name !== deliverTool) return { text: `The budget is spent: only ${deliverTool} can run now.`, isError: true };
     if (use.name === SUBMIT_ANALYSIS) return submit(use.input);
     if (analysis && !ANALYSIS_TOOLS.has(use.name)) return { text: `${use.name} is not available here: the analysis assistant only reads.`, isError: true };
@@ -929,20 +942,29 @@ export async function runTurn(deps: TurnDeps, input: TurnInput, emit: (e: ChatEv
   }
 
   /** What follows a tool's run, in the model's order: its evidence number, the notice to the web app and the change it saved. */
-  async function finishTool(
-    use: BetaToolUseBlock,
-    result: { text: string; isError: boolean },
-    stepSaves: Map<string, { from: number; to: number }>,
-  ): Promise<BetaToolResultBlockParam> {
+  async function finishTool(use: BetaToolUseBlock, result: ToolOutput, stepSaves: Map<string, { from: number; to: number }>): Promise<BetaToolResultBlockParam> {
     let out = result;
     let evidence: string | undefined;
+    // Pictures are kept with the conversation like attached files, once; the result refers to them.
+    const pictures: string[] = [];
+    if (!out.isError && out.images?.length) {
+      try {
+        for (const [i, image] of out.images.entries()) {
+          const size = Math.floor((image.data.length * 3) / 4);
+          pictures.push((await conversations.addFile(conv.id, { name: `${use.name}-${i + 1}.jpg`, media_type: image.mediaType, kind: 'image', size, data: image.data })).id);
+        }
+      } catch (err) {
+        const why = err instanceof Error ? err.message : String(err);
+        out = { ...out, text: `${out.text}\n[${out.images.length - pictures.length} of the pictures could not be kept with this conversation: ${why} Tell the person to start a new conversation to look at the dashboard again.]` };
+      }
+    }
     // A query result becomes evidence the answer can cite.
     const data = analysis && !out.isError && EVIDENCE_TOOLS.has(use.name) ? evidenceFrom(out.text) : null;
     if (data) {
       evidence = await conversations.addEvidence(conv.id, turn, use.name, use.input, data);
       out = { text: `Evidence ${evidence}: cite it as ${evidence}.\n${out.text}`, isError: false };
     }
-    emit({ type: 'tool_done', id: use.id, ok: !out.isError, ...(evidence ? { evidence } : {}) });
+    emit({ type: 'tool_done', id: use.id, ok: !out.isError, ...(evidence ? { evidence } : {}), ...(pictures.length ? { images: pictures } : {}) });
     if (!out.isError && DASHBOARD_TOOLS.has(use.name)) {
       const saved = await noteChange(out.text);
       if (saved) {
@@ -950,7 +972,10 @@ export async function runTurn(deps: TurnDeps, input: TurnInput, emit: (e: ChatEv
         stepSaves.set(saved.name, { from: before && before.to === saved.version - 1 ? before.from : saved.version - 1, to: saved.version });
       }
     }
-    return { type: 'tool_result' as const, tool_use_id: use.id, content: clip(use.name, out.text), ...(out.isError ? { is_error: true } : {}) };
+    const text = clip(use.name, out.text);
+    // Stored with references to the pictures; the model gets the pictures themselves (Conversations.withFiles).
+    const content = pictures.length ? ([{ type: 'text', text }, ...pictures.map((id): FileRef => ({ type: 'platform_file', id }))] as unknown as BetaToolResultBlockParam['content']) : text;
+    return { type: 'tool_result' as const, tool_use_id: use.id, content, ...(out.isError ? { is_error: true } : {}) };
   }
 
   /** Checks the analysis answer against the evidence and shows it. */

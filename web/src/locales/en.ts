@@ -306,6 +306,8 @@ export const en = {
   'chat.tool.edit_dashboard_block': 'Change a block',
   'chat.tool.read_guide': 'Read a team guide',
   'chat.tool.list_dashboard_versions': 'List the versions',
+  'chat.tool.view_dashboard': 'Look at the dashboard',
+  'chat.picture': 'What the assistant saw ({n} of {total}); opens full size',
   'chat.tool.failed': 'failed',
   'chat.change.title': 'Draft saved: {title}',
   'chat.change.undoneTitle': 'Undone: {title}',

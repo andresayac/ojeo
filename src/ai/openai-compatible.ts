@@ -103,6 +103,15 @@ export function toChatRequest(params: BetaMessageStreamParams): ChatRequest {
       continue;
     }
     for (const b of blocks) if (b.type === 'tool_result') messages.push({ role: 'tool', tool_call_id: b.tool_use_id, content: toolResultText(b) });
+    // A tool message holds text only: the pictures a tool took (view_dashboard) follow it, as images the model reads.
+    const pictures = blocks.flatMap((b) =>
+      b.type === 'tool_result' && Array.isArray(b.content)
+        ? (b.content as BetaContentBlockParam[]).flatMap((p) =>
+            p.type === 'image' && p.source.type === 'base64' ? [{ type: 'image_url' as const, image_url: { url: `data:${p.source.media_type};base64,${p.source.data}` } }] : [],
+          )
+        : [],
+    );
+    if (pictures.length) messages.push({ role: 'user', content: [{ type: 'text', text: 'The pictures the tool above returned:' }, ...pictures] });
     const parts: ChatContentPart[] = [];
     for (const b of blocks) {
       if (b.type === 'text') parts.push({ type: 'text', text: b.text });

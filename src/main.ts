@@ -3,7 +3,7 @@ import { loadConfig, loadDotEnv } from './config.js';
 import { createApp } from './app.js';
 import { openRuntime } from './runtime.js';
 import { createSmtpMailer } from './mail.js';
-import { createPdfRenderer } from './pdf.js';
+import { createPageRenderer } from './render.js';
 import { ensureInstallationAdmin } from './bootstrap.js';
 import { startHousekeeping } from './housekeeping.js';
 import { startSchedules } from './schedules/service.js';
@@ -13,8 +13,10 @@ loadDotEnv();
 const config = loadConfig();
 const runtime = await openRuntime(config);
 const mailer = config.mail ? createSmtpMailer(config.mail) : undefined;
-// Dashboards printed as PDF go only with scheduled deliveries, so only with email.
-const pdf = mailer && config.pdfBrowser ? createPdfRenderer(runtime.plugins, config.pdfBrowser) : undefined;
+// A headless browser draws dashboards on the server: PDFs for scheduled deliveries (so only with
+// email), and pictures the assistant looks at. It starts with the first page asked for.
+const renderer = config.pdfBrowser ? createPageRenderer(runtime.plugins, config.pdfBrowser) : undefined;
+const pdf = mailer ? renderer : undefined;
 const startup = await ensureInstallationAdmin(runtime.db, {
   admin: config.admin,
   publicUrl: config.publicUrl,
@@ -31,6 +33,7 @@ const services = {
   publicUrl: config.publicUrl,
   currency: config.currency,
   locale: config.locale,
+  ...(renderer ? { renderer } : {}),
 };
 const { app, close } = createApp(
   services,
@@ -67,15 +70,15 @@ const server = serve({ fetch: app.fetch, hostname: config.host, port: config.por
   );
   for (const line of startup) console.log(line);
   // Whether a browser starts is known after trying once; the try does not hold up the server.
-  if (pdf) {
-    void pdf.available().then((ok) =>
+  if (renderer) {
+    void renderer.available().then((ok) =>
       console.log(
         ok
-          ? `PDF in deliveries: on (${config.pdfBrowser?.executablePath ?? "Playwright's Chromium"})`
-          : 'PDF in deliveries: off, no browser started. Set PDF_BROWSER to a Chrome or Chromium, or run: npx playwright install chromium',
+          ? `Dashboards drawn on the server (${mailer ? 'PDF in deliveries, ' : ''}pictures for the assistant): on (${config.pdfBrowser?.executablePath ?? "Playwright's Chromium"})`
+          : 'Dashboards drawn on the server (PDF in deliveries, pictures for the assistant): off, no browser started. Set PDF_BROWSER to a Chrome or Chromium, or run: npx playwright install chromium',
       ),
     );
-  } else if (mailer) console.log('PDF in deliveries: off (PDF_BROWSER=off)');
+  } else console.log('Dashboards drawn on the server (PDF in deliveries, pictures for the assistant): off (PDF_BROWSER=off)');
 });
 
 // Old sessions, used links, ended brakes, assistant turns a stopped process left
@@ -110,7 +113,7 @@ async function shutdown() {
     // on every other process too, instead of when their heartbeat expires.
     await releaseProcessTurns(runtime.db).catch((err: unknown) => console.error('Could not free the running answers:', err));
     await close();
-    await pdf?.close();
+    await renderer?.close();
     await runtime.close();
   } catch (err) {
     console.error('Error while shutting down:', err);

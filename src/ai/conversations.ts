@@ -48,7 +48,7 @@ export type ChatItem =
   | { kind: 'user'; turn: number; text: string }
   | { kind: 'text'; turn: number; text: string }
   | { kind: 'progress'; turn: number; text: string }
-  | { kind: 'tool'; turn: number; id: string; name: string; ok: boolean | null; evidence?: string }
+  | { kind: 'tool'; turn: number; id: string; name: string; ok: boolean | null; evidence?: string; images?: string[] }
   | { kind: 'analysis'; turn: number; answer: AnalysisAnswer }
   | { kind: 'file'; turn: number; name: string; media_type: string; file_kind: FileKind }
   | { kind: 'plan'; turn: number; plan: PlanView }
@@ -175,6 +175,18 @@ export class Conversations {
     return new Map(rows.map((r) => [r.id, { name: r.name, media_type: r.media_type, kind: r.kind }]));
   }
 
+  /** A picture of this conversation, to show it: one attached, or one a tool took. Other files are not served. */
+  async image(id: string, fileId: string): Promise<{ media_type: string; bytes: Buffer }> {
+    const rows = /^[0-9a-f-]{36}$/i.test(fileId)
+      ? await this.#db.query<{ media_type: string; data: string }>(
+          "SELECT media_type, data FROM conversation_files WHERE conversation_id = $1 AND id = $2 AND kind = 'image'",
+          [id, fileId],
+        )
+      : [];
+    if (!rows[0]) throw new UserError('This picture does not exist.', 'not_found', 'chat.no_file');
+    return { media_type: rows[0].media_type, bytes: Buffer.from(rows[0].data, 'base64') };
+  }
+
   /** The messages with each file reference replaced by the file, as the model reads it. */
   async withFiles(id: string, messages: BetaMessageParam[]): Promise<BetaMessageParam[]> {
     const rows = await this.#db.query<{ id: string; name: string; media_type: string; kind: FileKind; data: string }>(
@@ -182,16 +194,20 @@ export class Conversations {
       [id],
     );
     const files = new Map(rows.map((r) => [r.id, r]));
+    const expand = (b: BetaContentBlockParam | FileRef): BetaContentBlockParam => {
+      if (b.type !== 'platform_file') return b;
+      const f = files.get(b.id);
+      if (!f) return { type: 'text' as const, text: '[An attached file that is no longer available.]' };
+      if (f.kind === 'image') return { type: 'image' as const, source: { type: 'base64' as const, media_type: f.media_type as 'image/png', data: f.data } };
+      if (f.kind === 'pdf') return { type: 'document' as const, title: f.name, source: { type: 'base64' as const, media_type: 'application/pdf' as const, data: f.data } };
+      return { type: 'document' as const, title: f.name, source: { type: 'text' as const, media_type: 'text/plain' as const, data: f.data } };
+    };
     return messages.map((m) => {
       if (typeof m.content === 'string') return m;
-      const content = (m.content as (BetaContentBlockParam | FileRef)[]).map((b) => {
-        if (b.type !== 'platform_file') return b;
-        const f = files.get(b.id);
-        if (!f) return { type: 'text' as const, text: '[An attached file that is no longer available.]' };
-        if (f.kind === 'image') return { type: 'image' as const, source: { type: 'base64' as const, media_type: f.media_type as 'image/png', data: f.data } };
-        if (f.kind === 'pdf') return { type: 'document' as const, title: f.name, source: { type: 'base64' as const, media_type: 'application/pdf' as const, data: f.data } };
-        return { type: 'document' as const, title: f.name, source: { type: 'text' as const, media_type: 'text/plain' as const, data: f.data } };
-      });
+      const content = (m.content as (BetaContentBlockParam | FileRef)[]).map((b) =>
+        // A picture a tool took sits inside the tool's result.
+        b.type === 'tool_result' && Array.isArray(b.content) ? ({ ...b, content: (b.content as (BetaContentBlockParam | FileRef)[]).map(expand) } as BetaContentBlockParam) : expand(b),
+      );
       return { ...m, content } as BetaMessageParam;
     });
   }
@@ -404,9 +420,13 @@ export class Conversations {
             const tool = tools.get(b.tool_use_id);
             if (tool) {
               tool.ok = !b.is_error;
-              const text = typeof b.content === 'string' ? b.content : '';
+              const parts = typeof b.content === 'string' ? [] : ((b.content ?? []) as (BetaContentBlockParam | FileRef)[]);
+              const text = typeof b.content === 'string' ? b.content : (parts.find((p): p is Extract<BetaContentBlockParam, { type: 'text' }> => p.type === 'text')?.text ?? '');
               const evidence = /^Evidence (E\d+)/.exec(text)?.[1];
               if (evidence) tool.evidence = evidence;
+              // The pictures the tool took (view_dashboard), while the conversation still has them.
+              const images = parts.flatMap((p) => (p.type === 'platform_file' && files.has(p.id) ? [p.id] : []));
+              if (images.length) tool.images = images;
             }
           }
           continue;
