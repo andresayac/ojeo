@@ -393,10 +393,10 @@ Example: an organization with a team per country, each with its Sales and Operat
 | NF-5 | **Reliability**: a connection that is down does not bring down the rest. | Partial. A data source that fails shows its error in its own blocks; not tested under load |
 | NF-6 | **Languages**: translatable interface; Spanish and English from the start. | Done |
 | NF-7 | **Accessibility**: contrast, keyboard, color-blind-safe palettes. | Partial. Checked palettes and accents, visible focus, phone layout; no full audit |
-| NF-8 | **Observability**: logs and metrics for queries, tools and AI calls. | Partial. Query log, audit log and AI spending per team; no metrics endpoint |
+| NF-8 | **Observability**: logs and metrics for queries, tools and AI calls. | Done. Query log, audit log and AI spending per team; `/metrics` in Prometheus' text format, for a scraper with `METRICS_TOKEN`: HTTP requests and their time by part of the platform, queries on the teams' connections and their time, the dashboard cache, the assistant's calls, tokens and cost, emails sent and refused, rows the housekeeping deleted, and the database, sessions and running answers at the moment |
 | NF-9 | **Extensibility**: connectors, components, themes and formats as documented plugins. | Partial. Components only |
 | NF-10 | **AI cost**: cap per team, budget per question, progressive loading of guides and tools. | Done |
-| NF-11 | **Privacy**: questions and use of personal data are logged; configurable retention. | Partial. Questions are logged; retention is not configurable |
+| NF-11 | **Privacy**: questions and use of personal data are logged; configurable retention. | Done. Questions are logged; an organization admin chooses how long assistant conversations (with their evidence, files and ratings), the query log and the activity log are kept, and the hourly housekeeping deletes what is older (never an answer being written; spending is kept without what was asked); keeping less is confirmed first, and every change is in the activity log |
 | NF-12 | Open source **license** and contribution guide. | Moved to OSS-1 |
 
 ## 11. Technology

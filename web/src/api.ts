@@ -1055,6 +1055,20 @@ export interface WizardChoices {
   look?: Look;
 }
 
+/** How long an organization keeps what its people asked and did, in days; null: as long as it exists. */
+export interface Retention {
+  conversations: number | null;
+  query_log: number;
+  activity: number | null;
+}
+
+/** The lengths an admin may choose for each, in days. */
+export const RETENTION_CHOICES = {
+  conversations: [30, 90, 180, 365, 730, null],
+  query_log: [7, 30, 90, 180, 365],
+  activity: [90, 365, 730, 1825, null],
+} as const;
+
 export interface CreateOptions {
   connections: { name: string; kind: string; databases: string[] }[];
   datasets: number;
@@ -1151,6 +1165,8 @@ export interface OrganizationAdmin {
   share_links: boolean;
   /** Members who sign in with a password also need a code from an app. */
   require_two_factor?: boolean;
+  /** How long it keeps assistant conversations, the query log and the activity log, in days; null as long as it exists. */
+  retention?: Retention;
   active_share_links: number;
   /** Email domains scheduled deliveries may go to outside the teams, and how many addresses get them. */
   delivery_domains: string[];
@@ -1266,6 +1282,7 @@ export const admin = {
   deleteConnection: (team: string, name: string) => request<{ ok: true }>('DELETE', `${teamPath(team)}/connections/${enc(name)}`),
   setShareLinks: (org: string, enabled: boolean) => request<{ enabled: boolean }>('PUT', `/api/admin/orgs/${enc(org)}/share-links`, { enabled }),
   setTwoFactorRequired: (org: string, required: boolean) => request<{ required: boolean }>('PUT', `/api/admin/orgs/${enc(org)}/two-factor`, { required }),
+  setRetention: (org: string, retention: Partial<Retention>) => request<Retention>('PUT', `/api/admin/orgs/${enc(org)}/retention`, retention),
   /** Takes two-step sign-in off a member who lost their phone and recovery codes (organization admins). */
   resetTwoFactor: (team: string, email: string) => request<{ ok: true }>('DELETE', `${teamPath(team)}/members/${enc(email)}/two-factor`),
   /** Domains as typed (separated by commas or spaces); the answer has them as saved. */

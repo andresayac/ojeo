@@ -11,6 +11,7 @@ import { listGuides } from './guides.js';
 import { checkParamDefs, resolveParams, type ParamDef } from './params.js';
 import type { DatasetInfo } from './dashboards/validate.js';
 import { cached, MemoryResults, RESULT_TTL_MS, type CachedResult, type ResultCache } from './results.js';
+import { metrics } from './metrics.js';
 import { checkFileSql, checkMysqlSql, checkPostgresSql, checkReadOnlySql, findDatasetRefs, type SqlDialect } from './sql-guard.js';
 
 /** The SQL dialect of a kind of connection: imported files are read with DuckDB. */
@@ -376,6 +377,9 @@ export class Workspace {
       error = err instanceof Error ? err.message : String(err);
       throw err;
     } finally {
+      const seconds = (performance.now() - started) / 1000;
+      metrics.queries.inc({ source: entry.source, outcome: error ? 'error' : 'ok' });
+      metrics.querySeconds.observe({ source: entry.source }, seconds);
       await this.#s.db
         .query(
           `INSERT INTO query_log (team_id, user_id, connection_id, dataset_id, source, sql, params, row_count, duration_ms, error)
@@ -888,12 +892,19 @@ export class Workspace {
     const results = this.#s.results ?? processResults;
     if (!options.fresh) {
       const hit = ttlMs > 0 ? await results.get(key) : undefined;
-      if (hit) return hit;
+      if (hit) {
+        metrics.resultCache.inc({ result: 'hit' });
+        return hit;
+      }
       // Many people opening the same dashboard at once share one query, also of a dataset that keeps nothing:
       // rows still being fetched are not old ones.
       const running = inFlight.get(key);
-      if (running) return running.join(signal);
+      if (running) {
+        metrics.resultCache.inc({ result: 'shared' });
+        return running.join(signal);
+      }
     }
+    metrics.resultCache.inc({ result: 'miss' });
     // The result is kept as soon as it arrives, also when the person who started the query has gone.
     const shared: SharedRun<CachedResult> = new SharedRun(async () => {
       const { result } = await this.#run(prepared, params, (max) => Math.min(limit, max), 'dashboard', shared.signal);

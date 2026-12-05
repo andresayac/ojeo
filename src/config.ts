@@ -24,6 +24,7 @@ const Env = z.object({
   ADMIN_EMAIL: z.string().optional(),
   ADMIN_NAME: z.string().optional(),
   TRUST_PROXY: z.string().optional(),
+  METRICS_TOKEN: z.string().optional(),
 });
 
 /** More reverse proxies than this in front of one server is a mistake in the setting. */
@@ -60,7 +61,12 @@ export interface Config {
    * connection's; otherwise the X-Forwarded-For entry that many places from the right.
    */
   trustProxy: number;
+  /** Who may read /metrics: a scraper sending this token. Without it, /metrics does not answer. */
+  metricsToken?: string;
 }
+
+/** A metrics token shorter than this is too easy to guess. */
+export const MIN_METRICS_TOKEN = 24;
 
 /** Loads `.env` if present. Variables already set in the environment win. */
 export function loadDotEnv(): void {
@@ -126,6 +132,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     config.admin = { email: e.ADMIN_EMAIL.trim().toLowerCase(), ...(e.ADMIN_NAME?.trim() ? { name: e.ADMIN_NAME.trim() } : {}) };
   }
   if (e.DATABASE_URL) config.databaseUrl = e.DATABASE_URL;
+  const metricsToken = e.METRICS_TOKEN?.trim();
+  if (metricsToken) {
+    if (metricsToken.length < MIN_METRICS_TOKEN) throw new Error(`METRICS_TOKEN must have at least ${MIN_METRICS_TOKEN} characters.`);
+    config.metricsToken = metricsToken;
+  }
   if (e.SMTP_URL) {
     let smtp: URL | undefined;
     try {

@@ -3,6 +3,7 @@ import type { BetaUsage } from '@anthropic-ai/sdk/resources/beta/messages/messag
 import type { SecretBox } from '../crypto.js';
 import type { Db } from '../db.js';
 import { UserError } from '../errors.js';
+import { metrics } from '../metrics.js';
 
 /**
  * The assistant's settings: each organization brings its own API key (stored
@@ -406,6 +407,12 @@ export async function recordUsage(
   db: Db,
   input: { organizationId: string; teamId: string; userId: string; conversationId: string | null; model: string; cost: UsageCost },
 ): Promise<void> {
+  metrics.aiCalls.inc({ model: input.model.slice(0, 80) });
+  metrics.aiTokens.inc({ kind: 'input' }, input.cost.input);
+  metrics.aiTokens.inc({ kind: 'output' }, input.cost.output);
+  metrics.aiTokens.inc({ kind: 'cache_read' }, input.cost.cacheRead);
+  metrics.aiTokens.inc({ kind: 'cache_write' }, input.cost.cacheWrite);
+  metrics.aiCost.inc({}, input.cost.usd);
   await db.query(
     `INSERT INTO ai_usage (id, organization_id, team_id, user_id, conversation_id, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_usd)
      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,

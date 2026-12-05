@@ -79,6 +79,7 @@ import { invitationMail, trySend, type Mailer } from '../mail.js';
 import { body, fail, str, type ApiApp, type Ctx } from './common.js';
 import { canonicalLocale, DEFAULT_CURRENCY, isCurrency, isTimeZone } from '../shared/template.js';
 import { clearTwoFactor } from '../two-factor.js';
+import { retentionOf, setRetention } from '../retention.js';
 
 /**
  * Administration API. Installation admins manage organizations and people,
@@ -336,6 +337,8 @@ export function adminRoutes(app: ApiApp, services: PlatformServices, options: Ad
         invitations: await listInvitations(db, { organizationId: org.id }),
         mail: Boolean(options.mailer),
         share_links: await shareLinksEnabled(db, org.id),
+        // How long it keeps assistant conversations, the query log and the activity log.
+        retention: await retentionOf(db, org.id),
         // Members who sign in with a password also need a code from an app.
         require_two_factor: (await db.query<{ r: boolean }>('SELECT require_two_factor AS r FROM organizations WHERE id = $1', [org.id]))[0]?.r ?? false,
         active_share_links:
@@ -446,6 +449,15 @@ export function adminRoutes(app: ApiApp, services: PlatformServices, options: Ad
       const required = (await body(c))['required'] === true;
       await db.query('UPDATE organizations SET require_two_factor = $2 WHERE id = $1', [org.id, required]);
       return c.json({ required });
+    }),
+  );
+
+  // How long the organization keeps what its people asked and did.
+  app.put(
+    '/api/admin/orgs/:org/retention',
+    guarded(async (c, s) => {
+      const org = await managedOrganization(c, s.userId);
+      return c.json(await setRetention(db, org.id, await body(c)));
     }),
   );
 

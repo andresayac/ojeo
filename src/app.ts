@@ -19,6 +19,8 @@ import { unsubscribeRoutes } from './http/unsubscribe.js';
 import { buildMcpServer, SERVER_INFO, type McpServices } from './mcp.js';
 import type { Mailer } from './mail.js';
 import type { PageRenderer } from './render.js';
+import { metrics, partOf, renderMetrics, statusClass } from './metrics.js';
+import { timingSafeEqual } from 'node:crypto';
 
 export interface AppOptions {
   host: string;
@@ -32,6 +34,8 @@ export interface AppOptions {
   ai?: ApiOptions['ai'];
   /** Reverse proxies in front of the platform (TRUST_PROXY). */
   trustProxy?: number | undefined;
+  /** The token a scraper sends to read /metrics (METRICS_TOKEN). Without it, /metrics does not answer. */
+  metricsToken?: string | undefined;
 }
 
 function bearer(header: string | undefined): string | undefined {
@@ -60,6 +64,15 @@ export function createApp(input: McpServices, options: AppOptions) {
   const services: McpServices = { ...input, locale: input.locale ?? options.locale };
   const app = new Hono();
   const local = ['127.0.0.1', 'localhost', '::1'].includes(options.host);
+  // Every answer is counted by part of the platform and status class; its time too, except event streams,
+  // which stay open while the assistant works.
+  app.use('*', async (c, next) => {
+    const started = performance.now();
+    await next();
+    const part = partOf(c.req.path);
+    metrics.httpRequests.inc({ part, status: statusClass(c.res.status) });
+    if (!(c.res.headers.get('content-type') ?? '').startsWith('text/event-stream')) metrics.httpSeconds.observe({ part }, (performance.now() - started) / 1000);
+  });
   // DNS rebinding protection for everything; browser Origin checks only for
   // the MCP endpoint (the dashboard frame fetches fonts with Origin: null).
   if (options.allowedHosts) {
@@ -105,6 +118,34 @@ export function createApp(input: McpServices, options: AppOptions) {
       new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 2_000).unref()),
     ]);
     return c.json({ ok: db, database: db, ...SERVER_INFO }, db ? 200 : 503);
+  });
+
+  // What the server counts, for a scraper with the metrics token; without one set, as if it did not exist.
+  app.get('/metrics', async (c) => {
+    const expected = options.metricsToken;
+    const given = bearer(c.req.header('authorization'));
+    if (!expected) return c.notFound();
+    const same = given !== undefined && given.length === expected.length && timingSafeEqual(Buffer.from(given), Buffer.from(expected));
+    if (!same) return c.text('Unauthorized', 401, { 'WWW-Authenticate': 'Bearer realm="metrics"' });
+    const count = async (sql: string) =>
+      Promise.race([
+        services.db.query<{ n: number }>(sql).then(
+          (r) => r[0]?.n ?? 0,
+          () => -1,
+        ),
+        new Promise<number>((resolve) => setTimeout(() => resolve(-1), 2_000).unref()),
+      ]);
+    const sessions = await count('SELECT count(*)::int AS n FROM sessions WHERE expires_at > now()');
+    const turns = await count(`SELECT count(*)::int AS n FROM running_turns WHERE heartbeat_at > now() - interval '2 minutes'`);
+    const body = renderMetrics([
+      { name: 'platform_info', help: 'The platform and its version.', value: 1, labels: { version: SERVER_INFO.version } },
+      { name: 'platform_database_up', help: "1 when the platform's own database answered within two seconds.", value: sessions >= 0 ? 1 : 0 },
+      { name: 'platform_sessions_active', help: 'Web sessions open now.', value: Math.max(sessions, 0) },
+      { name: 'platform_assistant_turns_running', help: 'Answers of the assistant being written now, on every process.', value: Math.max(turns, 0) },
+      { name: 'process_uptime_seconds', help: 'Seconds since this process started.', value: Math.round(process.uptime()) },
+      { name: 'process_resident_memory_bytes', help: 'Memory this process holds.', value: process.memoryUsage().rss },
+    ]);
+    return c.body(body, 200, { 'content-type': 'text/plain; version=0.0.4; charset=utf-8', 'cache-control': 'no-store' });
   });
 
   app.all('/mcp', async (c) => {

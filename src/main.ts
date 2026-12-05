@@ -2,7 +2,7 @@ import { serve } from '@hono/node-server';
 import { loadConfig, loadDotEnv } from './config.js';
 import { createApp } from './app.js';
 import { openRuntime } from './runtime.js';
-import { createSmtpMailer } from './mail.js';
+import { countedMailer, createSmtpMailer } from './mail.js';
 import { createPageRenderer } from './render.js';
 import { ensureInstallationAdmin } from './bootstrap.js';
 import { startHousekeeping } from './housekeeping.js';
@@ -13,7 +13,7 @@ import { releaseProcessTurns } from './turns.js';
 loadDotEnv();
 const config = loadConfig();
 const runtime = await openRuntime(config);
-const mailer = config.mail ? createSmtpMailer(config.mail) : undefined;
+const mailer = config.mail ? countedMailer(createSmtpMailer(config.mail)) : undefined;
 // A headless browser draws dashboards on the server: PDFs for scheduled deliveries (so only with
 // email), and pictures the assistant looks at. It starts with the first page asked for.
 const renderer = config.pdfBrowser ? createPageRenderer(runtime.plugins, config.pdfBrowser) : undefined;
@@ -42,6 +42,7 @@ const { app, close } = createApp(
     host: config.host,
     locale: config.locale,
     trustProxy: config.trustProxy,
+    ...(config.metricsToken ? { metricsToken: config.metricsToken } : {}),
     ...(config.allowedHosts ? { allowedHosts: config.allowedHosts } : {}),
     ...(mailer ? { mailer } : {}),
     ...(pdf ? { pdf } : {}),

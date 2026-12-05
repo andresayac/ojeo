@@ -954,6 +954,7 @@ svg.lucide.md-link-ico { width: 12px; height: 12px; }
 .wf-text i { height: 3px; width: 80%; background: var(--line); }
 .wf-text i + i { width: 55%; }
 .tpl-choice { gap: 6px; }
+.keep-fields .field.inline > span { min-width: 220px; }
 .tpl-card { gap: 8px; }
 .tpl-others > summary { cursor: pointer; color: var(--muted); font-size: 13px; margin-bottom: var(--space-2); }
 @media (max-width: 900px) {

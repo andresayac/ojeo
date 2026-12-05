@@ -1,6 +1,6 @@
 import { useCallback, useState, type FormEvent } from 'react';
-import { admin, type Delivery } from '../api';
-import { plural, t } from '../i18n';
+import { admin, RETENTION_CHOICES, type Delivery, type Retention } from '../api';
+import { plural, t, type MessageKey } from '../i18n';
 import { Link } from '../router';
 import { DeliveryNote, ErrorText, useAction, useLoad, confirmAction } from '../ui';
 import { PendingInvitations } from './AdminTeam';
@@ -58,6 +58,60 @@ function TwoFactorSetting({ org, required, reload }: { org: string; required: bo
       <ErrorText>{action.error}</ErrorText>
     </div>
   );
+}
+
+/**
+ * How long the organization keeps what its people asked and did: the
+ * assistant's conversations (with their evidence and files), the query log
+ * and the activity log. Each change applies at the next hourly sweep.
+ */
+export function RetentionSetting({ org, retention, reload }: { org: string; retention: Retention; reload: () => Promise<void> | void }) {
+  const action = useAction();
+  const kinds = Object.keys(RETENTION_CHOICES) as (keyof Retention)[];
+  const choose = async (kind: keyof Retention, value: number | null) => {
+    // Shorter than now deletes what is older at the next sweep, for good: said before.
+    const now = retention[kind];
+    if (value !== null && (now === null || value < now) && !(await confirmAction(t('org.keep.confirmShorter', { what: t(`org.keep.what.${kind}` as MessageKey), time: keepFor(value) }), { confirm: t('org.keep.shorten'), danger: true }))) {
+      return;
+    }
+    void action.run(async () => {
+      await admin.setRetention(org, { [kind]: value });
+      await reload();
+    });
+  };
+  return (
+    <div className="panel">
+      <h2>{t('org.keep.title')}</h2>
+      <p className="muted">{t('org.keep.intro')}</p>
+      <div className="stack-tight keep-fields">
+        {kinds.map((kind) => (
+          <label key={kind} className="field inline">
+            <span>{t(`org.keep.${kind}` as MessageKey)}</span>
+            <select
+              value={retention[kind] === null ? '' : String(retention[kind])}
+              disabled={action.busy}
+              onChange={(e) => void choose(kind, e.target.value === '' ? null : Number(e.target.value))}
+            >
+              {RETENTION_CHOICES[kind].map((v) => (
+                <option key={String(v)} value={v === null ? '' : String(v)}>
+                  {v === null ? t('org.keep.always') : keepFor(v)}
+                </option>
+              ))}
+            </select>
+          </label>
+        ))}
+      </div>
+      <p className="muted small">{t('org.keep.hint')}</p>
+      <ErrorText>{action.error}</ErrorText>
+    </div>
+  );
+}
+
+/** A length in days as people say it: 30 days, 6 months, 1 year, 5 years. */
+function keepFor(days: number): string {
+  if (days % 365 === 0) return plural(days / 365, 'org.keep.years.one', 'org.keep.years.other');
+  if (days % 30 === 0 && days < 365) return plural(days / 30, 'org.keep.months.one', 'org.keep.months.other');
+  return plural(days, 'org.keep.days.one', 'org.keep.days.other');
 }
 
 /**
@@ -280,6 +334,7 @@ export function AdminOrganization({ org, onChanged }: { org: string; onChanged: 
       <AssistantSettings org={org} />
       <ShareLinksSetting org={org} enabled={data.share_links} active={data.active_share_links} reload={reload} />
       <TwoFactorSetting org={org} required={data.require_two_factor ?? false} reload={reload} />
+      {data.retention && <RetentionSetting org={org} retention={data.retention} reload={reload} />}
       <DeliveryDomainsSetting org={org} domains={data.delivery_domains} outside={data.outside_recipients} reload={reload} />
       <SsoSetting org={org} sso={data.sso} redirectUri={data.sso_redirect_uri} teams={data.teams.map((x) => ({ id: x.id, name: x.name }))} reload={reload} />
       <DesignSystemsSetting org={org} systems={data.design_systems} reload={reload} />

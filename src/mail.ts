@@ -1,5 +1,6 @@
 import { createTransport } from 'nodemailer';
 import type { Role } from './admin.js';
+import { metrics } from './metrics.js';
 
 /** Outgoing mail. Optional: without it, invitation and reset links are shown to copy. */
 
@@ -29,6 +30,21 @@ export interface Mailer {
 export interface MailLocale {
   locale: string;
   timeZone: string;
+}
+
+/** A mailer that counts what it sends, and what the mail server refused, for /metrics. */
+export function countedMailer(mailer: Mailer): Mailer {
+  return {
+    async send(message) {
+      try {
+        await mailer.send(message);
+        metrics.emails.inc({ outcome: 'sent' });
+      } catch (err) {
+        metrics.emails.inc({ outcome: 'failed' });
+        throw err;
+      }
+    },
+  };
 }
 
 export function createSmtpMailer(options: { smtpUrl: string; from: string }): Mailer {
