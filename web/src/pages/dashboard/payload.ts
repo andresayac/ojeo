@@ -59,36 +59,38 @@ export function useFramePayload(
   data: PageData | null,
   o: { theme: 'light' | 'dark'; loading: boolean; tab?: string | undefined; version?: string | undefined; rev?: number | undefined; highlight?: string[] | undefined },
 ): FramePayload | null {
+  // The page by what is drawn of it, not by the object: a page read again unchanged makes no new payload.
+  const hasPage = page !== null;
   const html = page?.frame_html ?? '';
   const locale = page?.locale ?? '';
   const currency = page?.currency ?? '';
   const lookKey = page?.doc.look ? JSON.stringify(page.doc.look) : '';
   const current = data && (o.version === undefined || data.version === o.version) ? data : null;
   const highlightKey = (o.highlight ?? []).join('\n');
+  const { theme, tab, rev } = o;
   const drawn = useMemo<FramePayload | null>(() => {
-    if (!page || !current) return null;
+    if (!hasPage || !current) return null;
     const look = lookKey ? (JSON.parse(lookKey) as Look) : undefined;
     const highlight = highlightKey ? highlightKey.split('\n') : [];
     return {
       html,
       data: current.data,
       filters: current.filters,
-      theme: o.theme,
+      theme,
       locale,
       ...(current.tab ? { tab: current.tab } : {}),
       ...(highlight.length ? { highlight } : {}),
       ...(look ? { look } : {}),
       currency,
-      ...(o.rev !== undefined ? { rev: o.rev } : {}),
+      ...(rev !== undefined ? { rev } : {}),
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [html, locale, currency, lookKey, current, o.theme, highlightKey, o.rev]);
+  }, [hasPage, html, locale, currency, lookKey, current, theme, highlightKey, rev]);
   const waiting = !data && o.loading;
-  const skeleton = useMemo<FramePayload | null>(
-    () => (page && waiting ? skeletonPayload(page, o.theme, o.tab) : null),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [html, locale, currency, lookKey, o.theme, o.tab, waiting],
-  );
+  const skeleton = useMemo<FramePayload | null>(() => {
+    if (!hasPage || !waiting) return null;
+    const look = lookKey ? (JSON.parse(lookKey) as Look) : undefined;
+    return skeletonPayload({ frame_html: html, locale, currency, doc: look ? { look } : {} }, theme, tab);
+  }, [hasPage, html, locale, currency, lookKey, theme, tab, waiting]);
   const last = useRef<FramePayload | null>(null);
   if (drawn) last.current = drawn;
   return drawn ?? (data ? last.current : skeleton);

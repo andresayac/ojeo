@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from 'react';
 import { account, api, errorText, isApiError, type InvitationView } from '../api';
 import { t, type MessageKey } from '../i18n';
 import { Link, navigate } from '../router';
@@ -182,11 +182,10 @@ export function AcceptInvitation({ token, onJoined }: { token: string; onJoined:
   const [name, setName] = useState('');
   const action = useAction();
 
-  const load = () => account.invitation(token).then(setInv, (err: unknown) => setInv(readFailure(err)));
+  const load = useCallback(() => account.invitation(token).then(setInv, (err: unknown) => setInv(readFailure(err))), [token]);
   useEffect(() => {
     void load();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [token]);
+  }, [load]);
 
   const joined = async () => {
     await onJoined();

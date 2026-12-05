@@ -99,7 +99,7 @@ export default async function globalSetup() {
   } catch (err) {
     await stopServer(child);
     rmSync(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
-    throw new Error(`${(err as Error).message}\n${output.join('\n')}`);
+    throw new Error(`${(err as Error).message}\n${output.join('\n')}`, { cause: err });
   }
 
   return async () => {

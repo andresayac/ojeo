@@ -1,4 +1,4 @@
-# Checks every push and pull request: types, tests (also against a real
+# Checks every push and pull request: types, lint, tests (also against a real
 # ClickHouse and a real PostgreSQL), the web build, the end-to-end suite in a
 # real browser and the Docker image.
 name: CI
@@ -39,6 +39,7 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm run typecheck
+      - run: pnpm lint
       - run: pnpm run build
       - run: pnpm test
         env:

@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { Eye, EyeOff } from 'lucide-react';
 import { errorText, sharing, type ShareLink } from '../api';
 import { confirmAction, copyText, ErrorText, formatDate, Icon, Notice } from '../ui';
@@ -37,19 +37,21 @@ export function SharePanel({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
-  const load = () =>
-    sharing.links(name).then(
-      (r) => {
-        setLinks(r.links);
-        setEnabled(r.enabled);
-      },
-      (err: unknown) => setError(errorText(err, t('app.error'))),
-    );
+  const load = useCallback(
+    () =>
+      sharing.links(name).then(
+        (r) => {
+          setLinks(r.links);
+          setEnabled(r.enabled);
+        },
+        (err: unknown) => setError(errorText(err, t('app.error'))),
+      ),
+    [name],
+  );
 
   useEffect(() => {
     if (published) void load();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [name, published]);
+  }, [published, load]);
 
   const create = async (e: FormEvent) => {
     e.preventDefault();

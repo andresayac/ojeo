@@ -492,8 +492,7 @@ export function ChatPanel(props: ChatPanelProps) {
       live = false;
       abort.current?.abort();
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [props.dashboard]);
+  }, [props.dashboard, props.conversation, refreshList, open]);
 
   useEffect(() => setUsage(props.usage), [props.usage]);
 
@@ -506,6 +505,8 @@ export function ChatPanel(props: ChatPanelProps) {
       el.focus();
       el.setSelectionRange(el.value.length, el.value.length);
     });
+    // Only a new request (a new seq) fills the box: the analysis page makes its draft object on every draw,
+    // and the person may have typed over the text since.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [props.draft?.seq]);
 

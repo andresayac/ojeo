@@ -695,6 +695,8 @@ function TabBar({ state, actions, onNew }: { state: State; actions: Actions; onN
     };
   }, []);
 
+  // Measured after every draw: the tabs before the button move it. It only sets what changed, so it settles.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   useLayoutEffect(() => {
     const r = more.current?.getBoundingClientRect();
     const left = Boolean(r && r.width && r.left + 340 > window.innerWidth);

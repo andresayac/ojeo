@@ -70,7 +70,8 @@ export function useDashboardData(o: { name: string; dash: Dashboard | null; valu
       clearTimeout(timer);
       controller.abort();
     };
-    // The page and the filters are read through the version on screen and their key.
+    // The page and the filters are read through the version on screen and their key (a page read again, or
+    // the same filters as a new object, asks for nothing); whether data is on screen only sets the wait.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [shownVersion, valuesKey, reload, activeTab]);
 

@@ -126,6 +126,8 @@ export function SharedView({ token, theme }: { token: string; theme: 'light' | '
       clearTimeout(timer);
       controller.abort();
     };
+    // The page and the filters are read through the version shown and their key (a page read again, or the
+    // same filters as a new object, asks for nothing); whether data is on screen only sets the wait.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [shown, valuesKey, activeTab, key]);
 

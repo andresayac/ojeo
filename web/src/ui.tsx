@@ -39,7 +39,7 @@ export async function copyText(text: string): Promise<boolean> {
   const previous = document.activeElement as HTMLElement | null;
   document.body.appendChild(area);
   area.select();
-  let ok = false;
+  let ok: boolean;
   try {
     ok = document.execCommand('copy');
   } catch {
@@ -92,6 +92,7 @@ export function useLoad<T>(load: () => Promise<T>, deps: unknown[]) {
   const [data, setData] = useState<T | null>(null);
   const [error, setError] = useState('');
   const seq = useRef(0);
+  // The caller lists what load reads, as for useCallback (the lint checks each call of useLoad the same way).
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const run = useCallback(load, deps);
   const reload = useCallback(async () => {
@@ -107,8 +108,10 @@ export function useLoad<T>(load: () => Promise<T>, deps: unknown[]) {
   }, [run]);
   useEffect(() => {
     void reload();
-    // Answers that arrive after the page went away are dropped.
+    // Answers that arrive after the page went away are dropped. seq counts loads (it is no element): moving
+    // past the latest count, whatever it is by then, is the point.
     return () => {
+      // eslint-disable-next-line react-hooks/exhaustive-deps
       seq.current++;
     };
   }, [reload]);
