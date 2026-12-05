@@ -13,7 +13,9 @@ import type { DatasetInfo } from './dashboards/validate.js';
 import { cached, MemoryResults, RESULT_TTL_MS, type CachedResult, type ResultCache } from './results.js';
 import { metrics } from './metrics.js';
 import { accessOf, canQuery, type PersonAccess } from './connection-access.js';
-import { checkFileSql, checkMysqlSql, checkPostgresSql, checkReadOnlySql, findDatasetRefs, type SqlDialect } from './sql-guard.js';
+import { filesConnection } from './imports.js';
+import type { ColumnInfo } from './connectors/types.js';
+import { checkFileSql, checkMysqlSql, checkPostgresSql, checkReadOnlySql, findDatasetRefs, findPlaceholders, type SqlDialect } from './sql-guard.js';
 
 /** The SQL dialect of a kind of connection: imported files are read with DuckDB. */
 export function dialectOf(kind: string): SqlDialect {
@@ -234,6 +236,24 @@ interface BaseVersion {
   version: number;
 }
 
+/** Rows a dataset of another connection gives at most to a dataset that combines it. */
+export const COMBINE_ROW_LIMIT = 50_000;
+
+/**
+ * A dataset of another connection that a dataset on the connection of
+ * imported files combines: it runs on its own connection, with its own
+ * credential for this person, and its rows are a table of the query.
+ */
+interface ExternalBase extends BaseVersion {
+  /** Its own parameters: the combining dataset's values of the same names go to it. */
+  parameters: ParamDef[];
+  /** The table its rows are in, in the query. */
+  table: string;
+  /** The credential it runs with for this person: part of the cache key of what combines it. */
+  credential: string;
+  pin: DatasetPin | undefined;
+}
+
 /** A query with the datasets it is built on written in, as it runs. */
 interface Built {
   sql: string;
@@ -241,6 +261,8 @@ interface Built {
   inherited: ParamDef[];
   /** Every dataset version it is built on, however far down. */
   bases: BaseVersion[];
+  /** Datasets of other connections it combines, as tables (only on the connection of imported files). */
+  external: ExternalBase[];
 }
 
 /** A dataset version ready to run: its connection, the credential it runs with, and its query with its bases written in. */
@@ -250,6 +272,8 @@ interface Prepared {
   /** The person's area's database user, or null for the team's. */
   access: PersonAccess | null;
   built: Built;
+  /** The versions a published dashboard was published with, for the datasets it combines. */
+  pins: DatasetPins | null | undefined;
 }
 
 /**
@@ -471,10 +495,11 @@ export class Workspace {
   ): Promise<QueryOutput> {
     const conn = await this.#connection(input.connection ?? (await this.#baseConnection(input.sql)));
     // A saved dataset it selects from ({{dataset:name}}) runs inside it, its parameters at their defaults unless params name them.
-    const built = await this.#expand(input.sql, dialectOf(conn.kind), conn.id, null, []);
+    const built = await this.#expand(input.sql, dialectOf(conn.kind), conn.id, null, [], conn.kind === 'files');
     const sql = checkSqlFor(conn, built.sql);
     const given = input.params ?? {};
     const params = built.inherited.length ? { ...resolveParams(built.inherited.filter((p) => !Object.hasOwn(given, p.name)), {}), ...given } : input.params;
+    const tables = built.external.length ? await this.#combined(built.external, given, null, signal) : undefined;
     const maxRows = clampRows(input.max_rows, conn.settings.maxRows);
     const connector = await this.#connector(conn);
     const result = await this.#logged(
@@ -485,6 +510,7 @@ export class Workspace {
           maxBytes: RESULT_BYTES.tool,
           timeoutMs: conn.settings.timeoutMs,
           ...(params ? { params } : {}),
+          ...(tables ? { tables } : {}),
           ...(signal ? { signal } : {}),
         }),
     );
@@ -567,14 +593,16 @@ export class Workspace {
     const conn = await this.#connection(input.connection ?? (await this.#baseConnection(input.sql)));
     const dialect = dialectOf(conn.kind);
     // The datasets it is built on run inside it, as they are now: the whole query is what is checked and tried.
-    const built = await this.#expand(input.sql, dialect, conn.id, null, [input.name]);
+    const built = await this.#expand(input.sql, dialect, conn.id, null, [input.name], conn.kind === 'files');
     const runSql = checkSqlFor(conn, built.sql);
     const bases = [...new Set(findDatasetRefs(input.sql, dialect).map((r) => r.name))];
     // Stored as written, so a change to a base's rules reaches it.
     const sql = bases.length ? asWritten(input.sql) : runSql;
     const parameters = input.parameters ?? [];
+    // Parameters of the datasets it combines from other connections: one declared with a name of theirs feeds them.
+    const fed = new Map(built.external.flatMap((b) => b.parameters.map((p) => [p.name, p] as const)));
     for (const p of parameters) {
-      const base = built.inherited.find((b) => b.name === p.name);
+      const base = built.inherited.find((b) => b.name === p.name) ?? fed.get(p.name);
       if (base && base.type !== p.type) {
         throw new UserError(
           `Parameter "${p.name}" is ${base.type} in the dataset this one is built on. Declare it as ${base.type} too: its value goes to both.`,
@@ -585,7 +613,9 @@ export class Workspace {
       }
     }
     const own = new Set(parameters.map((p) => p.name));
-    checkParamDefs(runSql, [...parameters, ...built.inherited.filter((p) => !own.has(p.name))], dialect);
+    // One that only feeds a combined dataset is used there, not in this query's text.
+    const written = findPlaceholders(runSql, dialect);
+    checkParamDefs(runSql, [...parameters.filter((p) => written.has(p.name) || !fed.has(p.name)), ...built.inherited.filter((p) => !own.has(p.name))], dialect);
     for (const p of parameters) {
       if (p.default === undefined && p.required !== false) {
         throw new UserError(
@@ -594,6 +624,7 @@ export class Workspace {
       }
     }
     const values = bindValues(parameters, built.inherited, {});
+    const trialTables = built.external.length ? await this.#combined(built.external, values, null, signal) : undefined;
     const before = await this.#s.db.query<{ version: number; certified: boolean }>(
       'SELECT version, certified_at IS NOT NULL AS certified FROM datasets WHERE team_id = $1 AND name = $2',
       [this.who.teamId, input.name],
@@ -605,6 +636,7 @@ export class Workspace {
       () =>
         trialConnector.query(runSql, {
           params: values,
+          ...(trialTables ? { tables: trialTables } : {}),
           maxRows: 5,
           timeoutMs: conn.settings.timeoutMs,
           ...(signal ? { signal } : {}),
@@ -765,15 +797,44 @@ export class Workspace {
     };
   }
 
-  /** The connection of the first dataset a query is built on: where it reads when it names none. */
+  /**
+   * Where a query built on datasets reads when it names no connection: theirs
+   * when they share one; the connection of imported files (made if the team
+   * has none) when they read several, since that is where they are combined.
+   */
   async #baseConnection(sql: string): Promise<string | undefined> {
-    const name = /\{\{\s*dataset\s*:\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}/i.exec(sql)?.[1];
-    if (!name) return undefined;
+    const names = [...sql.matchAll(/\{\{\s*dataset\s*:\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}/gi)].map((m) => m[1]!);
+    if (!names.length) return undefined;
     const rows = await this.#s.db.query<{ name: string }>(
-      'SELECT c.name FROM datasets d JOIN connections c ON c.id = d.connection_id WHERE d.team_id = $1 AND d.name = $2',
-      [this.who.teamId, name],
+      'SELECT DISTINCT c.name FROM datasets d JOIN connections c ON c.id = d.connection_id WHERE d.team_id = $1 AND d.name = ANY($2::text[])',
+      [this.who.teamId, names],
     );
+    if (rows.length > 1) return filesConnection(this.#s.db, this.#s.pool, this.who.teamId);
     return rows[0]?.name;
+  }
+
+  /**
+   * The rows of the datasets of other connections a query combines, as the
+   * tables it reads them from: each run on its own connection with this
+   * person's credential (and served from the cache like any dashboard data),
+   * with the values the combining query has for its parameters.
+   */
+  async #combined(external: readonly ExternalBase[], values: Record<string, unknown>, pins: DatasetPins | null | undefined, signal?: AbortSignal) {
+    const tables: { name: string; columns: ColumnInfo[]; rows: unknown[][] }[] = [];
+    for (const b of external) {
+      const given = Object.fromEntries(b.parameters.filter((p) => Object.hasOwn(values, p.name) && values[p.name] !== undefined).map((p) => [p.name, values[p.name]]));
+      const result = await this.datasetRows(b.name, given, signal, { pin: b.pin, pins, limit: COMBINE_ROW_LIMIT });
+      if (result.truncated) {
+        throw new UserError(
+          `"${b.name}" gives more than ${COMBINE_ROW_LIMIT.toLocaleString('en-US')} rows (or bytes) to combine. Aggregate or filter it in its own query.`,
+          'invalid',
+          'dataset.combine_too_many',
+          { p1: b.name, p2: COMBINE_ROW_LIMIT },
+        );
+      }
+      tables.push({ name: b.table, columns: result.columns, rows: result.rows });
+    }
+    return tables;
   }
 
   /**
@@ -782,10 +843,19 @@ export class Workspace {
    * it was published with (pins); otherwise their latest. A base reads the same
    * connection, and no dataset is built on itself, however far down.
    */
-  async #expand(sql: string, dialect: SqlDialect, connectionId: string, pins: DatasetPins | null | undefined, chain: readonly string[]): Promise<Built> {
+  async #expand(
+    sql: string,
+    dialect: SqlDialect,
+    connectionId: string,
+    pins: DatasetPins | null | undefined,
+    chain: readonly string[],
+    /** On the connection of imported files: bases of other connections are combined there, as tables. */
+    combine = false,
+  ): Promise<Built> {
     const refs = findDatasetRefs(sql, dialect);
-    if (!refs.length) return { sql, inherited: [], bases: [] };
+    if (!refs.length) return { sql, inherited: [], bases: [], external: [] };
     const found = new Map<string, Built & { own: ParamDef[]; base: BaseVersion }>();
+    const external = new Map<string, ExternalBase>();
     for (const name of new Set(refs.map((r) => r.name))) {
       const path = [...chain, name].join(' → ');
       if (chain.includes(name)) throw new UserError(`A dataset cannot be built on itself: ${path}.`, 'invalid', 'dataset.base_cycle', { p1: path });
@@ -805,27 +875,45 @@ export class Workspace {
         throw new UserError(`There is no dataset "${name}" to build on in this team. Call list_datasets to see them.`, 'not_found', 'dataset.base_missing', { p1: name });
       }
       if (base.connection_id !== connectionId) {
-        throw new UserError(
-          `"${name}" reads the connection "${base.connection_name ?? '–'}": a dataset can only be built on datasets of its own connection.`,
-          'invalid',
-          'dataset.base_connection',
-          { p1: name, p2: base.connection_name ?? '–' },
-        );
+        if (!combine || base.connection_id === null) {
+          throw new UserError(
+            `"${name}" reads the connection "${base.connection_name ?? '–'}": a dataset is built on datasets of its own connection. To combine datasets of several connections, save it on the connection of imported files.`,
+            'invalid',
+            'dataset.base_connection',
+            { p1: name, p2: base.connection_name ?? '–' },
+          );
+        }
+        // Combined here: it runs on its own connection, as this person may read it there (no access stops it).
+        const access = await accessOf(this.#s.db, { id: base.connection_id, name: base.connection_name ?? '–' }, this.who.userId);
+        external.set(name, {
+          id: base.id,
+          name,
+          version: base.version,
+          parameters: base.parameters,
+          table: `__base_${name}`,
+          credential: access ? `${access.id}@${access.stamp}` : 'team',
+          pin: pinOf(pins, name),
+        });
+        continue;
       }
-      const inner = await this.#expand(base.sql, dialect, connectionId, pins, [...chain, name]);
+      const inner = await this.#expand(base.sql, dialect, connectionId, pins, [...chain, name], combine);
       found.set(name, { ...inner, own: base.parameters, base: { id: base.id, name, version: base.version } });
     }
     // From the end, so the positions of the earlier references hold. A new line before ")" ends a comment the base ends with.
     let out = sql;
-    for (const r of [...refs].reverse()) out = `${out.slice(0, r.start)}(\n${found.get(r.name)!.sql}\n)${out.slice(r.end)}`;
+    for (const r of [...refs].reverse()) {
+      const piece = external.has(r.name) ? `"${external.get(r.name)!.table}"` : `(\n${found.get(r.name)!.sql}\n)`;
+      out = `${out.slice(0, r.start)}${piece}${out.slice(r.end)}`;
+    }
     const inherited = new Map<string, ParamDef>();
     const bases = new Map<string, BaseVersion>();
     for (const b of found.values()) {
       // A base's own parameter first: it overrides one of the same name further down.
       for (const p of [...b.own, ...b.inherited]) if (!inherited.has(p.name)) inherited.set(p.name, p);
       for (const x of [b.base, ...b.bases]) if (!bases.has(x.name)) bases.set(x.name, x);
+      for (const x of b.external) if (!external.has(x.name)) external.set(x.name, x);
     }
-    return { sql: out, inherited: [...inherited.values()], bases: [...bases.values()] };
+    return { sql: out, inherited: [...inherited.values()], bases: [...bases.values()], external: [...external.values()] };
   }
 
   /** A dataset version ready to run: its connection, and its query with the datasets it is built on written in. */
@@ -834,7 +922,13 @@ export class Workspace {
       throw new UserError(`The connection that version ${ds.version} of dataset "${ds.name}" read no longer exists.`);
     }
     const conn = await this.#connection(ds.connection_name);
-    return { ds, conn, access: await accessOf(this.#s.db, conn, this.who.userId), built: await this.#expand(ds.sql, dialectOf(conn.kind), conn.id, pins, [ds.name]) };
+    return {
+      ds,
+      conn,
+      pins,
+      access: await accessOf(this.#s.db, conn, this.who.userId),
+      built: await this.#expand(ds.sql, dialectOf(conn.kind), conn.id, pins, [ds.name], conn.kind === 'files'),
+    };
   }
 
   /**
@@ -847,7 +941,7 @@ export class Workspace {
   }
 
   async #run(
-    { ds, conn, access, built }: Prepared,
+    { ds, conn, access, built, pins }: Prepared,
     params: Record<string, unknown>,
     rowLimit: (connectionMax: number) => number,
     source: string,
@@ -856,9 +950,12 @@ export class Workspace {
     // Checked every time against the team's databases now, whichever version runs, with its bases written in.
     const sql = checkSqlFor(conn, built.sql);
     const values = bindValues(ds.parameters, built.inherited, params);
+    // The datasets of other connections it combines, read first (each through the cache).
+    const tables = built.external.length ? await this.#combined(built.external, values, pins, signal) : undefined;
     const result = await this.#logged({ connectionId: conn.id, datasetId: ds.id, source, sql, params: values }, () =>
       this.#s.pool.get(conn, access).query(sql, {
         params: values,
+        ...(tables ? { tables } : {}),
         maxRows: rowLimit(conn.settings.maxRows),
         timeoutMs: conn.settings.timeoutMs,
         // A tool's result goes to the model: it gets the tool budget, not a dashboard's.
@@ -894,13 +991,15 @@ export class Workspace {
     signal?: AbortSignal,
     options: { fresh?: boolean; limit?: number; pin?: DatasetPin | undefined; pins?: DatasetPins | null | undefined } = {},
   ): Promise<CachedResult> {
-    const limit = Math.min(options.limit ?? RENDER_ROW_LIMIT, RENDER_ROW_LIMIT);
+    // A dashboard reads up to RENDER_ROW_LIMIT rows; a dataset that combines this one may read more (COMBINE_ROW_LIMIT).
+    const limit = Math.min(options.limit ?? RENDER_ROW_LIMIT, COMBINE_ROW_LIMIT);
     // The version read here is the one that runs and the one in the key, so one version's rows never
     // stand for another's. A connection whose data was replaced (an imported file) is not served from the cache.
     const ds = await this.#datasetVersion(name, options.pin);
     // The versions of the datasets it is built on are in the key too: a change to a base's rules is not served from before.
     const prepared = await this.#prepare(ds, options.pins);
-    const bases = prepared.built.bases.map((b) => `${b.id}:${b.version}`).join(',');
+    // And the datasets of other connections it combines, with the credential each runs with for this person.
+    const bases = [...prepared.built.bases.map((b) => `${b.id}:${b.version}`), ...prepared.built.external.map((b) => `${b.id}:${b.version}:${b.credential}`)].join(',');
     const at = (v: Date | string | null) => (v === null ? '' : new Date(v).toISOString());
     // How long the dataset's results are kept is part of the key: a new choice applies at once.
     const ttlMs = ds.cache_seconds === null ? RESULT_TTL_MS : ds.cache_seconds * 1000;

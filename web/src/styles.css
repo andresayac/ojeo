@@ -877,6 +877,11 @@ svg.lucide.md-link-ico { width: 12px; height: 12px; }
 .dataset-item { align-items: flex-start; }
 .dataset-detail { flex-basis: 100%; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .dataset-detail .sel-sql { max-height: 360px; overflow: auto; }
+.dataset-runs { margin-top: var(--space-2); }
+.dataset-runs-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.dataset-runs-table th, .dataset-runs-table td { padding: 4px 8px; border-bottom: 1px solid var(--line); text-align: left; }
+.dataset-runs-table .num { text-align: right; font-variant-numeric: tabular-nums; }
+.dataset-runs-table tr.failed td:last-child { color: var(--bad); }
 
 /* A connection's recent queries */
 .conn-health { display: flex; flex-direction: column; gap: 4px; margin-top: 4px; }

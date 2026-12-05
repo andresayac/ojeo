@@ -115,7 +115,7 @@ Datasets (the named, reusable queries behind every figure):
 | CON-7 (new) | Delete or rename a dataset that no dashboard uses. | Core | Done. Team leads, in Administration |
 | CON-3 | Result cache per dataset and parameters, with configurable expiry. | Later | Done. Results are kept from when they were fetched, shared by every server process on PostgreSQL, and **Refresh** replaces them. A team lead chooses the time per dataset in **Administration › Datasets**: not at all (always live), 1 or 15 minutes, 1 or 6 hours, a day, or the default of 5 minutes; a new choice applies at once and is in the activity log. Where an element's data comes from says how long its results are kept |
 | CON-4 | A dataset can be based on another, so rules are not repeated. | Later | Done. A dataset selects from another with `{{dataset:name}}` in its SQL: the other's query runs inside it as a subquery of the same connection, up to five deep, never in a circle. Drafts read the base's latest version, so a change to its rules reaches every dataset built on it; a published dashboard pins its bases too. The base's parameters keep their defaults unless the dataset declares one with the same name. A base cannot be deleted or renamed while others are built on it. **Administration › Datasets** and the selection card say what a dataset is built on; the assistant and Claude are told to build on certified datasets instead of copying their SQL |
-| CON-6 | Run history and combining results from several connections. | Later | Not started |
+| CON-6 | Run history and combining results from several connections. | Later | Done. **Administration › Datasets** shows, in a dataset's review, how its last day of runs went (runs, failures, median time) and its latest runs (who, from a dashboard or the assistant, how long, how many rows, the error), from the query log. A dataset on the connection of imported files combines datasets of other connections with `{{dataset:name}}`: each runs on its own connection as the person may read it there (an area's own user or no access apply), through the cache, up to 50,000 rows, and their rows are joined in DuckDB with the imported files; the cache key carries each one's credential. One whose datasets read several connections goes there by itself (the connection is made if the team has none) |
 
 ### 5.3 Create with the assistant
 
@@ -303,7 +303,7 @@ Core requirements, by step of the loop:
 | Sign-in and tokens | 2 | 0 | 0 |
 | **Core, total (61)** | **60** | **1** | **0** |
 
-Around the core: the 33 support requirements are done. Of the 38 later requirements, 17 are done (ANA-13, AUT-3, CMP-7, CMP-8, CON-3, CON-4, CRE-12, FUE-9, FUE-12, IA-9, IA-10, SHR-3, SHR-4, SHR-5, TAB-8, TAB-14, TAB-16), 2 are partly covered (ANA-12, AUT-4) and the rest are not started.
+Around the core: the 33 support requirements are done. Of the 38 later requirements, 18 are done (ANA-13, AUT-3, CMP-7, CMP-8, CON-3, CON-4, CON-6, CRE-12, FUE-9, FUE-12, IA-9, IA-10, SHR-3, SHR-4, SHR-5, TAB-8, TAB-14, TAB-16), 2 are partly covered (ANA-12, AUT-4) and the rest are not started.
 
 So the loop from creating a report to delivering it is built, and a first report no longer needs a database: a file or the sample data is enough. What is left in the core is the product's name (OSS-1).
 

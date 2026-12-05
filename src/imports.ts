@@ -314,8 +314,8 @@ const TYPE_TEXT: Record<ValueType, string> = {
 
 // ---------------------------------------------------------------- the store
 
-/** The team's file connection, created with its first import. */
-async function filesConnection(db: Db, pool: ConnectorPool, teamId: string): Promise<string> {
+/** The team's file connection, created with its first import (or the first dataset that combines several connections). */
+export async function filesConnection(db: Db, pool: ConnectorPool, teamId: string): Promise<string> {
   const rows = await db.query<{ name: string }>("SELECT name FROM connections WHERE team_id = $1 AND kind = 'files'", [teamId]);
   if (rows[0]) return rows[0].name;
   const taken = await db.query('SELECT 1 FROM connections WHERE team_id = $1 AND name = $2', [teamId, FILES_CONNECTION]);

@@ -44,6 +44,12 @@ export interface QueryOptions {
   maxBytes?: number;
   timeoutMs: number;
   signal?: AbortSignal;
+  /**
+   * Rows read on other connections, there for this query only as tables of
+   * these names: how a dataset combines datasets of several connections. Only
+   * the connection of imported files (DuckDB) takes them.
+   */
+  tables?: readonly { name: string; columns: readonly ColumnInfo[]; rows: readonly unknown[][] }[];
 }
 
 export interface QueryResult {

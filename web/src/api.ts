@@ -905,6 +905,12 @@ export interface TeamDataset {
 /** The lengths a lead can choose to keep a dataset's results for, in seconds. */
 export const CACHE_CHOICES = [0, 60, 300, 900, 3600, 21600, 86400] as const;
 
+/** How a dataset's runs went: the last day, and its latest runs. */
+export interface DatasetRuns {
+  day: { runs: number; failed: number; median_ms: number | null };
+  runs: { at: string; by: string | null; source: string; duration_ms: number; rows: number | null; error: string | null }[];
+}
+
 export interface TeamDatasetDetail extends Omit<TeamDataset, 'parameters' | 'columns'> {
   sql: string;
   parameters: { name: string; type: string; description?: string }[];
@@ -1326,6 +1332,7 @@ export const admin = {
   setPlugin: (team: string, plugin: string, enabled: boolean) =>
     request<{ ok: true }>(enabled ? 'PUT' : 'DELETE', `${teamPath(team)}/plugins/${enc(plugin)}`),
   dataset: (team: string, name: string) => request<TeamDatasetDetail>('GET', `${teamPath(team)}/datasets/${enc(name)}`),
+  datasetRuns: (team: string, name: string) => request<DatasetRuns>('GET', `${teamPath(team)}/datasets/${enc(name)}/runs`),
   certifyDataset: (team: string, name: string, on: boolean) =>
     request<{ ok: true }>(on ? 'PUT' : 'DELETE', `${teamPath(team)}/datasets/${enc(name)}/certified`),
   /** How long dashboards are served a dataset's results before its query runs again; null is the default. */

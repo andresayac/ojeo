@@ -68,7 +68,7 @@ import {
   searchGuides,
   searchWords,
 } from '../guides.js';
-import { deleteDataset, renameDataset, setCertified, setDatasetCache, teamDataset, teamDatasets } from '../catalog.js';
+import { datasetRuns, deleteDataset, renameDataset, setCertified, setDatasetCache, teamDataset, teamDatasets } from '../catalog.js';
 import { shareLinksEnabled } from '../shares.js';
 import { parseDomains } from '../schedules/outside.js';
 import { deleteDesignSystem, listDesignSystems, saveDesignSystem, setTeamDesignSystem, teamDesignChoices } from '../design-systems.js';
@@ -765,6 +765,15 @@ export function adminRoutes(app: ApiApp, services: PlatformServices, options: Ad
     guarded(async (c, s) => {
       const team = await managedTeam(c, s.userId);
       return c.json(await teamDataset(db, team.id, c.req.param('name') ?? ''));
+    }),
+  );
+
+  // How the dataset's runs went: the last day, and the latest runs.
+  app.get(
+    '/api/admin/teams/:org/:team/datasets/:name/runs',
+    guarded(async (c, s) => {
+      const team = await managedTeam(c, s.userId);
+      return c.json(await datasetRuns(db, team.id, c.req.param('name') ?? ''));
     }),
   );
 

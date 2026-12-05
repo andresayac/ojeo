@@ -1,11 +1,74 @@
 import { useRef, useState, type FormEvent } from 'react';
-import { admin, CACHE_CHOICES, type TeamAdmin, type TeamDatasetDetail } from '../api';
-import { keptFor, plural, relativeTime, t } from '../i18n';
+import { admin, CACHE_CHOICES, type DatasetRuns, type TeamAdmin, type TeamDatasetDetail } from '../api';
+import { currentLanguage, keptFor, plural, relativeTime, t } from '../i18n';
 import { Link } from '../router';
 import { confirmAction, ErrorText, useAction } from '../ui';
 
 /** The platform's own time: offered once, as the default, unless a lead chose it outright. */
 const DEFAULT_SECONDS = 300;
+
+/** Where a run came from, in words. */
+function sourceText(source: string): string {
+  if (source === 'dashboard') return t('team.datasets.runs.fromDashboard');
+  if (source === 'run_dataset') return t('team.datasets.runs.fromAssistant');
+  return source;
+}
+
+/** How a dataset's runs went: the last day, then its latest runs, each with its error if it failed. */
+export function RunHistory({ runs }: { runs: DatasetRuns }) {
+  const lang = currentLanguage();
+  const [all, setAll] = useState(false);
+  const shown = all ? runs.runs : runs.runs.slice(0, 10);
+  return (
+    <section className="dataset-runs stack-tight" aria-label={t('team.datasets.runs.title')}>
+      <strong className="small">{t('team.datasets.runs.title')}</strong>
+      <span className="muted small">
+        {runs.day.runs === 0
+          ? t('team.datasets.runs.noneToday')
+          : t('team.datasets.runs.day', {
+              runs: plural(runs.day.runs, 'count.queries.one', 'count.queries.other', { n: runs.day.runs.toLocaleString(lang) }),
+              failed: plural(runs.day.failed, 'count.failed.one', 'count.failed.other', { n: runs.day.failed.toLocaleString(lang) }),
+              ms: (runs.day.median_ms ?? 0).toLocaleString(lang),
+            })}
+      </span>
+      {runs.runs.length > 0 && (
+        <div className="table-wrap">
+          <table className="dataset-runs-table">
+            <thead>
+              <tr>
+                <th scope="col">{t('team.datasets.runs.when')}</th>
+                <th scope="col">{t('team.datasets.runs.who')}</th>
+                <th scope="col">{t('team.datasets.runs.from')}</th>
+                <th scope="col" className="num">
+                  {t('team.datasets.runs.ms')}
+                </th>
+                <th scope="col" className="num">
+                  {t('team.datasets.runs.rows')}
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              {shown.map((r, i) => (
+                <tr key={i} className={r.error ? 'failed' : undefined}>
+                  <td>{relativeTime(r.at)}</td>
+                  <td>{r.by ?? '–'}</td>
+                  <td>{sourceText(r.source)}</td>
+                  <td className="num">{r.duration_ms.toLocaleString(lang)}</td>
+                  <td className="num">{r.error ? <span title={r.error}>{t('team.datasets.runs.failed')}</span> : (r.rows ?? 0).toLocaleString(lang)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      {shown.length < runs.runs.length && (
+        <button type="button" className="btn btn-small btn-ghost reading-describe" onClick={() => setAll(true)}>
+          {t('team.datasets.runs.more', { n: runs.runs.length })}
+        </button>
+      )}
+    </section>
+  );
+}
 
 /**
  * The team's datasets as its leads review them: where each one is used, who
@@ -18,6 +81,8 @@ export function Datasets({ team, data, reload }: { team: string; data: TeamAdmin
   const [open, setOpen] = useState<string | null>(null);
   /** The query of the dataset open for review: shown only under the dataset it is for. */
   const [detail, setDetail] = useState<TeamDatasetDetail | null>(null);
+  /** How the open dataset's runs went. */
+  const [runs, setRuns] = useState<DatasetRuns | null>(null);
   const asked = useRef(0);
   /** A dataset being renamed, in its own row. */
   const [renaming, setRenaming] = useState<{ name: string; next: string } | null>(null);
@@ -27,8 +92,11 @@ export function Datasets({ team, data, reload }: { team: string; data: TeamAdmin
   const readDetail = (name: string) => {
     const mine = ++asked.current;
     return action.run(async () => {
-      const d = await admin.dataset(team, name);
-      if (mine === asked.current) setDetail(d);
+      const [d, r] = await Promise.all([admin.dataset(team, name), admin.datasetRuns(team, name)]);
+      if (mine === asked.current) {
+        setDetail(d);
+        setRuns(r);
+      }
     });
   };
 
@@ -40,6 +108,7 @@ export function Datasets({ team, data, reload }: { team: string; data: TeamAdmin
     }
     setOpen(name);
     setDetail(null);
+    setRuns(null);
     void readDetail(name);
   };
 
@@ -212,6 +281,7 @@ export function Datasets({ team, data, reload }: { team: string; data: TeamAdmin
                       <strong>{t('team.datasets.columns')}</strong> {detail.columns.map((c) => c.name).join(', ')}
                     </p>
                     <pre className="sel-sql">{detail.sql}</pre>
+                    {runs && <RunHistory runs={runs} />}
                   </>
                 )}
               </div>

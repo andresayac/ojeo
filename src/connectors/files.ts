@@ -256,12 +256,45 @@ async function runRead(conn: DuckDBConnection, sql: string, options: QueryOption
   }
 }
 
+/** A value as the appender takes it: DuckDB casts the text to the column's type. Lists and objects go as JSON text. */
+function asText(value: unknown): string {
+  if (typeof value === 'string') return value;
+  if (typeof value === 'number' || typeof value === 'bigint' || typeof value === 'boolean') return String(value);
+  return JSON.stringify(value);
+}
+
+/** Rows read elsewhere, as a temporary table: each column typed as its source said (lists as text). */
+async function loadTable(conn: DuckDBConnection, table: NonNullable<QueryOptions['tables']>[number]): Promise<void> {
+  const quote = (name: string) => `"${name.replace(/"/g, '""')}"`;
+  const types = table.columns.map((c) => {
+    const t = duckType(c.type);
+    return t.endsWith('[]') ? 'VARCHAR' : t;
+  });
+  await conn.run(`CREATE TEMP TABLE ${quote(table.name)} (${table.columns.map((c, i) => `${quote(c.name)} ${types[i]}`).join(', ')})`);
+  const appender = await conn.createAppender(table.name, 'main', 'temp');
+  try {
+    for (const row of table.rows) {
+      for (let i = 0; i < table.columns.length; i++) {
+        const v = row[i];
+        if (v === null || v === undefined) appender.appendNull();
+        else appender.appendVarchar(asText(v));
+      }
+      appender.endRow();
+    }
+    appender.flushSync();
+  } catch (err) {
+    throw new UserError(`The rows of "${table.name}" could not be combined: ${err instanceof Error ? err.message : String(err)}`);
+  } finally {
+    appender.closeSync();
+  }
+}
+
 /** A team's imported files, seen as one more connection with one database named "files". */
 export function fileConnector(store: FileStore, settings: ConnectionSettings): Connector {
   const teamId = settings.url.startsWith(FILES_URL_PREFIX) ? settings.url.slice(FILES_URL_PREFIX.length) : '';
   const gate = new Gate(settings.maxConcurrent);
   const withConnection = <T>(run: (conn: DuckDBConnection) => Promise<T>, signal?: AbortSignal): Promise<T> =>
-    gate.run(() => store.use(teamId, run), signal);
+    gate.run(() => store.use(teamId, run), signal, settings.timeoutMs);
   return {
     dialect: 'duckdb',
     async listDatabases() {
@@ -304,7 +337,11 @@ export function fileConnector(store: FileStore, settings: ConnectionSettings): C
       );
     },
     async query(sql, options) {
-      return withConnection((conn) => runRead(conn, sql, options), options.signal);
+      return withConnection(async (conn) => {
+        // Rows from other connections, as temporary tables of this connection only: they go when it closes.
+        for (const table of options.tables ?? []) await loadTable(conn, table);
+        return runRead(conn, sql, options);
+      }, options.signal);
     },
     async close() {
       // The store keeps each team's database open while it is in use.

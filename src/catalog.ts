@@ -156,6 +156,36 @@ async function assertUnused(db: Db, teamId: string, name: string, doing: 'delete
   }
 }
 
+/** Runs of a dataset its history shows: the latest ones. */
+export const RUNS_SHOWN = 30;
+
+/**
+ * A dataset's history of runs, from the query log (as long as the
+ * organization keeps it): how the last day went (runs, failures, the median
+ * time) and its latest runs, each with who ran it, from where, how long it
+ * took, how many rows came back and the error if it failed.
+ */
+export async function datasetRuns(db: Db, teamId: string, name: string) {
+  const [d] = await db.query<{ id: string }>('SELECT id FROM datasets WHERE team_id = $1 AND name = $2', [teamId, name]);
+  if (!d) throw new UserError(`There is no dataset "${name}" in this team.`, 'not_found', 'dataset.not_found', { p1: name });
+  const [day] = await db.query<{ runs: number; failed: number; median: number | null }>(
+    `SELECT count(*)::int AS runs, count(*) FILTER (WHERE error IS NOT NULL)::int AS failed,
+            percentile_cont(0.5) WITHIN GROUP (ORDER BY duration_ms) AS median
+       FROM query_log WHERE dataset_id = $1 AND created_at > now() - interval '24 hours'`,
+    [d.id],
+  );
+  const runs = await db.query<{ at: Date | string; by: string | null; source: string; duration_ms: number; rows: number | null; error: string | null }>(
+    `SELECT q.created_at AS at, u.name AS by, q.source, q.duration_ms, q.row_count AS rows, q.error
+       FROM query_log q LEFT JOIN users u ON u.id = q.user_id
+      WHERE q.dataset_id = $1 ORDER BY q.created_at DESC LIMIT $2`,
+    [d.id, RUNS_SHOWN],
+  );
+  return {
+    day: { runs: day?.runs ?? 0, failed: day?.failed ?? 0, median_ms: day?.median === null || day?.median === undefined ? null : Math.round(Number(day.median)) },
+    runs: runs.map((r) => ({ ...r, at: new Date(r.at).toISOString() })),
+  };
+}
+
 /** Deletes a dataset no dashboard reads. Its past queries stay in the query log, without it. */
 export async function deleteDataset(db: Db, teamId: string, name: string) {
   await assertUnused(db, teamId, name, 'delete');
