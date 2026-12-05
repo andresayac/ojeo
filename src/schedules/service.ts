@@ -1,5 +1,7 @@
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { audit } from '../audit.js';
 import { principalFor, type Principal } from '../auth.js';
+import type { Db } from '../db.js';
 import { numberNodes } from '../dashboards/nodes.js';
 import { Dashboards, type FilterValues } from '../dashboards/service.js';
 import type { DashboardDoc } from '../dashboards/validate.js';
@@ -13,12 +15,15 @@ import { DATE_PRESETS, type DatePreset, type DateRange } from '../shared/templat
 import { teamRegion } from '../workspace.js';
 import { figuresOf } from './figures.js';
 import { deliveryMail, pdfText } from './mail.js';
+import { deliveryDomains, domainOf, isEmail } from './outside.js';
 import { nextRun, parseWhen, type Frequency, type When } from './when.js';
 
 /**
  * Scheduled delivery of a dashboard by email. A delivery sends the published
  * version on a schedule (when.ts), with relative filters, to members of the
- * team who can see that version. It reads the data as the person who
+ * team who can see that version, and to addresses outside the team in the
+ * domains the organization approves (outside.ts). Every email has a link to
+ * stop receiving it. It reads the data as the person who
  * scheduled it: it stops when they leave the team or can no longer edit the
  * dashboard. Each run is claimed by moving next_run_at in one statement, so
  * with several server processes only one sends it. The email may carry the
@@ -27,6 +32,8 @@ import { nextRun, parseWhen, type Frequency, type When } from './when.js';
 
 export const MAX_SCHEDULES_PER_DASHBOARD = 10;
 export const MAX_RECIPIENTS = 50;
+/** Of them, addresses outside the team. */
+export const MAX_OUTSIDE = 20;
 /** CSV attached to one email, together. Beyond it the rest is left out. */
 export const MAX_ATTACHED_BYTES = 5 * 1024 * 1024;
 /** A PDF larger than this is left out of the email, which says so through the delivery's last error. */
@@ -67,6 +74,37 @@ const SELECT = `SELECT s.*, d.slug, d.team_id, u.name AS created_by_name
 
 const whenOf = (r: ScheduleRow): When => ({ frequency: r.frequency, weekday: r.weekday, month_day: r.month_day, hour: r.hour });
 const iso = (v: Date | string | null) => (v === null ? null : new Date(v).toISOString());
+
+/** The key of a person's link to stop receiving a delivery. */
+const stopKey = () => randomBytes(24).toString('base64url');
+
+/** Who a delivery goes to: members of the team (by user) and addresses outside it. */
+interface Recipients {
+  members: string[];
+  outside: string[];
+}
+
+/** One email of a delivery: its address, the key of its link to stop it, and whether it goes outside the team. */
+interface Addressee {
+  email: string;
+  stop: string | null;
+  outside: boolean;
+}
+
+/**
+ * Saves who a delivery goes to. People who stay keep their link to stop it;
+ * those who go lose it.
+ */
+async function saveRecipients(tx: Db, id: string, people: Recipients) {
+  await tx.query('DELETE FROM dashboard_schedule_recipients WHERE schedule_id = $1 AND NOT (user_id = ANY($2::uuid[]))', [id, people.members]);
+  for (const user of people.members) {
+    await tx.query('INSERT INTO dashboard_schedule_recipients (schedule_id, user_id, token) VALUES ($1, $2, $3) ON CONFLICT (schedule_id, user_id) DO NOTHING', [id, user, stopKey()]);
+  }
+  await tx.query('DELETE FROM dashboard_schedule_guests WHERE schedule_id = $1 AND NOT (email = ANY($2::text[]))', [id, people.outside]);
+  for (const email of people.outside) {
+    await tx.query('INSERT INTO dashboard_schedule_guests (schedule_id, email, token) VALUES ($1, $2, $3) ON CONFLICT (schedule_id, email) DO NOTHING', [id, email, stopKey()]);
+  }
+}
 
 /** The input of a delivery from a request: every field optional when changing one. */
 export interface ScheduleInput {
@@ -124,7 +162,7 @@ async function compose(
   services: McpServices,
   runAs: Principal,
   input: { slug: string; filters: FilterValues; attachCsv: boolean; attachPdf: boolean; when: When; scheduledBy: string; test: boolean },
-  to: { email: string }[],
+  to: Addressee[],
   pdf: PdfRenderer | undefined,
 ): Promise<{ messages: MailMessage[]; failedSources: number; pdfFailed: boolean }> {
   const dashboards = new Dashboards(services, runAs);
@@ -179,7 +217,8 @@ async function compose(
   for (const [name, value] of Object.entries(input.filters)) {
     for (const v of Array.isArray(value) ? value : value === undefined ? [] : [value]) query.append(name, v);
   }
-  const url = `${services.publicUrl.replace(/\/+$/, '')}/d/${encodeURIComponent(input.slug)}${query.size ? `?${query.toString()}` : ''}`;
+  const base = services.publicUrl.replace(/\/+$/, '');
+  const url = `${base}/d/${encodeURIComponent(input.slug)}${query.size ? `?${query.toString()}` : ''}`;
   const content = {
     title: page.doc.title,
     team: runAs.teamName,
@@ -194,7 +233,13 @@ async function compose(
     attachments,
     test: input.test,
   };
-  return { messages: to.map((r) => deliveryMail({ ...content, to: r.email }, { locale: region.locale, timeZone: region.timeZone })), failedSources, pdfFailed };
+  const messages = to.map((r) =>
+    deliveryMail(
+      { ...content, to: r.email, outside: r.outside, stopUrl: r.stop ? `${base}/unsubscribe/${r.stop}` : null },
+      { locale: region.locale, timeZone: region.timeZone },
+    ),
+  );
+  return { messages, failedSources, pdfFailed };
 }
 
 export class Schedules {
@@ -232,19 +277,25 @@ export class Schedules {
     return this.#s.db.query<ScheduleRow>(`${SELECT} WHERE s.dashboard_id = $1 ORDER BY s.created_at`, [dashboardId]);
   }
 
-  async #recipientsOf(ids: string[]): Promise<Map<string, { email: string; name: string }[]>> {
-    const out = new Map<string, { email: string; name: string }[]>(ids.map((id) => [id, []]));
+  /** Who each delivery goes to: members by name, and addresses outside the team. */
+  async #peopleOf(ids: string[]): Promise<Map<string, { members: { email: string; name: string }[]; outside: string[] }>> {
+    const out = new Map(ids.map((id) => [id, { members: [] as { email: string; name: string }[], outside: [] as string[] }]));
     if (!ids.length) return out;
     const rows = await this.#s.db.query<{ schedule_id: string; email: string; name: string }>(
       `SELECT r.schedule_id, u.email, u.name FROM dashboard_schedule_recipients r JOIN users u ON u.id = r.user_id
         WHERE r.schedule_id = ANY($1::uuid[]) ORDER BY lower(u.name), u.email`,
       [ids],
     );
-    for (const r of rows) out.get(r.schedule_id)!.push({ email: r.email, name: r.name });
+    for (const r of rows) out.get(r.schedule_id)!.members.push({ email: r.email, name: r.name });
+    const guests = await this.#s.db.query<{ schedule_id: string; email: string }>(
+      'SELECT schedule_id, email FROM dashboard_schedule_guests WHERE schedule_id = ANY($1::uuid[]) ORDER BY email',
+      [ids],
+    );
+    for (const g of guests) out.get(g.schedule_id)!.outside.push(g.email);
     return out;
   }
 
-  #view(r: ScheduleRow, recipients: { email: string; name: string }[], manageAll: boolean) {
+  #view(r: ScheduleRow, people: { members: { email: string; name: string }[]; outside: string[] }, manageAll: boolean, domains: string[]) {
     const mine = r.created_by === this.#who.userId;
     return {
       id: r.id,
@@ -256,7 +307,9 @@ export class Schedules {
       attach_csv: r.attach_csv,
       attach_pdf: r.attach_pdf,
       paused: r.paused,
-      recipients,
+      recipients: people.members,
+      // An address whose domain the organization no longer approves is kept, and skipped while it is not.
+      outside: people.outside.map((email) => ({ email, allowed: domains.includes(domainOf(email)) })),
       created_by: r.created_by_name,
       mine,
       can_change: mine || manageAll,
@@ -267,23 +320,61 @@ export class Schedules {
     };
   }
 
-  /** The people who may get it: members who see the published version. Emails must be among them. */
-  async #recipientIds(name: string, input: unknown): Promise<string[]> {
+  /**
+   * Who may get it. Members who see the published version; a member who does
+   * not is refused (the dashboard's access decides inside the team). Anyone
+   * else is outside the team: their address must be in a domain the
+   * organization approves.
+   */
+  async #recipients(name: string, input: unknown): Promise<Recipients> {
     if (!Array.isArray(input) || input.length === 0 || input.length > MAX_RECIPIENTS || !input.every((e) => typeof e === 'string')) {
-      throw new UserError(`recipients must list 1 to ${MAX_RECIPIENTS} emails of members of the team.`, 'invalid', 'schedule.bad_recipients');
+      throw new UserError(`recipients must list 1 to ${MAX_RECIPIENTS} email addresses.`, 'invalid', 'schedule.bad_recipients', { p1: MAX_RECIPIENTS });
     }
+    const emails = [...new Set((input as string[]).map((e) => e.trim().toLowerCase()).filter(Boolean))];
+    const wrong = emails.filter((e) => !isEmail(e));
+    if (wrong.length) throw new UserError(`These are not email addresses: ${wrong.join(', ')}.`, 'invalid', 'schedule.bad_email', { p1: wrong.join(', ') });
     const audience = new Map((await this.#dashboards().audience(name)).map((m) => [m.email.toLowerCase(), m.user_id]));
-    const emails = [...new Set((input as string[]).map((e) => e.trim().toLowerCase()))];
-    const outside = emails.filter((e) => !audience.has(e));
-    if (outside.length) {
+    const rest = emails.filter((e) => !audience.has(e));
+    const blocked = rest.length
+      ? (
+          await this.#s.db.query<{ email: string }>(
+            'SELECT lower(u.email) AS email FROM team_members m JOIN users u ON u.id = m.user_id WHERE m.team_id = $1 AND lower(u.email) = ANY($2::text[])',
+            [this.#who.teamId, rest],
+          )
+        ).map((m) => m.email)
+      : [];
+    if (blocked.length) {
       throw new UserError(
-        `These people cannot see the published dashboard, so they cannot get it: ${outside.join(', ')}. Publish it for them or give them access first.`,
+        `These people cannot see the published dashboard, so they cannot get it: ${blocked.join(', ')}. Publish it for them or give them access first.`,
         'invalid',
         'schedule.not_audience',
-        { p1: outside.join(', ') },
+        { p1: blocked.join(', ') },
       );
     }
-    return emails.map((e) => audience.get(e)!);
+    if (rest.length) {
+      const domains = await deliveryDomains(this.#s.db, this.#who.teamId);
+      if (!domains.length) {
+        throw new UserError(
+          `These addresses are outside the team: ${rest.join(', ')}. Your organization sends deliveries to members only; an organization admin can approve email domains for people outside.`,
+          'invalid',
+          'schedule.outside_off',
+          { p1: rest.join(', ') },
+        );
+      }
+      const refused = rest.filter((e) => !domains.includes(domainOf(e)));
+      if (refused.length) {
+        throw new UserError(
+          `These addresses are outside the team, in domains your organization does not approve: ${refused.join(', ')}. Approved: ${domains.join(', ')}.`,
+          'invalid',
+          'schedule.outside_domain',
+          { p1: refused.join(', '), p2: domains.join(', ') },
+        );
+      }
+      if (rest.length > MAX_OUTSIDE) {
+        throw new UserError(`A delivery goes to at most ${MAX_OUTSIDE} addresses outside the team.`, 'invalid', 'schedule.too_many_outside', { p1: MAX_OUTSIDE });
+      }
+    }
+    return { members: emails.filter((e) => audience.has(e)).map((e) => audience.get(e)!), outside: rest };
   }
 
   /** A dashboard's deliveries, and what is needed to schedule one: who may get it, its filters, the team's time zone. */
@@ -295,7 +386,8 @@ export class Schedules {
     const region = await teamRegion(this.#s, this.#who.teamId);
     const doc = d.published ? (await this.#dashboards().get(name, 'published')).doc : null;
     const rows = await this.#rows(d.id);
-    const recipients = await this.#recipientsOf(rows.map((r) => r.id));
+    const people = await this.#peopleOf(rows.map((r) => r.id));
+    const domains = await deliveryDomains(this.#s.db, this.#who.teamId);
     return {
       mail: Boolean(this.#mailer),
       pdf: Boolean(this.#mailer) && (await this.#canPrint()),
@@ -309,7 +401,9 @@ export class Schedules {
           : { name: f.name, label: f.label ?? f.name, type: f.type },
       ),
       presets: RELATIVE_PRESETS,
-      schedules: rows.map((r) => this.#view(r, recipients.get(r.id)!, d.can_manage_all)),
+      // Email domains outside the team a delivery may go to; none: members only.
+      outside_domains: domains,
+      schedules: rows.map((r) => this.#view(r, people.get(r.id)!, d.can_manage_all, domains)),
     };
   }
 
@@ -322,7 +416,7 @@ export class Schedules {
     const when = parseWhen(input);
     const doc = (await dashboards.get(name, 'published')).doc;
     const filters = parseFilters(doc, input.filters);
-    const recipients = await this.#recipientIds(name, input.recipients);
+    const recipients = await this.#recipients(name, input.recipients);
     const attachPdf = await this.#attachPdf(input.attach_pdf, false);
     const region = await teamRegion(this.#s, this.#who.teamId);
     const id = randomUUID();
@@ -338,7 +432,7 @@ export class Schedules {
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
         [id, d.id, this.#who.userId, when.frequency, when.weekday, when.month_day, when.hour, JSON.stringify(filters), input.attach_csv === true, attachPdf, nextRun(when, region.timeZone, new Date())],
       );
-      for (const user of recipients) await tx.query('INSERT INTO dashboard_schedule_recipients (schedule_id, user_id) VALUES ($1, $2)', [id, user]);
+      await saveRecipients(tx, id, recipients);
     });
     return this.#one(id);
   }
@@ -360,7 +454,8 @@ export class Schedules {
 
   async #one(id: string) {
     const { r, d } = await this.#find(id);
-    return { ...this.#view(r, (await this.#recipientsOf([r.id])).get(r.id)!, d.can_manage_all), dashboard: r.slug };
+    const domains = await deliveryDomains(this.#s.db, this.#who.teamId);
+    return { ...this.#view(r, (await this.#peopleOf([r.id])).get(r.id)!, d.can_manage_all, domains), dashboard: r.slug };
   }
 
   async #changeable(id: string) {
@@ -378,7 +473,7 @@ export class Schedules {
     const timing = ['frequency', 'weekday', 'month_day', 'hour'].some((k) => input[k as keyof ScheduleInput] !== undefined);
     const when = timing ? parseWhen({ ...whenOf(r), ...input }) : whenOf(r);
     const filters = input.filters !== undefined ? parseFilters((await this.#dashboards().get(r.slug, 'published')).doc, input.filters) : r.filters;
-    const recipients = input.recipients !== undefined ? await this.#recipientIds(r.slug, input.recipients) : null;
+    const recipients = input.recipients !== undefined ? await this.#recipients(r.slug, input.recipients) : null;
     if (input.paused !== undefined && typeof input.paused !== 'boolean') throw new UserError('paused must be true or false.', 'invalid', 'schedule.bad_paused');
     const paused = input.paused ?? r.paused;
     // A new time, or a delivery started again, counts from now: what was missed meanwhile is not sent.
@@ -390,10 +485,7 @@ export class Schedules {
           WHERE id = $1`,
         [id, when.frequency, when.weekday, when.month_day, when.hour, JSON.stringify(filters), input.attach_csv === undefined ? r.attach_csv : input.attach_csv === true, paused, next, attachPdf],
       );
-      if (recipients) {
-        await tx.query('DELETE FROM dashboard_schedule_recipients WHERE schedule_id = $1', [id]);
-        for (const user of recipients) await tx.query('INSERT INTO dashboard_schedule_recipients (schedule_id, user_id) VALUES ($1, $2)', [id, user]);
-      }
+      if (recipients) await saveRecipients(tx, id, recipients);
     });
     return this.#one(id);
   }
@@ -415,7 +507,8 @@ export class Schedules {
       this.#s,
       this.#who,
       { slug: r.slug, filters: r.filters, attachCsv: r.attach_csv, attachPdf: r.attach_pdf, when: whenOf(r), scheduledBy: r.created_by_name, test: true },
-      [{ email: this.#who.email }],
+      // As a member gets it, without a link to stop it: the person asking is not on its list.
+      [{ email: this.#who.email, stop: null, outside: false }],
       this.#pdf,
     );
     try {
@@ -473,11 +566,38 @@ export async function runDueSchedules(services: McpServices, mailer: Mailer, now
         await fail('unpublished', true);
         continue;
       }
-      // People who no longer see it are left out; the others still get it.
-      const chosen = new Set(
-        (await services.db.query<{ user_id: string }>('SELECT user_id FROM dashboard_schedule_recipients WHERE schedule_id = $1', [r.id])).map((x) => x.user_id),
+      // Members who no longer see it are left out, and addresses outside the team in a domain
+      // the organization no longer approves; the others still get it.
+      const chosen = new Map(
+        (await services.db.query<{ user_id: string; token: string }>('SELECT user_id, token FROM dashboard_schedule_recipients WHERE schedule_id = $1', [r.id])).map((x) => [
+          x.user_id,
+          x.token,
+        ]),
       );
-      const to = (await dashboards.audience(r.slug)).filter((m) => chosen.has(m.user_id));
+      const domains = await deliveryDomains(services.db, r.team_id);
+      const audience = await dashboards.audience(r.slug);
+      const members: Addressee[] = audience.filter((m) => chosen.has(m.user_id)).map((m) => ({ email: m.email, stop: chosen.get(m.user_id)!, outside: false }));
+      const guests = await services.db.query<{ email: string; token: string }>('SELECT email, token FROM dashboard_schedule_guests WHERE schedule_id = $1 ORDER BY email', [r.id]);
+      // An address added from outside whose owner joined the team since: the dashboard's access
+      // decides for them now, and nobody gets the same email twice.
+      const joined = new Set(
+        guests.length
+          ? (
+              await services.db.query<{ email: string }>(
+                'SELECT lower(u.email) AS email FROM team_members m JOIN users u ON u.id = m.user_id WHERE m.team_id = $1 AND lower(u.email) = ANY($2::text[])',
+                [r.team_id, guests.map((g) => g.email)],
+              )
+            ).map((m) => m.email)
+          : [],
+      );
+      const sees = new Set(audience.map((m) => m.email.toLowerCase()));
+      const already = new Set(members.map((m) => m.email.toLowerCase()));
+      const to: Addressee[] = [
+        ...members,
+        ...guests
+          .filter((g) => domains.includes(domainOf(g.email)) && (!joined.has(g.email) || sees.has(g.email)) && !already.has(g.email))
+          .map((g) => ({ email: g.email, stop: g.token, outside: true })),
+      ];
       if (!to.length) {
         await fail('no_recipients');
         continue;
@@ -510,6 +630,59 @@ export async function runDueSchedules(services: McpServices, mailer: Mailer, now
     }
   }
   return { sent, failed };
+}
+
+/** What the link to stop a delivery shows: which delivery, for whom, in the team's language. Null for a link that no longer works. */
+export async function stopLink(services: McpServices, token: string) {
+  if (!/^[\w-]{20,64}$/.test(token)) return null;
+  const rows = await services.db.query<{
+    schedule_id: string;
+    email: string;
+    outside: boolean;
+    title: string;
+    slug: string;
+    team_id: string;
+    team: string;
+    organization_id: string;
+    scheduled_by: string;
+    frequency: Frequency;
+    weekday: number | null;
+    month_day: number | null;
+    hour: number;
+  }>(
+    `SELECT s.id AS schedule_id, p.email, p.outside, d.title, d.slug, t.id AS team_id, t.name AS team, t.organization_id, u.name AS scheduled_by,
+            s.frequency, s.weekday, s.month_day, s.hour
+       FROM (SELECT r.schedule_id, m.email, false AS outside FROM dashboard_schedule_recipients r JOIN users m ON m.id = r.user_id WHERE r.token = $1
+             UNION ALL
+             SELECT g.schedule_id, g.email, true AS outside FROM dashboard_schedule_guests g WHERE g.token = $1) p
+       JOIN dashboard_schedules s ON s.id = p.schedule_id
+       JOIN dashboards d ON d.id = s.dashboard_id
+       JOIN teams t ON t.id = d.team_id
+       JOIN users u ON u.id = s.created_by`,
+    [token],
+  );
+  const r = rows[0];
+  if (!r) return null;
+  const region = await teamRegion(services, r.team_id);
+  return { ...r, when: whenOf(r as unknown as ScheduleRow), region };
+}
+
+/** Stops a delivery for whoever holds the link: they leave its list. Recorded in the team's audit log. */
+export async function stopDelivery(services: McpServices, token: string): Promise<boolean> {
+  const found = await stopLink(services, token);
+  if (!found) return false;
+  const gone = found.outside
+    ? await services.db.query('DELETE FROM dashboard_schedule_guests WHERE token = $1 RETURNING email', [token])
+    : await services.db.query('DELETE FROM dashboard_schedule_recipients WHERE token = $1 RETURNING user_id', [token]);
+  if (!gone.length) return false;
+  await audit(services.db, {
+    organizationId: found.organization_id,
+    teamId: found.team_id,
+    action: 'schedule.unsubscribe',
+    target: found.slug,
+    details: { email: found.email, outside: found.outside },
+  });
+  return true;
 }
 
 /** Looks for due deliveries now and every minute. The timer never keeps the process alive. */

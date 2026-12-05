@@ -825,6 +825,7 @@ export function apiRoutes(root: Hono, services: McpServices, options: ApiOptions
     hour: number;
     filters: unknown;
     recipients: unknown[];
+    outside: { email: string }[];
     attach_pdf: boolean;
     attach_csv: boolean;
     paused: boolean;
@@ -835,6 +836,8 @@ export function apiRoutes(root: Hono, services: McpServices, options: ApiOptions
     hour: s.hour,
     filters: s.filters,
     recipients: s.recipients.length,
+    // Addresses outside the team are named: the team's data goes to them.
+    ...(s.outside.length ? { outside: s.outside.map((o) => o.email) } : {}),
     // Files with the team's data that leave the platform by email.
     ...(s.attach_pdf || s.attach_csv ? { attachments: [...(s.attach_pdf ? ['pdf'] : []), ...(s.attach_csv ? ['csv'] : [])] } : {}),
     paused: s.paused,

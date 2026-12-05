@@ -70,6 +70,7 @@ import {
 } from '../guides.js';
 import { deleteDataset, renameDataset, setCertified, teamDataset, teamDatasets } from '../catalog.js';
 import { shareLinksEnabled } from '../shares.js';
+import { parseDomains } from '../schedules/outside.js';
 import { adminAction, audit, listAudit, redact } from '../audit.js';
 import { invitationMail, trySend, type Mailer } from '../mail.js';
 import { body, fail, str, type ApiApp, type Ctx } from './common.js';
@@ -339,7 +340,35 @@ export function adminRoutes(app: ApiApp, services: PlatformServices, options: Ad
               [org.id],
             )
           )[0]?.n ?? 0,
+        delivery_domains: await deliveryDomainsOf(org.id),
+        // Addresses outside the teams that deliveries go to now, in the approved domains or not.
+        outside_recipients:
+          (
+            await db.query<{ n: number }>(
+              `SELECT count(DISTINCT g.email)::int AS n FROM dashboard_schedule_guests g
+                 JOIN dashboard_schedules s ON s.id = g.schedule_id
+                 JOIN dashboards d ON d.id = s.dashboard_id
+                 JOIN teams t ON t.id = d.team_id
+                WHERE t.organization_id = $1`,
+              [org.id],
+            )
+          )[0]?.n ?? 0,
       });
+    }),
+  );
+
+  const deliveryDomainsOf = async (orgId: string) =>
+    (await db.query<{ delivery_domains: string[] }>('SELECT delivery_domains FROM organizations WHERE id = $1', [orgId]))[0]?.delivery_domains ?? [];
+
+  // Email domains scheduled deliveries may go to outside the team. Removing one stops
+  // its addresses getting them (they stay listed, and get them again if it comes back).
+  app.put(
+    '/api/admin/orgs/:org/delivery-domains',
+    guarded(async (c, s) => {
+      const org = await managedOrganization(c, s.userId);
+      const domains = parseDomains((await body(c))['domains']);
+      await db.query('UPDATE organizations SET delivery_domains = $2 WHERE id = $1', [org.id, domains]);
+      return c.json({ domains });
     }),
   );
 

@@ -20,6 +20,9 @@ export function scheduleText(s: Pick<Schedule, 'frequency' | 'weekday' | 'month_
   return t(s.frequency === 'weekdays' ? 'schedule.when.weekdays' : 'schedule.when.daily', { at });
 }
 
+/** Addresses typed in a box: separated by commas, semicolons, spaces or lines. */
+const addresses = (text: string) => text.split(/[\s,;]+/).map((s) => s.trim()).filter(Boolean);
+
 function names(people: { name: string }[]): string {
   if (people.length <= 3) return people.map((p) => p.name).join(', ');
   return t('schedule.toMore', { names: people.slice(0, 2).map((p) => p.name).join(', '), n: people.length - 2 });
@@ -157,7 +160,7 @@ export function SchedulePanel({ name, published, me }: { name: string; published
                   {period(s) && <span className="muted"> · {period(s)}</span>}
                 </span>
                 <span className="muted small">
-                  {t('schedule.to', { names: names(s.recipients) })}
+                  {t('schedule.to', { names: names([...s.recipients, ...s.outside.map((o) => ({ name: o.email }))]) })}
                   {attachedText(s) && ` · ${attachedText(s)}`}
                 </span>
                 <span className="muted small">
@@ -165,6 +168,12 @@ export function SchedulePanel({ name, published, me }: { name: string; published
                   {!s.mine && ` · ${t('schedule.by', { name: s.created_by })}`}
                 </span>
                 {s.last_status === 'sent' && s.last_run_at && <span className="muted small">{t('schedule.lastSent', { when: relativeTime(s.last_run_at) })}</span>}
+                {s.outside.some((o) => !o.allowed) && (
+                  <span className="schedule-error small">
+                    <Icon icon={TriangleAlert} />
+                    {t('schedule.outsideBlocked', { list: s.outside.filter((o) => !o.allowed).map((o) => o.email).join(', ') })}
+                  </span>
+                )}
                 {/* A delivery that went out may still say what was missing (the PDF, some data). */}
                 {s.last_status !== null && s.last_error && (
                   <span className="schedule-error small">
@@ -233,6 +242,9 @@ function ScheduleForm(props: { page: DashboardSchedules; me: string; schedule: S
     Object.fromEntries(dateFilters.map((f) => [f.name, typeof schedule?.filters[f.name] === 'string' ? (schedule.filters[f.name] as string) : f.default])),
   );
   const [recipients, setRecipients] = useState<Set<string>>(() => new Set(schedule ? schedule.recipients.map((r) => r.email) : page.audience.some((m) => m.email === me) ? [me] : []));
+  const [outside, setOutside] = useState(() => (schedule?.outside ?? []).map((o) => o.email).join(', '));
+  // Shown where the organization approves domains, or to take out addresses a delivery still has.
+  const outsideField = page.outside_domains.length > 0 || (schedule?.outside.length ?? 0) > 0;
   const [csv, setCsv] = useState(schedule?.attach_csv ?? false);
   const [pdf, setPdf] = useState(schedule?.attach_pdf ?? false);
   const [busy, setBusy] = useState(false);
@@ -240,7 +252,8 @@ function ScheduleForm(props: { page: DashboardSchedules; me: string; schedule: S
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
-    if (!recipients.size) {
+    const guests = outsideField ? addresses(outside) : [];
+    if (!recipients.size && !guests.length) {
       setError(t('schedule.form.noRecipients'));
       return;
     }
@@ -255,7 +268,7 @@ function ScheduleForm(props: { page: DashboardSchedules; me: string; schedule: S
         month_day: frequency === 'monthly' ? monthDay : null,
         hour,
         filters: { ...kept, ...periods },
-        recipients: [...recipients],
+        recipients: [...recipients, ...guests],
         attach_csv: csv,
         attach_pdf: pdf,
       });
@@ -346,6 +359,24 @@ function ScheduleForm(props: { page: DashboardSchedules; me: string; schedule: S
         </div>
         <span className="muted small">{t('schedule.form.recipientsHint')}</span>
       </fieldset>
+      {outsideField ? (
+        <div className="stack-tight">
+          <label className="field">
+            <span>{t('schedule.form.outside')}</span>
+            <textarea
+              rows={2}
+              value={outside}
+              onChange={(e) => setOutside(e.target.value)}
+              placeholder={t('schedule.form.outsidePlaceholder', { domain: page.outside_domains[0] ?? 'example.com' })}
+            />
+          </label>
+          <span className="muted small hint">
+            {page.outside_domains.length ? t('schedule.form.outsideHint', { domains: page.outside_domains.join(', ') }) : t('schedule.form.outsideOff')}
+          </span>
+        </div>
+      ) : (
+        <p className="muted small hint">{t('schedule.form.outsideOff')}</p>
+      )}
       <div className="stack-tight">
         {/* Where no PDF can be made, a delivery that has it can still drop it. */}
         <label className="check">

@@ -27,6 +27,7 @@ const schedule = (over: Partial<Schedule> = {}): Schedule => ({
     { email: 'ana@demo.com', name: 'Ana' },
     { email: 'luis@demo.com', name: 'Luis' },
   ],
+  outside: [],
   created_by: 'Ana',
   mine: true,
   can_change: true,
@@ -50,6 +51,7 @@ const page = (over: Partial<DashboardSchedules> = {}): DashboardSchedules => ({
   ],
   filters: [{ name: 'period', label: 'Period', type: 'date_range', default: 'last_30_days' }],
   presets: ['today', 'yesterday', 'last_7_days', 'last_30_days', 'this_month', 'last_month', 'this_year'],
+  outside_domains: [],
   schedules: [],
   ...over,
 });
@@ -131,6 +133,43 @@ describe('SchedulePanel', () => {
     await user.click(screen.getByRole('button', { name: t('schedule.add') }));
     expect((screen.getByRole('checkbox', { name: t('schedule.form.pdf') }) as HTMLInputElement).disabled).toBe(true);
     expect(screen.getByText(t('schedule.form.pdfOff'))).toBeTruthy();
+  });
+
+  it('sends it to addresses outside the team where the organization approves their domain', async () => {
+    let current = page({ outside_domains: ['partner.com'] });
+    const server = fakeServer({
+      'GET /api/dashboards/sales/schedules': () => current,
+      'POST /api/dashboards/sales/schedules': () => {
+        current = page({ outside_domains: ['partner.com'], schedules: [schedule({ recipients: [{ email: 'ana@demo.com', name: 'Ana' }], outside: [{ email: 'bea@partner.com', allowed: true }] })] });
+        return current.schedules[0];
+      },
+    });
+    show();
+    const user = userEvent.setup({ delay: null });
+    await user.click(await screen.findByRole('button', { name: t('schedule.add') }));
+    expect(screen.getByText(t('schedule.form.outsideHint', { domains: 'partner.com' }))).toBeTruthy();
+    await user.type(screen.getByRole('textbox', { name: t('schedule.form.outside') }), 'bea@partner.com,\ncleo@partner.com ');
+    await user.click(screen.getByRole('button', { name: t('schedule.form.create') }));
+    await screen.findByText(t('schedule.saved'));
+    expect(server.to('POST /api/dashboards/sales/schedules')[0]!.body).toMatchObject({ recipients: ['ana@demo.com', 'bea@partner.com', 'cleo@partner.com'] });
+    expect(screen.getByRole('listitem').textContent).toContain(t('schedule.to', { names: 'Ana, bea@partner.com' }));
+  });
+
+  it('says how to send it outside the team where no domain is approved, and which addresses it skips', async () => {
+    const skipped = schedule({ outside: [{ email: 'bea@partner.com', allowed: false }] });
+    fakeServer({ 'GET /api/dashboards/sales/schedules': () => page({ schedules: [skipped] }) });
+    show();
+    const user = userEvent.setup({ delay: null });
+    await screen.findByText(t('schedule.outsideBlocked', { list: 'bea@partner.com' }));
+    // The delivery that still has it can take it out.
+    await user.click(screen.getByRole('button', { name: t('schedule.edit') }));
+    expect((screen.getByRole('textbox', { name: t('schedule.form.outside') }) as HTMLTextAreaElement).value).toBe('bea@partner.com');
+    expect(screen.getByText(t('schedule.form.outsideOff'))).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: t('schedule.form.cancel') }));
+    // A new one has no box for it, only the way to get one.
+    await user.click(screen.getByRole('button', { name: t('schedule.add') }));
+    expect(screen.queryByRole('textbox', { name: t('schedule.form.outside') })).toBeNull();
+    expect(screen.getByText(t('schedule.form.outsideOff'))).toBeTruthy();
   });
 
   it('asks for at least one person', async () => {

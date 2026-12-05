@@ -10,6 +10,8 @@ export interface MailMessage {
   /** The same message laid out, for clients that show HTML; text stays for the others. */
   html?: string;
   attachments?: MailAttachment[];
+  /** Extra headers, such as List-Unsubscribe. */
+  headers?: Record<string, string>;
 }
 
 /** A file sent with a message: text (a CSV) or bytes (a PDF). */
@@ -51,6 +53,7 @@ export function createSmtpMailer(options: { smtpUrl: string; from: string }): Ma
         text: message.text,
         ...(message.html ? { html: message.html } : {}),
         ...(message.attachments?.length ? { attachments: message.attachments } : {}),
+        ...(message.headers ? { headers: message.headers } : {}),
       });
     },
   };

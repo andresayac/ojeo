@@ -328,6 +328,8 @@ export interface Schedule {
   attach_pdf: boolean;
   paused: boolean;
   recipients: { email: string; name: string }[];
+  /** Addresses outside the team; one whose domain the organization no longer approves is skipped. */
+  outside: { email: string; allowed: boolean }[];
   created_by: string;
   mine: boolean;
   can_change: boolean;
@@ -351,6 +353,8 @@ export interface DashboardSchedules {
   filters: ({ name: string; label: string; type: 'date_range'; default: string } | { name: string; label: string; type: 'list' })[];
   /** The relative periods a delivery may use. */
   presets: string[];
+  /** Email domains outside the team a delivery may go to, as the organization approves them; none: members only. */
+  outside_domains: string[];
   schedules: Schedule[];
 }
 
@@ -802,6 +806,9 @@ export interface OrganizationAdmin {
   /** Whether people may create share links, and how many work now. */
   share_links: boolean;
   active_share_links: number;
+  /** Email domains scheduled deliveries may go to outside the teams, and how many addresses get them. */
+  delivery_domains: string[];
+  outside_recipients: number;
 }
 
 export interface InstallationAdmin {
@@ -873,6 +880,8 @@ export const admin = {
     request<{ ok: true; missing: string[]; extra: string[] }>('POST', `${teamPath(team)}/connections/${enc(name)}/test`, {}),
   deleteConnection: (team: string, name: string) => request<{ ok: true }>('DELETE', `${teamPath(team)}/connections/${enc(name)}`),
   setShareLinks: (org: string, enabled: boolean) => request<{ enabled: boolean }>('PUT', `/api/admin/orgs/${enc(org)}/share-links`, { enabled }),
+  /** Domains as typed (separated by commas or spaces); the answer has them as saved. */
+  setDeliveryDomains: (org: string, domains: string) => request<{ domains: string[] }>('PUT', `/api/admin/orgs/${enc(org)}/delivery-domains`, { domains }),
   /** Deletes or renames a dataset no dashboard uses. */
   deleteDataset: (team: string, name: string) => request<{ ok: true }>('DELETE', `${teamPath(team)}/datasets/${enc(name)}`),
   renameDataset: (team: string, name: string, next: string) => request<{ ok: true }>('PATCH', `${teamPath(team)}/datasets/${enc(name)}`, { name: next }),

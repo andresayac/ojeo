@@ -33,6 +33,55 @@ function ShareLinksSetting({ org, enabled, active, reload }: { org: string; enab
   );
 }
 
+/**
+ * Email domains scheduled deliveries may go to outside the teams. None: members
+ * only. Taking a domain out stops its addresses getting deliveries; they stay
+ * listed, and get them again if it comes back.
+ */
+export function DeliveryDomainsSetting({ org, domains, outside, reload }: { org: string; domains: string[]; outside: number; reload: () => Promise<void> | void }) {
+  const action = useAction();
+  const [text, setText] = useState(domains.join(', '));
+  const [saved, setSaved] = useState(false);
+  const save = (e: FormEvent) => {
+    e.preventDefault();
+    setSaved(false);
+    void action.run(async () => {
+      setText((await admin.setDeliveryDomains(org, text)).domains.join(', '));
+      setSaved(true);
+      await reload();
+    });
+  };
+  return (
+    <div className="panel">
+      <h2>{t('org.outside.title')}</h2>
+      <p className="muted">{t('org.outside.intro')}</p>
+      <form className="stack" onSubmit={save}>
+        <label className="field">
+          <span>{t('org.outside.domains')}</span>
+          <input
+            value={text}
+            onChange={(e) => {
+              setText(e.target.value);
+              setSaved(false);
+            }}
+            placeholder="example.com, partner.org"
+            spellCheck={false}
+            autoCapitalize="none"
+          />
+        </label>
+        <span className="muted small">{domains.length ? plural(outside, 'org.outside.count.one', 'org.outside.count.other') : t('org.outside.none')}</span>
+        <div className="row">
+          <button type="submit" className="btn btn-small" disabled={action.busy}>
+            {t('org.outside.save')}
+          </button>
+          {saved && <span className="muted small">{t('org.outside.saved')}</span>}
+        </div>
+      </form>
+      <ErrorText>{action.error}</ErrorText>
+    </div>
+  );
+}
+
 /** An organization: its admins and its teams. */
 export function AdminOrganization({ org, onChanged }: { org: string; onChanged: () => Promise<void> }) {
   const { data, error, reload } = useLoad(() => admin.organization(org), [org]);
@@ -203,6 +252,7 @@ export function AdminOrganization({ org, onChanged }: { org: string; onChanged: 
 
       <AssistantSettings org={org} />
       <ShareLinksSetting org={org} enabled={data.share_links} active={data.active_share_links} reload={reload} />
+      <DeliveryDomainsSetting org={org} domains={data.delivery_domains} outside={data.outside_recipients} reload={reload} />
       <AuditLog load={orgAudit} showTeam title={t('audit.title')} />
     </section>
   );

@@ -9,6 +9,10 @@ import type { When } from './when.js';
  * dashboard with the same filters, and why the person gets it. Plain text for
  * every client, and the same laid out in HTML with inline styles. The
  * dashboard itself may go with it as a PDF, and its data as CSV.
+ *
+ * People outside the team cannot open the dashboard, so their email has no
+ * button: what it shows is all they get. Every email has a link to stop
+ * receiving it, also in the headers mail programs use for "Unsubscribe".
  */
 
 export interface Delivery {
@@ -29,6 +33,10 @@ export interface Delivery {
   attachments: MailAttachment[];
   /** A test sent to the person who asked for it. */
   test: boolean;
+  /** Sent to an address outside the team: no button to open the dashboard. */
+  outside?: boolean | undefined;
+  /** The person's link to stop receiving it; none for a test. */
+  stopUrl?: string | null | undefined;
 }
 
 type Lang = 'en' | 'es';
@@ -51,7 +59,11 @@ const TEXT = {
     someFailed: (n: number) => `${n === 1 ? 'One data source' : `${n} data sources`} could not be read. Open the dashboard to see what happened.`,
     attached: { csv: 'The data is attached as CSV.', pdf: 'The dashboard is attached as PDF.', both: 'The dashboard is attached as PDF, and its data as CSV.' },
     tab: (label: string) => `Tab: ${label}`,
-    why: (who: string, team: string, when: string) => `${when}, because ${who} scheduled it in ${team}. To change or stop it, open the dashboard and go to Share.`,
+    why: (who: string, team: string, when: string) => `${when}, because ${who} scheduled it in ${team}. To change it, open the dashboard and go to Share.`,
+    whyOutside: (who: string, team: string, when: string) => `${when}, because ${who} (${team}) added you to this delivery.`,
+    noFiguresOutside: 'This dashboard has no key figures to show here.',
+    someFailedOutside: (n: number) => `${n === 1 ? 'One data source' : `${n} data sources`} could not be read.`,
+    stop: 'Stop receiving it',
     test: 'This is a test you asked for: the scheduled delivery goes to the people chosen, at its time.',
     testSubject: 'Test',
   },
@@ -66,7 +78,11 @@ const TEXT = {
     someFailed: (n: number) => `${n === 1 ? 'Una fuente de datos no se pudo leer' : `${n} fuentes de datos no se pudieron leer`}. Abre el tablero para ver qué pasó.`,
     attached: { csv: 'Los datos van adjuntos en CSV.', pdf: 'El tablero va adjunto en PDF.', both: 'El tablero va adjunto en PDF, y sus datos en CSV.' },
     tab: (label: string) => `Pestaña: ${label}`,
-    why: (who: string, team: string, when: string) => `${when}, porque ${who} lo programó en ${team}. Para cambiarlo o detenerlo, abre el tablero y ve a Compartir.`,
+    why: (who: string, team: string, when: string) => `${when}, porque ${who} lo programó en ${team}. Para cambiarlo, abre el tablero y ve a Compartir.`,
+    whyOutside: (who: string, team: string, when: string) => `${when}, porque ${who} (${team}) te añadió a este envío.`,
+    noFiguresOutside: 'Este tablero no tiene cifras clave que mostrar aquí.',
+    someFailedOutside: (n: number) => `${n === 1 ? 'Una fuente de datos no se pudo leer' : `${n} fuentes de datos no se pudieron leer`}.`,
+    stop: 'Dejar de recibirlo',
     test: 'Es una prueba que pediste: el envío programado llega a las personas elegidas, a su hora.',
     testSubject: 'Prueba',
   },
@@ -163,21 +179,24 @@ export function deliveryMail(d: Delivery, l: MailLocale): MailMessage {
   const asOf = `${T.asOf} ${moment(d.loadedAt, l, d.timeZone)}`;
   const shown = (f: Figure) => (f.failed ? T.failed : f.mixed ? T.mixed : f.value);
   const changeText = (f: Figure) => (f.change ? `${f.change.text}${f.change.tone === 'good' ? ' ✓' : f.change.tone === 'bad' ? ' ⚠' : ''} ${f.change.against === 'first' ? T.first : T.previous}` : '');
-  const why = T.why(d.scheduledBy, d.team, describeWhen(d.when, d.timeZone, l));
+  const when = describeWhen(d.when, d.timeZone, l);
+  const why = d.test ? T.test : d.outside ? T.whyOutside(d.scheduledBy, d.team, when) : T.why(d.scheduledBy, d.team, when);
   const attached = attachedText(d.attachments, lang);
+  const noFigures = d.outside ? T.noFiguresOutside : T.noFigures;
+  const someFailed = d.outside ? T.someFailedOutside : T.someFailed;
 
   const text = [
     d.title,
     ...periods,
     asOf,
     '',
-    ...(d.figures.length ? d.figures.map((f) => `${f.label}: ${shown(f)}${f.change ? ` (${changeText(f)})` : ''}`) : [T.noFigures]),
-    ...(d.failedSources ? ['', T.someFailed(d.failedSources)] : []),
+    ...(d.figures.length ? d.figures.map((f) => `${f.label}: ${shown(f)}${f.change ? ` (${changeText(f)})` : ''}`) : [noFigures]),
+    ...(d.failedSources ? ['', someFailed(d.failedSources)] : []),
     ...(attached ? ['', attached] : []),
+    ...(d.outside ? [] : ['', `${T.open}: ${d.url}`]),
     '',
-    `${T.open}: ${d.url}`,
-    '',
-    d.test ? T.test : why,
+    why,
+    ...(d.stopUrl ? [`${T.stop}: ${d.stopUrl}`] : []),
   ].join('\n');
 
   // Rows of three, or of two when that leaves none alone (two or four figures).
@@ -207,15 +226,29 @@ ${periods.map((p) => `<p style="margin:0;font-size:14px;color:#374151;">${esc(p)
 <p style="margin:4px 0 0;font-size:12px;color:#6b7280;">${esc(asOf)}</p>
 </td></tr>
 <tr><td style="padding:12px 20px;">
-${d.figures.length ? `<table role="presentation" width="100%" cellpadding="0" cellspacing="6">${rows.join('\n')}</table>` : `<p style="margin:0 4px;font-size:14px;color:#374151;">${esc(T.noFigures)}</p>`}
-${d.failedSources ? `<p style="margin:12px 4px 0;font-size:13px;color:#b45309;">⚠ ${esc(T.someFailed(d.failedSources))}</p>` : ''}
+${d.figures.length ? `<table role="presentation" width="100%" cellpadding="0" cellspacing="6">${rows.join('\n')}</table>` : `<p style="margin:0 4px;font-size:14px;color:#374151;">${esc(noFigures)}</p>`}
+${d.failedSources ? `<p style="margin:12px 4px 0;font-size:13px;color:#b45309;">⚠ ${esc(someFailed(d.failedSources))}</p>` : ''}
 ${attached ? `<p style="margin:12px 4px 0;font-size:13px;color:#374151;">${esc(attached)}</p>` : ''}
 </td></tr>
-<tr><td style="padding:8px 24px 24px;">
+${
+  d.outside
+    ? ''
+    : `<tr><td style="padding:8px 24px 24px;">
 <a href="${esc(d.url)}" style="display:inline-block;padding:10px 16px;background:#047857;color:#ffffff;text-decoration:none;border-radius:6px;font-size:14px;font-weight:600;">${esc(T.open)}</a>
-</td></tr>
-<tr><td style="padding:16px 24px;border-top:1px solid #e5e7eb;font-size:12px;color:#6b7280;">${esc(d.test ? T.test : why)}</td></tr>
+</td></tr>`
+}
+<tr><td style="padding:16px 24px;border-top:1px solid #e5e7eb;font-size:12px;color:#6b7280;">${esc(why)}${
+    d.stopUrl ? ` <a href="${esc(d.stopUrl)}" style="color:#6b7280;">${esc(T.stop)}</a>` : ''
+  }</td></tr>
 </table>
 </body></html>`;
-  return { to: d.to, subject, text, html, attachments: d.attachments };
+  return {
+    to: d.to,
+    subject,
+    text,
+    html,
+    attachments: d.attachments,
+    // One click in the mail program stops it (RFC 8058): it posts to the same link.
+    ...(d.stopUrl ? { headers: { 'List-Unsubscribe': `<${d.stopUrl}>`, 'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click' } } : {}),
+  };
 }

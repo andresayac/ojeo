@@ -70,7 +70,8 @@ describe('scheduling a delivery', () => {
   });
 
   it('goes only to members who can see it, with a relative period', async () => {
-    await expect(schedules('marta').create('sales', { ...weekly, recipients: ['eva@demo.com'] })).rejects.toThrow(/cannot see the published dashboard.*eva@demo.com/);
+    // Eva is in another team: outside this one, where the organization approves no domain.
+    await expect(schedules('marta').create('sales', { ...weekly, recipients: ['eva@demo.com'] })).rejects.toThrow(/outside the team: eva@demo.com/);
     await expect(schedules('marta').create('sales', { ...weekly, recipients: [] })).rejects.toThrow(/recipients must list/);
     await expect(schedules('marta').create('sales', { ...weekly, filters: { period: 'custom' } })).rejects.toThrow(/period of "period" must be one of/);
     await expect(schedules('marta').create('sales', { ...weekly, filters: { region: 'north' } })).rejects.toThrow(/no filter "region"/);

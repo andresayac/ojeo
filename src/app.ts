@@ -14,6 +14,7 @@ import { MAX_GUIDE_IMPORT_BYTES } from './guides.js';
 import { authenticate, type Principal } from './auth.js';
 import { apiRoutes, type ApiOptions } from './http/api.js';
 import { staticRoutes } from './http/static.js';
+import { unsubscribeRoutes } from './http/unsubscribe.js';
 import { buildMcpServer, SERVER_INFO, type McpServices } from './mcp.js';
 import type { Mailer } from './mail.js';
 import type { PdfRenderer } from './pdf.js';
@@ -120,6 +121,8 @@ export function createApp(input: McpServices, options: AppOptions) {
   });
 
   apiRoutes(app, services, { publicUrl: services.publicUrl, locale: options.locale, mailer: options.mailer, pdf: options.pdf, ai: options.ai, trustProxy: options.trustProxy });
+  // The link in delivery emails to stop receiving them: no session, its own page.
+  unsubscribeRoutes(app, services);
   staticRoutes(app, services.plugins);
 
   return { app, close: () => mcp.close() };
