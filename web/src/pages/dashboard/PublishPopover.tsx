@@ -1,11 +1,11 @@
 import { useState } from 'react';
 import { Send } from 'lucide-react';
-import { api, errorText, isApiError, type Dashboard } from '../../api';
+import { api, errorText, isApiError, type Dashboard, type Visibility } from '../../api';
 import { t } from '../../i18n';
 import { ErrorText, Icon, Popover } from '../../ui';
 
 /**
- * Publishing the draft on screen, for its owner only or for the team. It
+ * Publishing the draft on screen, for its owner only, its area or the team. It
  * publishes the draft the person reviewed: if a newer one was saved meanwhile,
  * nothing is published and the newer draft opens to be reviewed first. Shown
  * only on a draft that this person may publish; the visibility picked stays
@@ -25,14 +25,16 @@ export function PublishPopover(props: {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   /** The visibility the person picked; until then, the dashboard's own. */
-  const [visibility, setVisibility] = useState<'private' | 'team' | null>(null);
+  const [visibility, setVisibility] = useState<Visibility | null>(null);
 
-  if (dash.archived || dash.version.kind !== 'draft' || !(dash.can_publish_team || dash.can_publish_private)) return null;
+  // Widest first: the team, its area, only the owner.
+  const allowed = (v: Visibility) => (v === 'team' ? dash.can_publish_team : v === 'area' ? dash.can_publish_area : dash.can_publish_private);
+  const widest = (['team', 'area', 'private'] as const).find(allowed);
+  if (dash.archived || dash.version.kind !== 'draft' || !widest) return null;
 
   // The person's pick, or the dashboard's own visibility once published, else the widest it may have.
-  const allowed = (v: 'private' | 'team') => (v === 'team' ? dash.can_publish_team : dash.can_publish_private);
-  const wanted = visibility ?? (dash.published ? dash.visibility : dash.can_publish_team ? 'team' : 'private');
-  const publishAs: 'private' | 'team' = allowed(wanted) ? wanted : wanted === 'team' ? 'private' : 'team';
+  const wanted = visibility ?? (dash.published ? dash.visibility : widest);
+  const publishAs: Visibility = allowed(wanted) ? wanted : widest;
 
   const publish = async (close: () => void) => {
     setBusy(true);
@@ -69,6 +71,12 @@ export function PublishPopover(props: {
             <label className="radio">
               <input type="radio" name="vis" checked={publishAs === 'private'} onChange={() => setVisibility('private')} />
               {t('dash.publish.private')}
+            </label>
+          )}
+          {dash.can_publish_area && (
+            <label className="radio">
+              <input type="radio" name="vis" checked={publishAs === 'area'} onChange={() => setVisibility('area')} />
+              {t('dash.publish.area', { area: dash.area?.name ?? '' })}
             </label>
           )}
           {dash.can_publish_team && (

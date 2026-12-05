@@ -280,15 +280,7 @@ export function chatRoutes(app: ApiApp, services: McpServices, options: ChatApiO
       const conversations = new Conversations(db, ctx.who);
       const conv = await conversations.get(c.req.param('id'));
       // The dashboard it was about, while the person can still see it.
-      const slug = conv.dashboard_id
-        ? ((
-            await db.query<{ slug: string }>(
-              `SELECT slug FROM dashboards WHERE id = $1 AND team_id = $2
-                 AND (owner_id = $3 OR (visibility = 'team' AND (published_version IS NOT NULL OR $4 <> 'viewer')))`,
-              [conv.dashboard_id, ctx.who.teamId, ctx.who.userId, ctx.who.role],
-            )
-          )[0]?.slug ?? null)
-        : null;
+      const slug = conv.dashboard_id ? await new Dashboards(services, ctx.who).nameIfVisible(conv.dashboard_id) : null;
       return c.json({
         id: conv.id,
         title: conv.title,

@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react';
 import { Check, ChevronRight, Pencil, Redo2, Share2, Sparkles, Undo2 } from 'lucide-react';
-import type { Dashboard } from '../../api';
-import { relativeTime, t, type MessageKey } from '../../i18n';
+import { audienceLabel, type Dashboard } from '../../api';
+import { relativeTime, t } from '../../i18n';
 import { Link } from '../../router';
 import { Icon } from '../../ui';
 import type { Panel } from './Inspector';
@@ -103,7 +103,7 @@ export function DashboardTitle({ dash, copied }: { dash: Dashboard; copied: bool
         )}
       </div>
       <p className="dash-meta">
-        {t(`dash.visibility.${dash.visibility}` as MessageKey)} ·{' '}
+        {audienceLabel(dash)} ·{' '}
         {t('dash.savedBy', { number: dash.version.number, author: dash.version.author ?? '–', when: relativeTime(dash.version.saved_at) })}
       </p>
       {dash.doc.description && <p className="dash-desc">{dash.doc.description}</p>}

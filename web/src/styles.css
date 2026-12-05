@@ -1308,6 +1308,15 @@ svg.lucide.md-link-ico { width: 12px; height: 12px; }
 .share-links li { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; padding: 10px 0; border-top: 1px solid var(--line); }
 .share-links li.inactive { opacity: 0.65; }
 .share-links code { font-size: 12px; }
+/* Who sees and edits a dashboard, above the share links: a narrow table that fits the inspector. */
+.access-panel { padding-bottom: var(--space-3); border-bottom: 1px solid var(--line); }
+.access-panel fieldset { border: 0; margin: 0; padding: 0; }
+.access-panel legend { padding: 0; margin-bottom: 4px; }
+.access-panel .radio { align-items: flex-start; font-size: 13px; line-height: 18px; }
+.access-panel .radio input { margin-top: 2px; }
+.access-table th, .access-table td { padding: 8px 4px; font-size: 13px; }
+.access-table td:first-child { min-width: 0; overflow-wrap: anywhere; }
+.access-table select { max-width: 116px; font-size: 13px; }
 
 /* A short note over the whole app, at the foot of the window: the team changed in another window, a tab could not open. */
 .app-toast { position: fixed; left: 50%; bottom: 24px; z-index: 95; transform: translateX(-50%); display: flex; align-items: center; gap: 10px; width: max-content; max-width: min(560px, calc(100vw - 32px)); padding: 6px 6px 6px 14px; border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--surface-raised); color: var(--ink); font-size: 13px; box-shadow: var(--shadow-lg); }

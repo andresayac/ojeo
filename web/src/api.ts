@@ -260,12 +260,25 @@ export interface Me {
   mcp_url: string;
 }
 
+/** Who a published dashboard is for: its owner, its area's members (and the team's leads), or the whole team. */
+export type Visibility = 'private' | 'area' | 'team';
+
+/** Who a dashboard's published version is for, in a word or two: "Only me", "Area Sales", "Team". */
+export function audienceLabel(d: { visibility: Visibility; area: { name: string } | null }): string {
+  if (d.visibility === 'area') return t('home.card.area', { area: d.area?.name ?? '' });
+  return t(d.visibility === 'team' ? 'home.card.team' : 'home.card.private');
+}
+
 export interface DashboardSummary {
   name: string;
   title: string;
   owner: string;
   mine: boolean;
-  visibility: 'private' | 'team';
+  visibility: Visibility;
+  /** Who edits it: whoever the role and visibility allow, or only the people listed (and the team's leads). */
+  edit_policy: 'role' | 'listed';
+  /** Its owner or a team lead: can change who sees and edits it. */
+  can_share: boolean;
   area: { id: string; name: string } | null;
   published: boolean;
   unpublished_changes: boolean;
@@ -280,6 +293,17 @@ export interface DashboardSummary {
   archived: boolean;
   archived_at: string | null;
   archived_by: string | null;
+}
+
+/** Who sees and edits a dashboard: for its owner and the team's leads. */
+export interface DashboardAccess {
+  name: string;
+  visibility: Visibility;
+  edit_policy: 'role' | 'listed';
+  area: { id: string; name: string } | null;
+  owner: string;
+  /** Every member of the team, with what they were granted and what they can do with it. */
+  members: { email: string; name: string; role: Role; owner: boolean; in_area: boolean; grant: 'view' | 'edit' | null; sees: boolean; edits: boolean }[];
 }
 
 /** A dashboard's versions, newest first, and what each changed. */
@@ -301,6 +325,8 @@ export interface Dashboard extends DashboardSummary {
   /** history: an earlier version, shown to editors. */
   version: { kind: 'draft' | 'published' | 'history'; number: number; author: string | null; saved_at: string };
   can_publish_team: boolean;
+  /** It has an area and this person may publish it for that area. */
+  can_publish_area: boolean;
   can_publish_private: boolean;
   doc: {
     title: string;
@@ -944,8 +970,11 @@ export const api = {
   /** Deletes an archived dashboard and its versions for good. */
   deleteDashboard: (name: string) => request<{ name: string }>('DELETE', `/api/dashboards/${encodeURIComponent(name)}`),
   /** Publishes the draft the person reviewed: version is its number, so a draft that moved since is refused (dashboard.stale). */
-  publish: (name: string, visibility: 'private' | 'team', version: number) =>
+  publish: (name: string, visibility: Visibility, version: number) =>
     request<{ ok: true }>('POST', `/api/dashboards/${encodeURIComponent(name)}/publish`, { visibility, version }),
+  access: (name: string) => request<DashboardAccess>('GET', `/api/dashboards/${encodeURIComponent(name)}/access`),
+  setAccess: (name: string, input: { edit_policy?: 'role' | 'listed'; grants?: { email: string; can_edit: boolean }[] }) =>
+    request<DashboardAccess>('PUT', `/api/dashboards/${encodeURIComponent(name)}/access`, input),
   tokens: () =>
     request<{ tokens: { prefix: string; name: string; created_at: string; last_used_at: string | null }[] }>('GET', '/api/tokens'),
   createToken: (name: string) => request<{ token: string; prefix: string; mcp_url: string }>('POST', '/api/tokens', { name }),

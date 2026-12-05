@@ -3,6 +3,7 @@ import type { BetaContentBlockParam, BetaMessageParam } from '@anthropic-ai/sdk/
 import type { Principal } from '../auth.js';
 import type { Db } from '../db.js';
 import { UserError } from '../errors.js';
+import { EDITABLE_SQL } from '../dashboards/access.js';
 import { diffDashboards, type BlockChanges } from '../dashboards/diff.js';
 import { AnalysisAnswerSchema, SUBMIT_ANALYSIS, type AnalysisAnswer, type EvidenceData } from './analysis.js';
 import { planView, PlanSchema, ProposalsSchema, SUBMIT_PLAN, SUBMIT_PROPOSALS, type PlanView, type Proposals } from './create.js';
@@ -333,7 +334,7 @@ export class Conversations {
          FROM conversation_changes c JOIN dashboards d ON d.id = c.dashboard_id
         WHERE c.conversation_id = $1 AND d.team_id = $2
           -- Only dashboards the person can still edit: access may have changed since.
-          AND (d.owner_id = $3 OR (d.visibility = 'team' AND $4 <> 'viewer'))
+          AND ${EDITABLE_SQL('$3', '$4')}
         GROUP BY c.turn, c.dashboard_id, d.slug, d.title, d.draft_version
         ORDER BY c.turn, d.slug`,
       [id, this.#who.teamId, this.#who.userId, this.#who.role],

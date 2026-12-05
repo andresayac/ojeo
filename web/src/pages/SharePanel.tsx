@@ -95,6 +95,7 @@ export function SharePanel({
 
   return (
     <div className="share-panel">
+      <h3 className="subhead">{t('share.title')}</h3>
       <p className="muted small">{t('share.intro')}</p>
       {!published && (
         <Notice live={false}>

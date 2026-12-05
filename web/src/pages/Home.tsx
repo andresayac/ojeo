@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState, type FormEvent, type KeyboardEvent } from 'react';
 import { AppWindow, ArrowRight, Eye, LayoutDashboard, LayoutGrid, LayoutList, Plus, Search, Sparkles, X } from 'lucide-react';
-import { api, chat, errorText, type DashboardSummary, type Me } from '../api';
+import { api, audienceLabel, chat, errorText, type DashboardSummary, type Me } from '../api';
 import { plural, relativeTime, t, type MessageKey } from '../i18n';
 import { Link, useLocation, useNavigate } from '../router';
 import { areaColor, areasOf, recentDashboards } from '../shell';
@@ -351,7 +351,7 @@ export function Home({ team }: { team: Me['teams'][number] }) {
                         <span className="ellipsis">{d.mine ? t('home.you') : d.owner}</span>
                       </span>
                     </td>
-                    <td className="muted">{t(d.visibility === 'team' ? 'home.card.team' : 'home.card.private')}</td>
+                    <td className="muted">{audienceLabel(d)}</td>
                     <td className="muted nowrap">{relativeTime(d.updated_at)}</td>
                   </tr>
                 ))}

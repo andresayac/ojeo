@@ -148,6 +148,9 @@ test('the draft is published for its owner only, naming the version that was rev
 test('a share link with a password is created', async () => {
   await page.getByRole('button', { name: 'Share' }).click();
   const panel = page.getByRole('tabpanel', { name: 'Share' });
+  // Its owner sees who it is for and who edits it, above the links.
+  await expect(panel.getByRole('heading', { name: 'Who sees and edits it' })).toBeVisible();
+  await expect(panel.getByText('Only you see the published version.')).toBeVisible();
   await panel.getByLabel('Password (optional)').fill(SHARE_PASSWORD);
   await panel.getByRole('button', { name: 'Create link' }).click();
   const created = panel.getByLabel('New link');

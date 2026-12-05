@@ -226,6 +226,8 @@ export async function removeMember(db: Db, input: { team: string; email: string 
     const rows = await tx.query('DELETE FROM team_members WHERE team_id = $1 AND user_id = $2 RETURNING user_id', [team.id, userId]);
     if (!rows.length) throw new UserError(`${input.email} is not a member of "${input.team}".`, 'invalid', 'member.not_found', { p1: input.email, p2: input.team });
     await tx.query('DELETE FROM area_members WHERE user_id = $1 AND area_id IN (SELECT id FROM areas WHERE team_id = $2)', [userId, team.id]);
+    // Access granted on the team's dashboards ends with membership: a person who comes back starts afresh.
+    await tx.query('DELETE FROM dashboard_access WHERE user_id = $1 AND dashboard_id IN (SELECT id FROM dashboards WHERE team_id = $2)', [userId, team.id]);
     await tx.query('UPDATE api_tokens SET revoked_at = now() WHERE user_id = $1 AND team_id = $2 AND revoked_at IS NULL', [userId, team.id]);
     await tx.query('UPDATE share_links SET revoked_at = now() WHERE created_by = $1 AND team_id = $2 AND revoked_at IS NULL', [userId, team.id]);
     await tx.query(

@@ -749,7 +749,7 @@ export function apiRoutes(root: Hono, services: McpServices, options: ApiOptions
     const visibility = b['visibility'];
     // The draft version the person reviewed: a newer draft is not published in its place.
     const version = b['version'];
-    if (visibility !== 'private' && visibility !== 'team') return c.json({ error: 'visibility must be private or team.' }, 400);
+    if (visibility !== 'private' && visibility !== 'area' && visibility !== 'team') return c.json({ error: 'visibility must be private, area or team.' }, 400);
     if (typeof version !== 'number' || !Number.isInteger(version) || version < 1) {
       return c.json({ error: 'Send the draft version you reviewed.' }, 400);
     }
@@ -763,6 +763,45 @@ export function apiRoutes(root: Hono, services: McpServices, options: ApiOptions
         action: 'dashboard.publish',
         target: done.name,
         details: { visibility: done.visibility, version: done.version },
+      });
+      return c.json(done);
+    } catch (err) {
+      return fail(c, err);
+    }
+  });
+
+  /** Who sees and edits a dashboard, for its owner and the team's leads. */
+  app.get('/api/dashboards/:name/access', async (c) => {
+    const ctx = withTeam(c);
+    if (ctx.error) return ctx.error;
+    try {
+      return c.json(await ctx.dashboards.access(c.req.param('name')));
+    } catch (err) {
+      return fail(c, err);
+    }
+  });
+
+  /** Changes who edits it and who is granted access; recorded in the activity log. */
+  app.put('/api/dashboards/:name/access', async (c) => {
+    const ctx = withTeam(c);
+    if (ctx.error) return ctx.error;
+    const b = await body(c);
+    try {
+      const done = await ctx.dashboards.setAccess(c.req.param('name'), {
+        ...(b['edit_policy'] !== undefined ? { editPolicy: b['edit_policy'] } : {}),
+        ...(b['grants'] !== undefined ? { grants: b['grants'] } : {}),
+      });
+      const who = ctx.session.principal!;
+      await audit(db, {
+        organizationId: who.organizationId,
+        teamId: who.teamId,
+        actorId: who.userId,
+        action: 'dashboard.access',
+        target: done.name,
+        details: {
+          edit_policy: done.edit_policy,
+          granted: done.members.filter((m) => m.grant).map((m) => `${m.email}:${m.grant}`),
+        },
       });
       return c.json(done);
     } catch (err) {

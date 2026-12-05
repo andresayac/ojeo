@@ -3,6 +3,7 @@ import { Sparkles } from 'lucide-react';
 import { api, chat, downloadFile, errorText, type AiUsage, type ChatChange, type ChatContext, type Me } from '../api';
 import { ChatPanel } from './ChatPanel';
 import { SharePanel } from './SharePanel';
+import { AccessPanel } from './dashboard/AccessPanel';
 import { downloadDataUrl, exportName } from './exportPage';
 import { LookPicker } from './LookPicker';
 import { SelectionCard, selectionLabel } from './SelectionCard';
@@ -356,7 +357,12 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
       </InspectorEmpty>
     );
   } else if (shown === 'share') {
-    body = <SharePanel name={name} published={dash.published} created={sharedLink} onCreated={setSharedLink} onDismiss={() => setSharedLink(null)} />;
+    body = (
+      <>
+        {dash.can_share && <AccessPanel name={name} onChanged={reloadDoc} />}
+        <SharePanel name={name} published={dash.published} created={sharedLink} onCreated={setSharedLink} onDismiss={() => setSharedLink(null)} />
+      </>
+    );
   } else if (shown === 'versions') {
     body = <HistoryPanel name={name} shown={dash.version.number} reloadKey={dash.draft_version} busy={drafts.busy} onView={viewVersion} onRestore={drafts.restore} />;
   } else if (shown === 'block') {

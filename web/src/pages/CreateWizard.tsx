@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import {
   api,
+  audienceLabel,
   chat,
   errorText,
   type AiUsage,
@@ -546,7 +547,7 @@ export function CreateWizard({
                           onClick={() => set({ template: { dashboard: d.name, title: d.title } })}
                         >
                           <strong>{d.title}</strong>
-                          <span className="muted small">{d.area ? d.area.name : t(d.visibility === 'team' ? 'home.card.team' : 'home.card.private')}</span>
+                          <span className="muted small">{d.area && d.visibility !== 'area' ? d.area.name : audienceLabel(d)}</span>
                         </button>
                       ))}
                     </div>
