@@ -783,10 +783,8 @@
         summed.add(m[1]);
         return { name: m[1], num: m[2], den: m[3], factor: m[4] ? Number(m[4]) : 1 };
       });
-      // A format may name a column of the data, or a ratio of the total row.
-      Object.keys(formats).forEach(function (col) {
-        if (!summed.has(col)) checkColumn(ctx, known, 'formats', col);
-      });
+      // A format for a column the data does not have formats nothing, and is left alone: pages often give
+      // several tables one list of formats. A shown column the data lacks is refused when the page is saved.
       function totalOf(rows) {
         var t = Object.create(null);
         sumCols.forEach(function (c) {
@@ -2737,8 +2735,8 @@
       var headers = ctx.list('headers');
       var known = columnSet(table);
       var formats = Object.create(null);
+      // As in tables, a format for a column the data does not have formats nothing.
       pairs(ctx.list('formats')).forEach(function (p) {
-        checkColumn(ctx, known, 'formats', p[0]);
         checkFormat(ctx, known, 'formats', p[1]);
         formats[p[0]] = p[1];
       });

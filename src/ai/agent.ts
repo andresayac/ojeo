@@ -512,7 +512,8 @@ export function replayable(content: BetaContentBlock[]): BetaContentBlock[] {
 
 /** Why the API dropped reasoning it was sent back, for the log. */
 const DROP_REASONS: Record<string, string> = {
-  prefix_binding_mismatch: 'the conversation before it changed since it was written; stored conversations must only grow, so this is a bug',
+  prefix_binding_mismatch:
+    "the request before it changed since it was written: expected once in each conversation after an upgrade that changed the assistant's instructions or tools; otherwise a bug, since stored conversations must only grow",
   model_binding_mismatch: 'another model wrote it (a fallback answer or a model change)',
   organization_binding_mismatch: 'it was written under another Anthropic organization (the API key was replaced by one of another account)',
   end_user_binding_mismatch: 'it was written for another end user',

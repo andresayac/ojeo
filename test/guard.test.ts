@@ -3,7 +3,7 @@ import type { AddressInfo } from 'node:net';
 import { describe, expect, it } from 'vitest';
 import { createClickHouseConnector } from '../src/connectors/clickhouse.js';
 import { Gate } from '../src/connectors/pool.js';
-import { checkParsedQuery, checkReadOnlySql, findPlaceholders, isValueType } from '../src/sql-guard.js';
+import { checkParsedQuery, checkReadOnlySql, findPlaceholders, isValueType, namesOfPattern } from '../src/sql-guard.js';
 import { checkParamDefs, resolveParams } from '../src/params.js';
 
 /** The read-only checks of ClickHouse SQL: what ClickHouse lexes, where tables are read, which parameters carry values. */
@@ -129,8 +129,7 @@ describe('tables only from the team databases', () => {
   ])('refuses %s', (sql, message) => refused(sql, message));
 
   it.each([
-    "SELECT * FROM merge('other_db', '.*')",
-    "SELECT * FROM merge(REGEXP('.*'), '.*')",
+    "SELECT * FROM merge('orders')",
     'SELECT * FROM loop(sales_db.orders)',
     "SELECT * FROM mergeTreeIndex(sales_db, orders)",
     "SELECT * FROM dictionary('d')",
@@ -143,6 +142,47 @@ describe('tables only from the team databases', () => {
     "SELECT * FROM format(JSONEachRow, '{}')",
     "SELECT * FROM NULL('a UInt8')",
   ])('refuses the table function in %s', (sql) => refused(sql, /is not allowed/));
+
+  describe('merge(), which reads tables of several databases at once', () => {
+    const TEAM = ['north_sales', 'south_sales', 'sales_db'];
+    const mergeOk = (sql: string) => expect(() => checkReadOnlySql(sql, TEAM), sql).not.toThrow();
+    const mergeRefused = (sql: string, message: RegExp) => expect(() => checkReadOnlySql(sql, TEAM), sql).toThrow(message);
+
+    it.each([
+      "SELECT count() FROM merge(REGEXP('^(north|south)_sales$'), '^orders$') AS o WHERE o.day >= {from:Date}",
+      "SELECT * FROM merge(REGEXP('^(?:north|south)_sales$'), 'orders')",
+      "SELECT * FROM merge('sales_db', '^orders_20')",
+      "SELECT * FROM merge(REGEXP('^sales_db$'), 'orders')",
+      "SELECT a.id FROM sales_db.x AS a JOIN merge(REGEXP('^(north|south)_sales$'), 'orders') AS b ON a.id = b.id",
+      "SELECT * FROM (SELECT id FROM merge(REGEXP('^(north|south)_sales$'), 'leads')) WHERE id IN (SELECT id FROM merge('sales_db', 'orders'))",
+    ])('allows %s: it names only the team’s databases', (sql) => mergeOk(sql));
+
+    it.each([
+      ["SELECT * FROM merge(REGEXP('^(north|south|east)_sales$'), 'orders')", /"east_sales" is not one of them/],
+      ["SELECT * FROM merge('other_db', '.*')", /"other_db" is not one of them/],
+      ["SELECT * FROM merge(REGEXP('.*'), '.*')", /the pattern must list them/],
+      ["SELECT * FROM merge(REGEXP('_sales$'), 'orders')", /the pattern must list them/],
+      ["SELECT * FROM merge(REGEXP('^(north|south)_sales'), 'orders')", /the pattern must list them/],
+      ["SELECT * FROM merge(REGEXP('^(north|.*)_sales$'), 'orders')", /the pattern must list them/],
+      ["SELECT * FROM merge(REGEXP('^[a-z]+_sales$'), 'orders')", /the pattern must list them/],
+      ["SELECT * FROM merge(REGEXP('^system$'), 'tables')", /Reading system is not allowed/],
+      ["SELECT * FROM merge(currentDatabase(), 'orders')", /merge\(\) is not allowed/],
+      ["SELECT * FROM merge('north_sales', 'orders', 'x')", /merge\(\) is not allowed/],
+      ["SELECT * FROM merge('north\\_sales', 'orders')", /merge\(\) is not allowed/],
+      ["SELECT * FROM merge(REGEXP({p:String}), 'orders')", /merge\(\) is not allowed/],
+      ["SELECT merge('north_sales', 'orders')", /merge\(\) is not allowed/],
+      ["SELECT * FROM sales_db.x WHERE 1 IN merge('north_sales', 'orders')", /merge\(\) is not allowed/],
+    ])('refuses %s', (sql, message) => mergeRefused(sql, message));
+
+    it('reads a pattern as the closed list of names it matches, or not at all', () => {
+      expect(namesOfPattern('^(a|b)_x_(1|2)$')).toEqual(['a_x_1', 'a_x_2', 'b_x_1', 'b_x_2']);
+      expect(namesOfPattern('^sales$')).toEqual(['sales']);
+      expect(namesOfPattern('^(?:a|a)$')).toEqual(['a']);
+      for (const open of ['sales', '^sales', 'sales$', '^(a|)$', '^(a|b$', '^a.b$', '^a\\_b$', '^(a|(b))$', '^a*$', '^$']) expect(namesOfPattern(open), open).toBeNull();
+      // A list too long to be one a person wrote.
+      expect(namesOfPattern(`^(${'a|'.repeat(10)}a)(${'b|'.repeat(10)}b)(${'c|'.repeat(10)}c)$`)).toBeNull();
+    });
+  });
 
   it.each([
     ["SELECT dictGet('other_db.d', 'name', 1)", /"other_db" is not one of them/],
@@ -310,6 +350,34 @@ ${inner}`;
         Literal '.*'`),
         ),
         DBS,
+      ),
+    ).toThrow(/"other_db" is not one of them/);
+    // merge() reading the team's databases by a closed list of names passes; a wildcard does not.
+    const merged = (pattern: string) =>
+      ast(
+        select(`   TablesInSelectQuery (children 1)
+    TablesInSelectQueryElement (children 1)
+     TableExpression (children 1)
+      Function merge (alias o) (children 1)
+       ExpressionList (children 2)
+        Function REGEXP (children 1)
+         ExpressionList (children 1)
+          Literal '${pattern}'
+        Literal '^orders$'`),
+      );
+    expect(() => checkParsedQuery(merged('^(north|south)_sales$'), ['north_sales', 'south_sales'])).not.toThrow();
+    expect(() => checkParsedQuery(merged('^(north|south|east)_sales$'), ['north_sales', 'south_sales'])).toThrow(/"east_sales" is not one of them/);
+    expect(() => checkParsedQuery(merged('.*_sales'), ['north_sales', 'south_sales'])).toThrow(/the pattern must list them/);
+    // Anywhere but read as a table, merge() is refused as before.
+    expect(() =>
+      checkParsedQuery(
+        ast(
+          select(`   Function merge (children 1)
+    ExpressionList (children 2)
+     Literal 'north_sales'
+     Literal 'orders'`),
+        ),
+        ['north_sales'],
       ),
     ).toThrow(/merge\(\) is not allowed/);
     expect(() =>

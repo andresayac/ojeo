@@ -23,6 +23,59 @@ export const TABLE_FUNCTIONS = new Set(['numbers', 'numbers_mt', 'zeros', 'zeros
 const EXTERNAL_FN =
   /^(url|urlcluster|s3|s3cluster|gcs|file|filecluster|hdfs|hdfscluster|remote|remotesecure|cluster|clusterallreplicas|mysql|postgresql|mongodb|redis|sqlite|jdbc|odbc|executable|input|azureblobstorage\w*|iceberg\w*|deltalake\w*|hudi\w*|dictionary|merge|loop|mergetreeindex|mergetreeprojection|oss|cosn|hive|paimon\w*|arrowflight|ytsaurus|catboostevaluate|hascolumnintable)$/;
 
+/** Names a merge() pattern may list: a database name has nothing that a regular expression reads otherwise. */
+const PLAIN_NAME = /^[A-Za-z0-9_]+$/;
+/** More databases than this behind one merge() is not a list the platform checks. */
+const MAX_MERGE_DATABASES = 100;
+
+/**
+ * The databases a ClickHouse merge() database pattern matches, when it is a
+ * closed list of names: '^sales$', '^(north|south)_sales$',
+ * '^(?:north|south)$'. null for any other pattern (a wildcard, a class, a
+ * repeat), whose databases cannot be known before the query runs.
+ */
+export function namesOfPattern(pattern: string): string[] | null {
+  if (!pattern.startsWith('^') || !pattern.endsWith('$')) return null;
+  const body = pattern.slice(1, -1);
+  let names = [''];
+  for (let i = 0; i < body.length; ) {
+    const c = body[i]!;
+    if (PLAIN_NAME.test(c)) {
+      names = names.map((n) => n + c);
+      i += 1;
+      continue;
+    }
+    if (c !== '(') return null;
+    const start = body.startsWith('?:', i + 1) ? i + 3 : i + 1;
+    const end = body.indexOf(')', start);
+    if (end < 0) return null;
+    const alternatives = body.slice(start, end).split('|');
+    if (!alternatives.every((a) => PLAIN_NAME.test(a))) return null;
+    names = names.flatMap((n) => alternatives.map((a) => n + a));
+    if (names.length > MAX_MERGE_DATABASES) return null;
+    i = end + 1;
+  }
+  return names[0] ? [...new Set(names)] : null;
+}
+
+/**
+ * Checks the databases a merge() reads, named as 'database' or as
+ * REGEXP('^(a|b)$'): each must be one of the team's. A pattern that is not a
+ * closed list of names is refused, since it could match any database.
+ */
+function checkMergeDatabases(first: { name: string } | { pattern: string }, databases: readonly string[]): void {
+  const names = 'name' in first ? [first.name] : namesOfPattern(first.pattern);
+  if (!names) {
+    throw refuse(
+      `merge() reads the databases its pattern matches, so the pattern must list them: REGEXP('^(${databases.slice(0, 2).join('|') || 'db_a|db_b'})$'), or one database by name. Wildcards are not allowed: they could reach databases this team cannot read.`,
+    );
+  }
+  for (const db of names) {
+    if (SYSTEM_DATABASES.has(db.toLowerCase())) throw refuse(`Reading ${db} is not allowed. Use the list_tables and describe_table tools to explore the schema.`);
+    if (!databases.includes(db)) throw notTeamDatabase(db, databases);
+  }
+}
+
 /** System tables that only make rows. */
 const SYSTEM_TABLES = new Set(['one', 'numbers', 'numbers_mt', 'zeros', 'zeros_mt']);
 const SYSTEM_DATABASES = new Set(['system', 'information_schema']);
@@ -653,6 +706,8 @@ class ClickHouseCheck {
   readonly #tablePositions = new Set<number>();
   /** Opening parentheses that belong to a table. */
   readonly #tableParens = new Set<number>();
+  /** Tokens where a merge() read as a table starts, its databases checked. */
+  readonly #merges = new Set<number>();
   /** "IN x.y": a table, unless x names a table of the query in scope (then y is its column). */
   readonly #inNames: { db: string; table: string; frame: Frame }[] = [];
 
@@ -808,6 +863,12 @@ class ClickHouseCheck {
     }
     if (isSymbol(t[j + 1], '(')) {
       const fn = tok.value.toLowerCase();
+      // ClickHouse's merge() reads tables of several databases at once: allowed when it names only the team's.
+      if (fn === 'merge' && this.#r.clickhouse && this.#merge(j)) {
+        this.#merges.add(j);
+        this.#tableParens.add(j + 1);
+        return j + 1;
+      }
       if (!this.#r.tableFunctions.has(fn)) {
         throw refuse(
           `The table function ${tok.value}() is not allowed: queries may only read the databases of this connection. Table functions that only make rows are allowed: ${this.#r.tableFunctionList}.`,
@@ -955,11 +1016,36 @@ class ClickHouseCheck {
     }
   }
 
+  /**
+   * merge(first, 'tables') at token j, read as a table: true when its
+   * databases were checked, false when it has another shape (refused as any
+   * other table function). first is 'database' or REGEXP('^(a|b)$'); strings
+   * with escapes are not read here.
+   */
+  #merge(j: number): boolean {
+    const t = this.#t;
+    const plain = (k: number) => t[k]?.kind === 'string' && !t[k]!.text.includes('\\');
+    let k = j + 2;
+    let first: { name: string } | { pattern: string };
+    if (plain(k)) {
+      first = { name: t[k]!.value };
+      k += 1;
+    } else if (isWord(t[k], 'REGEXP') && isSymbol(t[k + 1], '(') && plain(k + 2) && isSymbol(t[k + 3], ')')) {
+      first = { pattern: t[k + 2]!.value };
+      k += 4;
+    } else return false;
+    if (!isSymbol(t[k], ',') || !plain(k + 1) || !isSymbol(t[k + 2], ')')) return false;
+    checkMergeDatabases(first, this.#databases);
+    return true;
+  }
+
   /** A function call at token i: external functions are refused; dictGet and joinGet must name a team's database. */
   #functionCall(i: number): void {
     const t = this.#t;
     const fn = t[i]!.value;
     const lower = fn.toLowerCase();
+    // A merge() read as a table, whose databases #merge checked.
+    if (this.#merges.has(i)) return;
     if (this.#r.externalFn.test(lower)) {
       throw refuse(`The function ${fn}() is not allowed: queries may only read the databases of this connection.`);
     }
@@ -1198,6 +1284,8 @@ export function checkParsedQuery(lines: readonly string[], databases: readonly s
     const m = /^'([^']*)'$/.exec(n.detail);
     return m?.[1];
   };
+  /** merge() calls read as tables whose databases were checked (the tree is walked parents first). */
+  const merges = new Set<Node>();
 
   for (const n of all) {
     switch (n.type) {
@@ -1214,14 +1302,28 @@ export function checkParsedQuery(lines: readonly string[], databases: readonly s
       }
       case 'TableExpression':
         for (const c of n.children) {
-          if (c.type === 'Function' && !TABLE_FUNCTIONS.has(c.detail.toLowerCase())) {
+          if (c.type !== 'Function') continue;
+          // merge('database', 'tables') or merge(REGEXP('^(a|b)$'), 'tables'): the databases are checked.
+          if (c.detail.toLowerCase() === 'merge') {
+            const args = c.children.find((x) => x.type === 'ExpressionList')?.children ?? [];
+            const [db, tables] = args;
+            const regexp = db?.type === 'Function' && db.detail.toLowerCase() === 'regexp' ? db.children.find((x) => x.type === 'ExpressionList')?.children ?? [] : null;
+            const pattern = regexp?.length === 1 ? literal(regexp[0]) : undefined;
+            const name = db?.type === 'Literal' ? literal(db) : undefined;
+            if (args.length === 2 && literal(tables) !== undefined && (name !== undefined || pattern !== undefined)) {
+              checkMergeDatabases(name !== undefined ? { name } : { pattern: pattern! }, databases);
+              merges.add(c);
+              continue;
+            }
+          }
+          if (!TABLE_FUNCTIONS.has(c.detail.toLowerCase())) {
             throw refuse(`The table function ${c.detail}() is not allowed: queries may only read the databases of this connection.`);
           }
         }
         break;
       case 'Function': {
         const fn = n.detail.toLowerCase();
-        if (EXTERNAL_FN.test(fn)) throw refuse(`The function ${n.detail}() is not allowed: queries may only read the databases of this connection.`);
+        if (EXTERNAL_FN.test(fn) && !merges.has(n)) throw refuse(`The function ${n.detail}() is not allowed: queries may only read the databases of this connection.`);
         const args = n.children.find((c) => c.type === 'ExpressionList')?.children ?? [];
         if (NAMED_OBJECT_FN.test(fn)) {
           const first = args[0];

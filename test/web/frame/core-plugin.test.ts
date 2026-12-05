@@ -509,7 +509,6 @@ describe('pt-table', () => {
   it('says clearly which attribute is wrong instead of drawing a blank', () => {
     const error = (attrs: string) => failure(show(`<pt-table data="camp" ${attrs}></pt-table>`, { camp }));
     expect(error('formats="spend"')).toBe('formats: "spend" is not valid. Write pairs separated by a colon, e.g. revenue:money.');
-    expect(error('formats="nope:num"')).toBe('formats: "nope" is not a column of the data source.');
     expect(error('formats="spend:zzz"')).toBe('formats: "zzz" is not a format.');
     expect(error('formats="spend:money:currency"')).toBe('formats: "currency" is not a column of the data source.');
     expect(error('details="campaign:nope"')).toBe('details: "nope" is not a column of the data source.');
@@ -517,6 +516,12 @@ describe('pt-table', () => {
     expect(error('compare="spend:spend_prev:sideways"')).toMatch(/^compare: "spend:spend_prev:sideways" is not valid/);
     expect(error('compare="spend"')).toMatch(/^compare: "spend" is not valid/);
     expect(error('drill="x" drill-row="nope"')).toBe('drill-row: "nope" is not a column of the data source.');
+  });
+
+  it('leaves alone a format for a column its data does not have: tables often share one list of formats', () => {
+    const el = show('<pt-table data="camp" columns="campaign,spend" formats="spend:dec2, impressions:int, share:pct"></pt-table>', { camp });
+    expect(el.querySelector('.pt-error')).toBeNull();
+    expect(el.querySelectorAll('tbody tr').length).toBeGreaterThan(0);
   });
 
   it('marks each cell as a data point a person can select', () => {
