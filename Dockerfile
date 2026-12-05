@@ -13,11 +13,21 @@ RUN pnpm run build
 
 # slim, not alpine: the file store (DuckDB) ships native binaries built for glibc.
 FROM node:24-slim
+# Chromium prints dashboards as PDF for scheduled deliveries, with fonts for the
+# symbols pages use (▲ ▼ ⚠ ✓). --build-arg PDF=false leaves it out (a smaller
+# image; deliveries then go without the PDF).
+ARG PDF=true
+RUN if [ "$PDF" = "true" ]; then \
+      apt-get update \
+      && apt-get install -y --no-install-recommends chromium fonts-dejavu-core fonts-liberation \
+      && rm -rf /var/lib/apt/lists/*; \
+    fi
 ENV NODE_ENV=production \
     HOST=0.0.0.0 \
     PORT=4000 \
     PLUGINS_DIR=/app/plugins \
-    DATA_DIR=/app/data
+    DATA_DIR=/app/data \
+    PDF_BROWSER=/usr/bin/chromium
 WORKDIR /app
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 RUN npm install -g pnpm@12.9.1 \

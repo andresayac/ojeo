@@ -8,7 +8,8 @@ import { openRuntime } from '../src/runtime.js';
 import { SAMPLE_DASHBOARD } from '../src/sample.js';
 import type { ModelCall } from '../src/ai/agent.js';
 import { SCRIPTED } from './scripted.js';
-import type { Mailer } from '../src/mail.js';
+import type { Mailer, MailMessage } from '../src/mail.js';
+import { createPdfRenderer } from '../src/pdf.js';
 
 /**
  * The platform as the end-to-end suite runs it: the same start as src/main.ts
@@ -17,7 +18,8 @@ import type { Mailer } from '../src/mail.js';
  * script instead of the API, so a turn costs nothing and always goes the same
  * way. Any key is accepted. Email (scheduled deliveries) is not sent: each
  * message is added as a line of JSON to the file E2E_OUTBOX names, for the
- * tests to read.
+ * tests to read, with files in base64. PDF files are printed as in
+ * production, with Playwright's Chromium.
  *
  * It stops cleanly when its standard input closes, so the suite can end it the
  * same way on every system.
@@ -51,13 +53,17 @@ const scriptedModel: ModelCall = async (params, on) => {
   } as unknown as BetaMessage;
 };
 
-/** Keeps each email in the outbox file instead of sending it. */
+/** Keeps each email in the outbox file instead of sending it; files as base64. */
 const outbox = process.env['E2E_OUTBOX'];
-const mailer: Mailer | undefined = outbox ? { send: async (m) => appendFileSync(outbox, `${JSON.stringify(m)}
-`) } : undefined;
+const kept = (m: MailMessage) => ({
+  ...m,
+  attachments: (m.attachments ?? []).map((a) => ({ ...a, content: typeof a.content === 'string' ? a.content : a.content.toString('base64'), base64: typeof a.content !== 'string' })),
+});
+const mailer: Mailer | undefined = outbox ? { send: async (m) => appendFileSync(outbox, `${JSON.stringify(kept(m))}\n`) } : undefined;
 
 const config = loadConfig();
 const runtime = await openRuntime(config);
+const pdf = mailer && config.pdfBrowser ? createPdfRenderer(runtime.plugins, config.pdfBrowser) : undefined;
 const startup = await ensureInstallationAdmin(runtime.db, { admin: config.admin, publicUrl: config.publicUrl, mail: { locale: config.locale, timeZone: config.timeZone } });
 const { app, close } = createApp(
   {
@@ -70,7 +76,7 @@ const { app, close } = createApp(
     currency: config.currency,
     locale: config.locale,
   },
-  { host: config.host, locale: config.locale, mailer, ai: { model: () => scriptedModel, checkKey: async () => ({ ok: true }) } },
+  { host: config.host, locale: config.locale, mailer, pdf, ai: { model: () => scriptedModel, checkKey: async () => ({ ok: true }) } },
 );
 
 const server = serve({ fetch: app.fetch, hostname: config.host, port: config.port }, (info) => {
@@ -87,6 +93,7 @@ async function stop() {
   server.close();
   try {
     await close();
+    await pdf?.close();
     await runtime.close();
   } catch (err) {
     console.error('Error while stopping:', err);

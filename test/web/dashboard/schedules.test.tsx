@@ -21,6 +21,7 @@ const schedule = (over: Partial<Schedule> = {}): Schedule => ({
   hour: 8,
   filters: { period: 'last_7_days' },
   attach_csv: true,
+  attach_pdf: false,
   paused: false,
   recipients: [
     { email: 'ana@demo.com', name: 'Ana' },
@@ -38,6 +39,7 @@ const schedule = (over: Partial<Schedule> = {}): Schedule => ({
 
 const page = (over: Partial<DashboardSchedules> = {}): DashboardSchedules => ({
   mail: true,
+  pdf: true,
   published: true,
   time_zone: 'Europe/Madrid',
   can_create: true,
@@ -69,12 +71,12 @@ describe('SchedulePanel', () => {
     expect(screen.queryByRole('button', { name: t('schedule.add') })).toBeNull();
   });
 
-  it('schedules a delivery: when, the period, who gets it and the CSV', async () => {
+  it('schedules a delivery: when, the period, who gets it, the PDF and the CSV', async () => {
     let current = page();
     const server = fakeServer({
       'GET /api/dashboards/sales/schedules': () => current,
       'POST /api/dashboards/sales/schedules': () => {
-        current = page({ schedules: [schedule()] });
+        current = page({ schedules: [schedule({ attach_pdf: true })] });
         return current.schedules[0];
       },
     });
@@ -87,6 +89,8 @@ describe('SchedulePanel', () => {
     expect(screen.getByText(t('schedule.form.timeZone', { zone: 'Europe/Madrid' }))).toBeTruthy();
     await user.selectOptions(screen.getByRole('combobox', { name: 'Period' }), 'last_7_days');
     await user.click(screen.getByRole('checkbox', { name: /Luis/ }));
+    expect(screen.getByText(t('schedule.form.pdfHint'))).toBeTruthy();
+    await user.click(screen.getByRole('checkbox', { name: t('schedule.form.pdf') }));
     await user.click(screen.getByRole('checkbox', { name: t('schedule.form.csv') }));
     await user.click(screen.getByRole('button', { name: t('schedule.form.create') }));
     await screen.findByText(t('schedule.saved'));
@@ -98,11 +102,35 @@ describe('SchedulePanel', () => {
       filters: { period: 'last_7_days' },
       recipients: ['ana@demo.com', 'luis@demo.com'],
       attach_csv: true,
+      attach_pdf: true,
     });
     const item = screen.getByRole('listitem');
     expect(item.textContent).toContain(t('schedule.when.weekly', { day: 'Monday', at: '08:00' }));
     expect(item.textContent).toContain(t('filter.last_7_days'));
     expect(item.textContent).toContain(t('schedule.to', { names: 'Ana, Luis' }));
+    expect(item.textContent).toContain(t('schedule.withPdfCsv'));
+  });
+
+  it('offers no PDF where the server cannot make one, and says when one went without it', async () => {
+    const sent = schedule({ attach_pdf: true, last_status: 'sent', last_error: 'pdf_failed', last_run_at: '2026-11-30T07:00:00Z' });
+    fakeServer({
+      'GET /api/dashboards/sales/schedules': () => page({ pdf: false, schedules: [sent] }),
+      'POST /api/schedules/00000000-0000-4000-8000-000000000001/test': () => ({ sent: true, to: 'ana@demo.com', pdf_failed: true }),
+    });
+    show();
+    const user = userEvent.setup({ delay: null });
+    // It went out, without the PDF: both are said.
+    await screen.findByText(t('schedule.error.pdf_failed'));
+    expect(screen.getByRole('listitem').textContent).toContain(t('schedule.withPdfCsv'));
+    await user.click(screen.getByRole('button', { name: t('schedule.test') }));
+    await screen.findByText(t('schedule.testSentNoPdf'));
+    // A delivery that has the PDF can drop it; a new one cannot ask for it.
+    await user.click(screen.getByRole('button', { name: t('schedule.edit') }));
+    expect((screen.getByRole('checkbox', { name: t('schedule.form.pdf') }) as HTMLInputElement).disabled).toBe(false);
+    await user.click(screen.getByRole('button', { name: t('schedule.form.cancel') }));
+    await user.click(screen.getByRole('button', { name: t('schedule.add') }));
+    expect((screen.getByRole('checkbox', { name: t('schedule.form.pdf') }) as HTMLInputElement).disabled).toBe(true);
+    expect(screen.getByText(t('schedule.form.pdfOff'))).toBeTruthy();
   });
 
   it('asks for at least one person', async () => {

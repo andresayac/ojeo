@@ -337,4 +337,10 @@ details[open] > summary { margin-bottom: 8px; }
     --neutral: #b9b7af;
     color-scheme: light;
   }
+  /* Printed on its own (the PDF of a scheduled delivery), the page runs over as many
+     sheets as it needs, and a block that fits on one sheet is not cut in two. */
+  html, html.pt-scroll { overflow: visible; }
+  .pt-block { break-inside: avoid; }
+  /* A table's search box and download button do nothing on paper. */
+  .pt-table-tools { display: none; }
 }

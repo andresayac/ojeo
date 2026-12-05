@@ -1,4 +1,4 @@
-import type { MailLocale, MailMessage } from '../mail.js';
+import type { MailAttachment, MailLocale, MailMessage } from '../mail.js';
 import type { DatePreset, DateRange } from '../shared/template.js';
 import type { Figure } from './figures.js';
 import type { When } from './when.js';
@@ -7,7 +7,8 @@ import type { When } from './when.js';
  * The email of a scheduled delivery: the dashboard's title, the period its
  * figures cover, the key figures with their change, a button that opens the
  * dashboard with the same filters, and why the person gets it. Plain text for
- * every client, and the same laid out in HTML with inline styles.
+ * every client, and the same laid out in HTML with inline styles. The
+ * dashboard itself may go with it as a PDF, and its data as CSV.
  */
 
 export interface Delivery {
@@ -25,7 +26,7 @@ export interface Delivery {
   timeZone: string;
   /** Data sources that could not be read. */
   failedSources: number;
-  attachments: { filename: string; content: string; contentType: string }[];
+  attachments: MailAttachment[];
   /** A test sent to the person who asked for it. */
   test: boolean;
 }
@@ -48,7 +49,8 @@ const TEXT = {
     first: 'over the period',
     noFigures: 'This dashboard has no key figures to show here. Open it to see its charts and tables.',
     someFailed: (n: number) => `${n === 1 ? 'One data source' : `${n} data sources`} could not be read. Open the dashboard to see what happened.`,
-    attached: 'The data is attached as CSV.',
+    attached: { csv: 'The data is attached as CSV.', pdf: 'The dashboard is attached as PDF.', both: 'The dashboard is attached as PDF, and its data as CSV.' },
+    tab: (label: string) => `Tab: ${label}`,
     why: (who: string, team: string, when: string) => `${when}, because ${who} scheduled it in ${team}. To change or stop it, open the dashboard and go to Share.`,
     test: 'This is a test you asked for: the scheduled delivery goes to the people chosen, at its time.',
     testSubject: 'Test',
@@ -62,7 +64,8 @@ const TEXT = {
     first: 'en el periodo',
     noFigures: 'Este tablero no tiene cifras clave que mostrar aquí. Ábrelo para ver sus gráficos y tablas.',
     someFailed: (n: number) => `${n === 1 ? 'Una fuente de datos no se pudo leer' : `${n} fuentes de datos no se pudieron leer`}. Abre el tablero para ver qué pasó.`,
-    attached: 'Los datos van adjuntos en CSV.',
+    attached: { csv: 'Los datos van adjuntos en CSV.', pdf: 'El tablero va adjunto en PDF.', both: 'El tablero va adjunto en PDF, y sus datos en CSV.' },
+    tab: (label: string) => `Pestaña: ${label}`,
     why: (who: string, team: string, when: string) => `${when}, porque ${who} lo programó en ${team}. Para cambiarlo o detenerlo, abre el tablero y ve a Compartir.`,
     test: 'Es una prueba que pediste: el envío programado llega a las personas elegidas, a su hora.',
     testSubject: 'Prueba',
@@ -127,6 +130,27 @@ function moment(date: Date, l: MailLocale, timeZone: string): string {
   }
 }
 
+/** What goes with the email, in words: the dashboard as PDF, its data as CSV, or both. */
+function attachedText(attachments: MailAttachment[], lang: Lang): string {
+  const pdf = attachments.some((a) => a.contentType === 'application/pdf');
+  const csv = attachments.some((a) => a.contentType.startsWith('text/csv'));
+  const said = TEXT[lang].attached;
+  return pdf && csv ? said.both : pdf ? said.pdf : csv ? said.csv : '';
+}
+
+/**
+ * What the PDF of a delivery says around the dashboard: its title and the
+ * lines above it (the period, the tab, when the data is from), and the small
+ * print at the foot of each sheet.
+ */
+export function pdfText(d: Pick<Delivery, 'title' | 'team' | 'periods' | 'loadedAt' | 'timeZone'>, l: MailLocale, tab?: string): { heading: { title: string; lines: string[] }; footer: string } {
+  const T = TEXT[langOf(l)];
+  const lines = d.periods.map((p) => (d.periods.length > 1 ? `${p.label}: ` : '') + periodText(p, l));
+  if (tab) lines.push(T.tab(tab));
+  lines.push(`${T.asOf} ${moment(d.loadedAt, l, d.timeZone)}`);
+  return { heading: { title: d.title, lines }, footer: `${d.title} · ${d.team}` };
+}
+
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
 const TONE = { good: '#047857', bad: '#b45309', flat: '#6b7280' } as const;
@@ -140,6 +164,7 @@ export function deliveryMail(d: Delivery, l: MailLocale): MailMessage {
   const shown = (f: Figure) => (f.failed ? T.failed : f.mixed ? T.mixed : f.value);
   const changeText = (f: Figure) => (f.change ? `${f.change.text}${f.change.tone === 'good' ? ' ✓' : f.change.tone === 'bad' ? ' ⚠' : ''} ${f.change.against === 'first' ? T.first : T.previous}` : '');
   const why = T.why(d.scheduledBy, d.team, describeWhen(d.when, d.timeZone, l));
+  const attached = attachedText(d.attachments, lang);
 
   const text = [
     d.title,
@@ -148,7 +173,7 @@ export function deliveryMail(d: Delivery, l: MailLocale): MailMessage {
     '',
     ...(d.figures.length ? d.figures.map((f) => `${f.label}: ${shown(f)}${f.change ? ` (${changeText(f)})` : ''}`) : [T.noFigures]),
     ...(d.failedSources ? ['', T.someFailed(d.failedSources)] : []),
-    ...(d.attachments.length ? ['', T.attached] : []),
+    ...(attached ? ['', attached] : []),
     '',
     `${T.open}: ${d.url}`,
     '',
@@ -184,7 +209,7 @@ ${periods.map((p) => `<p style="margin:0;font-size:14px;color:#374151;">${esc(p)
 <tr><td style="padding:12px 20px;">
 ${d.figures.length ? `<table role="presentation" width="100%" cellpadding="0" cellspacing="6">${rows.join('\n')}</table>` : `<p style="margin:0 4px;font-size:14px;color:#374151;">${esc(T.noFigures)}</p>`}
 ${d.failedSources ? `<p style="margin:12px 4px 0;font-size:13px;color:#b45309;">⚠ ${esc(T.someFailed(d.failedSources))}</p>` : ''}
-${d.attachments.length ? `<p style="margin:12px 4px 0;font-size:13px;color:#374151;">${esc(T.attached)}</p>` : ''}
+${attached ? `<p style="margin:12px 4px 0;font-size:13px;color:#374151;">${esc(attached)}</p>` : ''}
 </td></tr>
 <tr><td style="padding:8px 24px 24px;">
 <a href="${esc(d.url)}" style="display:inline-block;padding:10px 16px;background:#047857;color:#ffffff;text-decoration:none;border-radius:6px;font-size:14px;font-weight:600;">${esc(T.open)}</a>

@@ -25,6 +25,7 @@ import { clientAddress } from '../limiter.js';
 import type { checkApiKey } from '../ai/agent.js';
 import type { checkOpenAiKey } from '../ai/openai-compatible.js';
 import type { McpServices } from '../mcp.js';
+import type { PdfRenderer } from '../pdf.js';
 import { adminRoutes } from './admin-api.js';
 import { chatRoutes, type ChatApiOptions } from './chat-api.js';
 import { filesRoutes } from './files-api.js';
@@ -53,6 +54,8 @@ export interface ApiOptions {
   publicUrl: string;
   locale: string;
   mailer?: Mailer | undefined;
+  /** Prints dashboards as PDF for scheduled deliveries. */
+  pdf?: PdfRenderer | undefined;
   /** The assistant's model client and key check; tests replace them. */
   ai?: (ChatApiOptions & { checkKey?: typeof checkApiKey | undefined; checkOpenAiKey?: typeof checkOpenAiKey | undefined }) | undefined;
   /** Reverse proxies in front of the platform (TRUST_PROXY): where a visitor's address is read. */
@@ -813,15 +816,27 @@ export function apiRoutes(root: Hono, services: McpServices, options: ApiOptions
 
   // ---- scheduled delivery by email ----------------------------------------
 
-  const schedulesOf = (who: Principal) => new Schedules(services, who, options.mailer);
+  const schedulesOf = (who: Principal) => new Schedules(services, who, options.mailer, options.pdf);
   /** What a delivery says in the activity log: when it goes, to how many, with which filters. */
-  const scheduleDetails = (s: { frequency: string; weekday: number | null; month_day: number | null; hour: number; filters: unknown; recipients: unknown[]; paused: boolean }) => ({
+  const scheduleDetails = (s: {
+    frequency: string;
+    weekday: number | null;
+    month_day: number | null;
+    hour: number;
+    filters: unknown;
+    recipients: unknown[];
+    attach_pdf: boolean;
+    attach_csv: boolean;
+    paused: boolean;
+  }) => ({
     frequency: s.frequency,
     ...(s.weekday ? { weekday: s.weekday } : {}),
     ...(s.month_day ? { month_day: s.month_day } : {}),
     hour: s.hour,
     filters: s.filters,
     recipients: s.recipients.length,
+    // Files with the team's data that leave the platform by email.
+    ...(s.attach_pdf || s.attach_csv ? { attachments: [...(s.attach_pdf ? ['pdf'] : []), ...(s.attach_csv ? ['csv'] : [])] } : {}),
     paused: s.paused,
   });
   const scheduleAudit = async (who: Principal, action: string, target: string, details: Record<string, unknown>) =>

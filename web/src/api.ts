@@ -310,7 +310,7 @@ export interface DashboardAccess {
 export type Frequency = 'daily' | 'weekdays' | 'weekly' | 'monthly';
 
 /** Why a delivery's last run failed. */
-export type ScheduleError = 'owner_left' | 'no_access' | 'unpublished' | 'no_recipients' | 'send_failed' | 'data_failed';
+export type ScheduleError = 'owner_left' | 'no_access' | 'unpublished' | 'no_recipients' | 'send_failed' | 'data_failed' | 'pdf_failed';
 
 /** A scheduled delivery of a dashboard by email. */
 export interface Schedule {
@@ -324,6 +324,8 @@ export interface Schedule {
   hour: number;
   filters: Record<string, string | string[]>;
   attach_csv: boolean;
+  /** The dashboard goes printed as a PDF. */
+  attach_pdf: boolean;
   paused: boolean;
   recipients: { email: string; name: string }[];
   created_by: string;
@@ -339,6 +341,8 @@ export interface Schedule {
 export interface DashboardSchedules {
   /** Email is set up in this installation. */
   mail: boolean;
+  /** The server can print the dashboard as a PDF (a browser starts there). */
+  pdf: boolean;
   published: boolean;
   time_zone: string;
   can_create: boolean;
@@ -358,6 +362,7 @@ export interface ScheduleInput {
   filters: Record<string, string | string[]>;
   recipients: string[];
   attach_csv: boolean;
+  attach_pdf: boolean;
 }
 
 /** A dashboard's versions, newest first, and what each changed. */
@@ -1039,7 +1044,8 @@ export const api = {
   updateSchedule: (id: string, input: Partial<ScheduleInput> & { paused?: boolean }) => request<Schedule>('PUT', `/api/schedules/${encodeURIComponent(id)}`, input),
   deleteSchedule: (id: string) => request<{ ok: true }>('DELETE', `/api/schedules/${encodeURIComponent(id)}`),
   /** Sends a delivery now to the person asking only. */
-  testSchedule: (id: string) => request<{ sent: true; to: string }>('POST', `/api/schedules/${encodeURIComponent(id)}/test`),
+  /** pdf_failed: the test went without the PDF, which could not be made. */
+  testSchedule: (id: string) => request<{ sent: true; to: string; pdf_failed?: true }>('POST', `/api/schedules/${encodeURIComponent(id)}/test`),
   tokens: () =>
     request<{ tokens: { prefix: string; name: string; created_at: string; last_used_at: string | null }[] }>('GET', '/api/tokens'),
   createToken: (name: string) => request<{ token: string; prefix: string; mcp_url: string }>('POST', '/api/tokens', { name }),

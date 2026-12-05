@@ -20,6 +20,7 @@ const Env = z.object({
   CURRENCY: z.string().default('USD'),
   SMTP_URL: z.string().optional(),
   MAIL_FROM: z.string().optional(),
+  PDF_BROWSER: z.string().optional(),
   ADMIN_EMAIL: z.string().optional(),
   ADMIN_NAME: z.string().optional(),
   TRUST_PROXY: z.string().optional(),
@@ -47,6 +48,11 @@ export interface Config {
   currency: string;
   /** Outgoing mail for invitations and password recovery. Without it, people get links to copy. */
   mail?: { smtpUrl: string; from: string };
+  /**
+   * The browser that prints dashboards as PDF for scheduled deliveries: a path
+   * to Chrome or Chromium, or Playwright's own Chromium when unset. null: off.
+   */
+  pdfBrowser: { executablePath?: string } | null;
   /** Installation admin to create on start when there is none (Docker installs). */
   admin?: { email: string; name?: string };
   /**
@@ -105,6 +111,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     locale,
     currency: e.CURRENCY,
     trustProxy,
+    pdfBrowser: pdfBrowserOf(e.PDF_BROWSER),
   };
   // Host names the server answers to: compared without port and case.
   const hostName = (h: string) => h.trim().toLowerCase().replace(/^\[(.*)\](:\d+)?$/, '$1').replace(/:\d+$/, '');
@@ -135,6 +142,13 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     config.mail = { smtpUrl: e.SMTP_URL, from: e.MAIL_FROM };
   }
   return config;
+}
+
+/** PDF_BROWSER: "off" turns PDF files off; a path names the browser; unset, Playwright's Chromium is used if installed. */
+function pdfBrowserOf(value: string | undefined): Config['pdfBrowser'] {
+  const v = value?.trim() ?? '';
+  if (v.toLowerCase() === 'off') return null;
+  return v ? { executablePath: v } : {};
 }
 
 function readSecretKey(value: string | undefined, dataDir: string, production: boolean): Buffer {

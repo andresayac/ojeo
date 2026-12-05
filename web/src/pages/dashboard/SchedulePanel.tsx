@@ -29,6 +29,13 @@ function nextText(iso: string, timeZone: string): string {
   return new Intl.DateTimeFormat(currentLanguage(), { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', timeZone }).format(new Date(iso));
 }
 
+/** What goes with a delivery's email: the dashboard as PDF, its data as CSV. */
+function attachedText(s: Pick<Schedule, 'attach_pdf' | 'attach_csv'>): string {
+  if (s.attach_pdf && s.attach_csv) return t('schedule.withPdfCsv');
+  if (s.attach_pdf) return t('schedule.withPdf');
+  return s.attach_csv ? t('schedule.withCsv') : '';
+}
+
 /**
  * Scheduled delivery by email, in the share tab: the dashboard's deliveries
  * (when, to whom, how the last one went) and a form to add or change one. The
@@ -41,7 +48,7 @@ export function SchedulePanel({ name, published, me }: { name: string; published
   const [error, setError] = useState('');
   const [editing, setEditing] = useState<Schedule | 'new' | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
-  const [notice, setNotice] = useState('');
+  const [notice, setNotice] = useState<{ text: string; tone: 'good' | 'warn' } | null>(null);
 
   const load = () =>
     api
@@ -81,13 +88,14 @@ export function SchedulePanel({ name, published, me }: { name: string; published
     );
   }
 
-  const act = async (id: string, work: () => Promise<unknown>, done?: string) => {
+  /** Runs an action on a delivery; what it returns, if anything, is said to the person. */
+  const act = async (id: string, work: () => Promise<unknown>) => {
     setBusy(id);
     setError('');
-    setNotice('');
+    setNotice(null);
     try {
-      await work();
-      if (done) setNotice(done);
+      const said = await work();
+      if (said && typeof said === 'object' && 'text' in said) setNotice(said as { text: string; tone: 'good' | 'warn' });
       await load();
     } catch (err) {
       setError(errorText(err, t('app.error')));
@@ -114,7 +122,7 @@ export function SchedulePanel({ name, published, me }: { name: string; published
             if (editing === 'new') await api.createSchedule(name, input);
             else await api.updateSchedule(editing.id, input);
             setEditing(null);
-            setNotice(t('schedule.saved'));
+            setNotice({ text: t('schedule.saved'), tone: 'good' });
             await load();
           }}
         />
@@ -150,14 +158,15 @@ export function SchedulePanel({ name, published, me }: { name: string; published
                 </span>
                 <span className="muted small">
                   {t('schedule.to', { names: names(s.recipients) })}
-                  {s.attach_csv && ` · ${t('schedule.withCsv')}`}
+                  {attachedText(s) && ` · ${attachedText(s)}`}
                 </span>
                 <span className="muted small">
                   {s.paused ? t('schedule.paused') : s.next_run_at ? t('schedule.next', { when: nextText(s.next_run_at, page.time_zone) }) : ''}
                   {!s.mine && ` · ${t('schedule.by', { name: s.created_by })}`}
                 </span>
                 {s.last_status === 'sent' && s.last_run_at && <span className="muted small">{t('schedule.lastSent', { when: relativeTime(s.last_run_at) })}</span>}
-                {s.last_status === 'failed' && s.last_error && (
+                {/* A delivery that went out may still say what was missing (the PDF, some data). */}
+                {s.last_status !== null && s.last_error && (
                   <span className="schedule-error small">
                     <Icon icon={TriangleAlert} />
                     {t(`schedule.error.${s.last_error}` as MessageKey)}
@@ -165,7 +174,16 @@ export function SchedulePanel({ name, published, me }: { name: string; published
                 )}
               </div>
               <div className="row schedule-actions">
-                <button type="button" className="btn btn-small" disabled={busy !== null || !page.mail} onClick={() => void act(s.id, () => api.testSchedule(s.id), t('schedule.testSent'))}>
+                <button
+                  type="button"
+                  className="btn btn-small"
+                  disabled={busy !== null || !page.mail}
+                  onClick={() =>
+                    void act(s.id, async () =>
+                      (await api.testSchedule(s.id)).pdf_failed ? { text: t('schedule.testSentNoPdf'), tone: 'warn' } : { text: t('schedule.testSent'), tone: 'good' },
+                    )
+                  }
+                >
                   <Icon icon={Mail} />
                   {t('schedule.test')}
                 </button>
@@ -189,8 +207,8 @@ export function SchedulePanel({ name, published, me }: { name: string; published
       )}
       <ErrorText small>{error}</ErrorText>
       {notice && (
-        <Notice tone="good" onClose={() => setNotice('')}>
-          <p>{notice}</p>
+        <Notice tone={notice.tone} onClose={() => setNotice(null)}>
+          <p>{notice.text}</p>
         </Notice>
       )}
       {page.can_create && (
@@ -216,6 +234,7 @@ function ScheduleForm(props: { page: DashboardSchedules; me: string; schedule: S
   );
   const [recipients, setRecipients] = useState<Set<string>>(() => new Set(schedule ? schedule.recipients.map((r) => r.email) : page.audience.some((m) => m.email === me) ? [me] : []));
   const [csv, setCsv] = useState(schedule?.attach_csv ?? false);
+  const [pdf, setPdf] = useState(schedule?.attach_pdf ?? false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
@@ -238,6 +257,7 @@ function ScheduleForm(props: { page: DashboardSchedules; me: string; schedule: S
         filters: { ...kept, ...periods },
         recipients: [...recipients],
         attach_csv: csv,
+        attach_pdf: pdf,
       });
     } catch (err) {
       setError(errorText(err, t('app.error')));
@@ -326,6 +346,14 @@ function ScheduleForm(props: { page: DashboardSchedules; me: string; schedule: S
         </div>
         <span className="muted small">{t('schedule.form.recipientsHint')}</span>
       </fieldset>
+      <div className="stack-tight">
+        {/* Where no PDF can be made, a delivery that has it can still drop it. */}
+        <label className="check">
+          <input type="checkbox" checked={pdf} disabled={!page.pdf && !pdf} onChange={(e) => setPdf(e.target.checked)} />
+          {t('schedule.form.pdf')}
+        </label>
+        <span className="muted small hint">{page.pdf ? t('schedule.form.pdfHint') : t('schedule.form.pdfOff')}</span>
+      </div>
       <label className="check">
         <input type="checkbox" checked={csv} onChange={(e) => setCsv(e.target.checked)} />
         {t('schedule.form.csv')}

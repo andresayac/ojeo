@@ -3,6 +3,7 @@ import { loadConfig, loadDotEnv } from './config.js';
 import { createApp } from './app.js';
 import { openRuntime } from './runtime.js';
 import { createSmtpMailer } from './mail.js';
+import { createPdfRenderer } from './pdf.js';
 import { ensureInstallationAdmin } from './bootstrap.js';
 import { startHousekeeping } from './housekeeping.js';
 import { startSchedules } from './schedules/service.js';
@@ -12,6 +13,8 @@ loadDotEnv();
 const config = loadConfig();
 const runtime = await openRuntime(config);
 const mailer = config.mail ? createSmtpMailer(config.mail) : undefined;
+// Dashboards printed as PDF go only with scheduled deliveries, so only with email.
+const pdf = mailer && config.pdfBrowser ? createPdfRenderer(runtime.plugins, config.pdfBrowser) : undefined;
 const startup = await ensureInstallationAdmin(runtime.db, {
   admin: config.admin,
   publicUrl: config.publicUrl,
@@ -37,6 +40,7 @@ const { app, close } = createApp(
     trustProxy: config.trustProxy,
     ...(config.allowedHosts ? { allowedHosts: config.allowedHosts } : {}),
     ...(mailer ? { mailer } : {}),
+    ...(pdf ? { pdf } : {}),
   },
 );
 
@@ -62,13 +66,23 @@ const server = serve({ fetch: app.fetch, hostname: config.host, port: config.por
       : 'Email: off (invitation and reset links are shown to copy; no scheduled deliveries)',
   );
   for (const line of startup) console.log(line);
+  // Whether a browser starts is known after trying once; the try does not hold up the server.
+  if (pdf) {
+    void pdf.available().then((ok) =>
+      console.log(
+        ok
+          ? `PDF in deliveries: on (${config.pdfBrowser?.executablePath ?? "Playwright's Chromium"})`
+          : 'PDF in deliveries: off, no browser started. Set PDF_BROWSER to a Chrome or Chromium, or run: npx playwright install chromium',
+      ),
+    );
+  } else if (mailer) console.log('PDF in deliveries: off (PDF_BROWSER=off)');
 });
 
 // Old sessions, used links, ended brakes, assistant turns a stopped process left
 // behind and old query logs are deleted now and once an hour.
 const sweep = startHousekeeping(runtime.db);
 // Scheduled deliveries whose time came are sent, checked every minute.
-const deliveries = mailer ? startSchedules(services, mailer) : undefined;
+const deliveries = mailer ? startSchedules(services, mailer, pdf) : undefined;
 
 let stopping = false;
 async function shutdown() {
@@ -96,6 +110,7 @@ async function shutdown() {
     // on every other process too, instead of when their heartbeat expires.
     await releaseProcessTurns(runtime.db).catch((err: unknown) => console.error('Could not free the running answers:', err));
     await close();
+    await pdf?.close();
     await runtime.close();
   } catch (err) {
     console.error('Error while shutting down:', err);

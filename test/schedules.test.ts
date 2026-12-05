@@ -4,6 +4,7 @@ import { authenticate, type Principal } from '../src/auth.js';
 import { Dashboards } from '../src/dashboards/service.js';
 import type { DashboardDoc } from '../src/dashboards/validate.js';
 import type { Mailer, MailMessage } from '../src/mail.js';
+import { paperFor, type PdfPage, type PdfRenderer } from '../src/pdf.js';
 import { figuresOf } from '../src/schedules/figures.js';
 import { deliveryMail } from '../src/schedules/mail.js';
 import { runDueSchedules, Schedules } from '../src/schedules/service.js';
@@ -177,6 +178,89 @@ describe('a test', () => {
     expect(outbox[0]!.attachments).toEqual([]);
     for (let i = 0; i < 4; i++) await schedules('pablo').test(s.id);
     await expect(schedules('pablo').test(s.id)).rejects.toThrow(/several tests in a row/);
+  });
+});
+
+describe('the dashboard as a PDF', () => {
+  const printed: PdfPage[] = [];
+  let ready = true;
+  let fails = false;
+  /** Stands for the browser (pdf.test.ts prints with a real one): it keeps what it was asked to print. */
+  const browser: PdfRenderer = {
+    available: async () => ready,
+    render: async (page) => {
+      printed.push(page);
+      if (fails) throw new Error('The page could not be drawn');
+      return Buffer.from('%PDF-1.7 printed');
+    },
+    close: async () => undefined,
+  };
+  const printing = (name: string) => new Schedules(world.services, who[name]!, mailer, browser);
+  const withPdf = async () => (await printing('pablo').forDashboard('sales')).schedules.find((x) => x.attach_pdf)!;
+
+  beforeAll(async () => {
+    // Deliveries of the tests above would be due at the same time.
+    await world.db.query('DELETE FROM dashboard_schedules');
+  });
+
+  it('is offered only where a browser starts there, and asked for only there', async () => {
+    expect((await schedules('pablo').forDashboard('sales')).pdf).toBe(false);
+    ready = false;
+    expect((await printing('pablo').forDashboard('sales')).pdf).toBe(false);
+    await expect(printing('pablo').create('sales', { ...weekly, attach_pdf: true })).rejects.toThrow(/cannot make PDF files/);
+    ready = true;
+    expect((await printing('pablo').forDashboard('sales')).pdf).toBe(true);
+  });
+
+  it('is printed once and goes with every email, before the CSV', async () => {
+    const s = await printing('pablo').create('sales', { ...weekly, attach_pdf: true });
+    expect(s).toMatchObject({ attach_pdf: true, attach_csv: true });
+    printed.length = 0;
+    outbox.length = 0;
+    expect(await runDueSchedules(world.services, mailer, at(s.next_run_at), browser)).toEqual({ sent: 1, failed: 0 });
+    expect(printed).toHaveLength(1);
+    const page = printed[0]!;
+    // The published page as the frame draws it, its data with the delivery's period, and words around it.
+    expect(page.html).toContain('<pt-kpi');
+    expect(page.data['sales']).toMatchObject({ truncated: false });
+    expect(page.filters['period']).toMatchObject({ preset: 'last_7_days' });
+    expect(page.heading).toEqual({ title: 'Sales', lines: [expect.stringMatching(/^Last 7 days · /), expect.stringMatching(/^Data as of /)] });
+    expect(page.footer).toBe('Sales · Spain');
+    expect(page.paper).toBe(paperFor(page.locale));
+    expect(outbox.map((m) => m.to).sort()).toEqual(['ana@demo.com', 'luis@demo.com']);
+    for (const m of outbox) {
+      expect(m.attachments!.map((a) => a.contentType)).toEqual(['application/pdf', 'text/csv; charset=utf-8']);
+      expect(m.attachments![0]!.filename).toMatch(/^sales-\d{4}-\d{2}-\d{2}\.pdf$/);
+      expect(m.text).toContain('The dashboard is attached as PDF, and its data as CSV.');
+    }
+    expect(await lastOf(s.id)).toMatchObject({ last_status: 'sent', last_error: null });
+  });
+
+  it('that cannot be made leaves the emails going without it, and says so', async () => {
+    fails = true;
+    const s = await withPdf();
+    outbox.length = 0;
+    expect(await runDueSchedules(world.services, mailer, at(s.next_run_at), browser)).toEqual({ sent: 1, failed: 0 });
+    expect(outbox).toHaveLength(2);
+    expect(outbox[0]!.attachments!.map((a) => a.contentType)).toEqual(['text/csv; charset=utf-8']);
+    expect(outbox[0]!.text).toContain('The data is attached as CSV.');
+    expect(await lastOf(s.id)).toMatchObject({ last_status: 'sent', last_error: 'pdf_failed' });
+    // A test tells the person asking.
+    expect(await printing('ana').test(s.id)).toEqual({ sent: true, to: 'ana@demo.com', pdf_failed: true });
+    fails = false;
+  });
+
+  it('stays asked for when the browser goes, and can be dropped then', async () => {
+    ready = false;
+    const s = await withPdf();
+    const changed = await printing('pablo').update(s.id, { hour: 9 });
+    expect(changed.attach_pdf).toBe(true);
+    // A server with no browser at all sends it without the PDF.
+    expect(await runDueSchedules(world.services, mailer, at(changed.next_run_at))).toEqual({ sent: 1, failed: 0 });
+    expect(await lastOf(s.id)).toMatchObject({ last_status: 'sent', last_error: 'pdf_failed' });
+    expect((await printing('pablo').update(s.id, { attach_pdf: false })).attach_pdf).toBe(false);
+    await expect(printing('pablo').update(s.id, { attach_pdf: true })).rejects.toThrow(/cannot make PDF files/);
+    ready = true;
   });
 });
 

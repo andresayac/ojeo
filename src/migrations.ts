@@ -689,6 +689,13 @@ CREATE TABLE dashboard_schedule_recipients (
 ALTER TABLE team_guides ADD COLUMN removed_files text[] NOT NULL DEFAULT '{}';
 `,
   },
+  {
+    version: 27,
+    sql: `
+-- A scheduled delivery may carry the dashboard itself, printed as a PDF on the server.
+ALTER TABLE dashboard_schedules ADD COLUMN attach_pdf boolean NOT NULL DEFAULT false;
+`,
+  },
 ];
 
 /**

@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { expect, test, type Browser, type BrowserContext, type FrameLocator, type Page } from '@playwright/test';
 import { SCRIPTED } from './scripted.js';
 
@@ -163,29 +163,40 @@ test('a share link with a password is created', async () => {
   await expect(panel.getByText('Copy it now: it is not shown again.')).toBeVisible();
 });
 
-test('a delivery by email is scheduled, and a test of it arrives', async () => {
+test('a delivery by email is scheduled, and a test of it arrives with the dashboard as PDF', async () => {
   const panel = page.getByRole('tabpanel', { name: 'Share' });
   await expect(panel.getByRole('heading', { name: 'Send by email' })).toBeVisible();
   await panel.getByRole('button', { name: 'Schedule a delivery' }).click();
   // Weekly on Monday at 8:00, for the person scheduling it, to start with.
   await expect(panel.getByRole('checkbox', { name: /admin/ })).toBeChecked();
   await panel.getByLabel('Period').selectOption('last_7_days');
+  await panel.getByLabel('Attach the dashboard as PDF').check();
   await panel.getByLabel('Attach the data as CSV').check();
   await panel.getByRole('button', { name: 'Schedule', exact: true }).click();
   await expect(panel.getByText('Delivery saved.')).toBeVisible();
   await expect(panel.getByRole('listitem').filter({ hasText: 'Every Monday at 08:00' })).toContainText('Last 7 days');
+  await expect(panel.getByRole('listitem').filter({ hasText: 'Every Monday at 08:00' })).toContainText('with PDF and CSV');
   await panel.getByRole('button', { name: 'Send me a test' }).click();
-  await expect(panel.getByText('Test sent to your email.')).toBeVisible();
+  // The server prints the dashboard in its own headless browser first.
+  await expect(panel.getByText('Test sent to your email.')).toBeVisible({ timeout: 30_000 });
   const sent = readFileSync(OUTBOX, 'utf8')
     .trim()
     .split('\n')
-    .map((line) => JSON.parse(line) as { to: string; subject: string; text: string; html: string; attachments: { filename: string }[] });
+    .map((line) => JSON.parse(line) as { to: string; subject: string; text: string; html: string; attachments: { filename: string; contentType: string; content: string }[] });
   expect(sent).toHaveLength(1);
   expect(sent[0]).toMatchObject({ to: ADMIN_EMAIL, subject: '[Test] Sample shop sales · Last 7 days' });
   // Its key figures, worked out on the server as the page shows them.
   expect(sent[0]!.text).toMatch(/Revenue: \$[\d,.]+/);
   expect(sent[0]!.html).toContain(`/d/${DASHBOARD}?period=last_7_days`);
-  expect(sent[0]!.attachments.length).toBeGreaterThan(0);
+  // The dashboard printed as a PDF first, then the data.
+  const [pdf, ...csv] = sent[0]!.attachments;
+  expect(pdf).toMatchObject({ contentType: 'application/pdf', filename: expect.stringMatching(/^sample-sales-\d{4}-\d{2}-\d{2}\.pdf$/) });
+  const printed = Buffer.from(pdf!.content, 'base64');
+  expect(printed.subarray(0, 5).toString()).toBe('%PDF-');
+  // Kept with the run's results (dist/e2e-results), to look at.
+  writeFileSync(test.info().outputPath('delivery.pdf'), printed);
+  expect(csv.length).toBeGreaterThan(0);
+  expect(sent[0]!.text).toContain('The dashboard is attached as PDF, and its data as CSV.');
 });
 
 test('the link opens signed out: a wrong password is refused, the right one draws the page', async ({ browser }) => {

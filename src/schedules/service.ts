@@ -1,16 +1,18 @@
 import { randomUUID } from 'node:crypto';
 import { principalFor, type Principal } from '../auth.js';
+import { numberNodes } from '../dashboards/nodes.js';
 import { Dashboards, type FilterValues } from '../dashboards/service.js';
 import type { DashboardDoc } from '../dashboards/validate.js';
 import { UserError } from '../errors.js';
 import { csvFileName, toCsv } from '../http/csv.js';
 import { Limiter } from '../limiter.js';
-import type { Mailer, MailMessage } from '../mail.js';
+import type { MailAttachment, Mailer, MailMessage } from '../mail.js';
 import type { McpServices } from '../mcp.js';
+import { paperFor, type PdfRenderer } from '../pdf.js';
 import { DATE_PRESETS, type DatePreset, type DateRange } from '../shared/template.js';
 import { teamRegion } from '../workspace.js';
 import { figuresOf } from './figures.js';
-import { deliveryMail } from './mail.js';
+import { deliveryMail, pdfText } from './mail.js';
 import { nextRun, parseWhen, type Frequency, type When } from './when.js';
 
 /**
@@ -19,20 +21,23 @@ import { nextRun, parseWhen, type Frequency, type When } from './when.js';
  * team who can see that version. It reads the data as the person who
  * scheduled it: it stops when they leave the team or can no longer edit the
  * dashboard. Each run is claimed by moving next_run_at in one statement, so
- * with several server processes only one sends it.
+ * with several server processes only one sends it. The email may carry the
+ * dashboard as a PDF (printed on the server, see pdf.ts) and its data as CSV.
  */
 
 export const MAX_SCHEDULES_PER_DASHBOARD = 10;
 export const MAX_RECIPIENTS = 50;
 /** CSV attached to one email, together. Beyond it the rest is left out. */
 export const MAX_ATTACHED_BYTES = 5 * 1024 * 1024;
+/** A PDF larger than this is left out of the email, which says so through the delivery's last error. */
+export const MAX_PDF_BYTES = 8 * 1024 * 1024;
 /** Tests a person sends to themselves. */
 const TEST_BRAKE = new Limiter('schedule-test', 5, 10 * 60_000);
 /** Presets a delivery may use: relative ones, so each email covers its own period. */
 const RELATIVE_PRESETS = DATE_PRESETS.filter((p) => p !== 'custom');
 
 /** Why the last delivery failed: the web app says it in the person's language. */
-export type ScheduleError = 'owner_left' | 'no_access' | 'unpublished' | 'no_recipients' | 'send_failed' | 'data_failed';
+export type ScheduleError = 'owner_left' | 'no_access' | 'unpublished' | 'no_recipients' | 'send_failed' | 'data_failed' | 'pdf_failed';
 
 interface ScheduleRow {
   id: string;
@@ -47,6 +52,7 @@ interface ScheduleRow {
   hour: number;
   filters: FilterValues;
   attach_csv: boolean;
+  attach_pdf: boolean;
   paused: boolean;
   next_run_at: Date | string;
   last_run_at: Date | string | null;
@@ -71,6 +77,7 @@ export interface ScheduleInput {
   filters?: unknown;
   recipients?: unknown;
   attach_csv?: unknown;
+  attach_pdf?: unknown;
   paused?: unknown;
 }
 
@@ -110,25 +117,56 @@ function periodsOf(doc: DashboardDoc, resolved: Record<string, DateRange | strin
 
 /**
  * The emails of one delivery, read as `runAs`: one per person, so nobody sees
- * who else gets it.
+ * who else gets it. The PDF is printed once and goes to all of them; when it
+ * cannot be made, the emails go without it.
  */
 async function compose(
   services: McpServices,
   runAs: Principal,
-  input: { slug: string; filters: FilterValues; attachCsv: boolean; when: When; scheduledBy: string; test: boolean },
+  input: { slug: string; filters: FilterValues; attachCsv: boolean; attachPdf: boolean; when: When; scheduledBy: string; test: boolean },
   to: { email: string }[],
-): Promise<{ messages: MailMessage[]; failedSources: number }> {
+  pdf: PdfRenderer | undefined,
+): Promise<{ messages: MailMessage[]; failedSources: number; pdfFailed: boolean }> {
   const dashboards = new Dashboards(services, runAs);
   const page = await dashboards.get(input.slug, 'published');
   // Fresh data: an email at 8:00 is about the data at 8:00, not a result kept from earlier.
   const result = await dashboards.data(input.slug, 'published', input.filters, undefined, { fresh: true });
-  const region = await teamRegion(services, runAs.teamId);
+  // Numbers and money as the page shows them: the team's format, the dashboard's currency.
+  const region = await dashboards.regionOf(page.doc);
   const sources = Object.entries(result.data);
   const failedSources = sources.filter(([, s]) => 'error' in s).length;
-  const attachments: { filename: string; content: string; contentType: string }[] = [];
+  const periods = periodsOf(page.doc, result.filters);
+  const loadedAt = new Date(result.loaded_at);
+  const today = new Date().toISOString().slice(0, 10);
+  const attachments: MailAttachment[] = [];
+  let pdfFailed = false;
+  if (input.attachPdf) {
+    try {
+      if (!pdf || !(await pdf.available())) throw new Error('no browser to print with');
+      // With tabs, the first one: the data read above is its data.
+      const tab = page.doc.tabs?.[0];
+      const words = pdfText({ title: page.doc.title, team: runAs.teamName, periods, loadedAt, timeZone: region.timeZone }, region, tab?.label);
+      const file = await pdf.render({
+        html: numberNodes(page.doc.html),
+        plugins: await dashboards.pluginScripts(),
+        data: result.data,
+        filters: result.filters,
+        tab: tab?.id,
+        locale: region.locale,
+        currency: region.currency,
+        look: page.doc.look,
+        ...words,
+        paper: paperFor(region.locale),
+      });
+      if (file.length > MAX_PDF_BYTES) throw new Error(`the PDF has ${file.length} bytes`);
+      attachments.push({ filename: `${input.slug}-${today}.pdf`, content: file, contentType: 'application/pdf' });
+    } catch (err) {
+      console.error('[schedules] pdf', err instanceof Error ? err.message.split('\n')[0] : err);
+      pdfFailed = true;
+    }
+  }
   if (input.attachCsv) {
     let bytes = 0;
-    const today = new Date().toISOString().slice(0, 10);
     for (const [source, s] of sources) {
       if ('error' in s) continue;
       const content = toCsv(s.columns, s.rows, region.locale);
@@ -146,9 +184,9 @@ async function compose(
     title: page.doc.title,
     team: runAs.teamName,
     url,
-    periods: periodsOf(page.doc, result.filters),
+    periods,
     figures: figuresOf(page.doc, result.data, region),
-    loadedAt: new Date(result.loaded_at),
+    loadedAt,
     scheduledBy: input.scheduledBy,
     when: input.when,
     timeZone: region.timeZone,
@@ -156,18 +194,34 @@ async function compose(
     attachments,
     test: input.test,
   };
-  return { messages: to.map((r) => deliveryMail({ ...content, to: r.email }, { locale: region.locale, timeZone: region.timeZone })), failedSources };
+  return { messages: to.map((r) => deliveryMail({ ...content, to: r.email }, { locale: region.locale, timeZone: region.timeZone })), failedSources, pdfFailed };
 }
 
 export class Schedules {
   readonly #s: McpServices;
   readonly #who: Principal;
   readonly #mailer: Mailer | undefined;
+  readonly #pdf: PdfRenderer | undefined;
 
-  constructor(services: McpServices, who: Principal, mailer?: Mailer) {
+  constructor(services: McpServices, who: Principal, mailer?: Mailer, pdf?: PdfRenderer) {
     this.#s = services;
     this.#who = who;
     this.#mailer = mailer;
+    this.#pdf = pdf;
+  }
+
+  /** Whether this installation prints PDF files: a browser starts on the server. */
+  async #canPrint(): Promise<boolean> {
+    return Boolean(this.#pdf) && (await this.#pdf!.available());
+  }
+
+  /** Whether a delivery carries the PDF: asking for it where none can be made is refused, keeping it is not. */
+  async #attachPdf(input: unknown, before: boolean): Promise<boolean> {
+    const wanted = input === undefined ? before : input === true;
+    if (wanted && !before && !(await this.#canPrint())) {
+      throw new UserError('This installation cannot make PDF files: it needs a Chromium browser on the server (PDF_BROWSER).', 'invalid', 'schedule.no_pdf');
+    }
+    return wanted;
   }
 
   #dashboards() {
@@ -200,6 +254,7 @@ export class Schedules {
       hour: r.hour,
       filters: r.filters,
       attach_csv: r.attach_csv,
+      attach_pdf: r.attach_pdf,
       paused: r.paused,
       recipients,
       created_by: r.created_by_name,
@@ -243,6 +298,7 @@ export class Schedules {
     const recipients = await this.#recipientsOf(rows.map((r) => r.id));
     return {
       mail: Boolean(this.#mailer),
+      pdf: Boolean(this.#mailer) && (await this.#canPrint()),
       published: d.published,
       time_zone: region.timeZone,
       can_create: d.can_schedule && d.published && Boolean(this.#mailer),
@@ -267,6 +323,7 @@ export class Schedules {
     const doc = (await dashboards.get(name, 'published')).doc;
     const filters = parseFilters(doc, input.filters);
     const recipients = await this.#recipientIds(name, input.recipients);
+    const attachPdf = await this.#attachPdf(input.attach_pdf, false);
     const region = await teamRegion(this.#s, this.#who.teamId);
     const id = randomUUID();
     await this.#s.db.transaction(async (tx) => {
@@ -277,9 +334,9 @@ export class Schedules {
         throw new UserError(`"${name}" already has ${MAX_SCHEDULES_PER_DASHBOARD} deliveries; remove one first.`, 'invalid', 'schedule.too_many', { p1: name, p2: MAX_SCHEDULES_PER_DASHBOARD });
       }
       await tx.query(
-        `INSERT INTO dashboard_schedules (id, dashboard_id, created_by, frequency, weekday, month_day, hour, filters, attach_csv, next_run_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
-        [id, d.id, this.#who.userId, when.frequency, when.weekday, when.month_day, when.hour, JSON.stringify(filters), input.attach_csv === true, nextRun(when, region.timeZone, new Date())],
+        `INSERT INTO dashboard_schedules (id, dashboard_id, created_by, frequency, weekday, month_day, hour, filters, attach_csv, attach_pdf, next_run_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+        [id, d.id, this.#who.userId, when.frequency, when.weekday, when.month_day, when.hour, JSON.stringify(filters), input.attach_csv === true, attachPdf, nextRun(when, region.timeZone, new Date())],
       );
       for (const user of recipients) await tx.query('INSERT INTO dashboard_schedule_recipients (schedule_id, user_id) VALUES ($1, $2)', [id, user]);
     });
@@ -317,6 +374,7 @@ export class Schedules {
   /** Changes a delivery: its schedule, filters, recipients, attachments, or pauses it. */
   async update(id: string, input: ScheduleInput) {
     const { r } = await this.#changeable(id);
+    const attachPdf = await this.#attachPdf(input.attach_pdf, r.attach_pdf);
     const timing = ['frequency', 'weekday', 'month_day', 'hour'].some((k) => input[k as keyof ScheduleInput] !== undefined);
     const when = timing ? parseWhen({ ...whenOf(r), ...input }) : whenOf(r);
     const filters = input.filters !== undefined ? parseFilters((await this.#dashboards().get(r.slug, 'published')).doc, input.filters) : r.filters;
@@ -327,10 +385,10 @@ export class Schedules {
     const next = timing || (r.paused && !paused) ? nextRun(when, (await teamRegion(this.#s, r.team_id)).timeZone, new Date()) : new Date(r.next_run_at);
     await this.#s.db.transaction(async (tx) => {
       await tx.query(
-        `UPDATE dashboard_schedules SET frequency = $2, weekday = $3, month_day = $4, hour = $5, filters = $6, attach_csv = $7, paused = $8, next_run_at = $9,
+        `UPDATE dashboard_schedules SET frequency = $2, weekday = $3, month_day = $4, hour = $5, filters = $6, attach_csv = $7, paused = $8, next_run_at = $9, attach_pdf = $10,
                 last_error = CASE WHEN $8 THEN last_error ELSE NULL END
           WHERE id = $1`,
-        [id, when.frequency, when.weekday, when.month_day, when.hour, JSON.stringify(filters), input.attach_csv === undefined ? r.attach_csv : input.attach_csv === true, paused, next],
+        [id, when.frequency, when.weekday, when.month_day, when.hour, JSON.stringify(filters), input.attach_csv === undefined ? r.attach_csv : input.attach_csv === true, paused, next, attachPdf],
       );
       if (recipients) {
         await tx.query('DELETE FROM dashboard_schedule_recipients WHERE schedule_id = $1', [id]);
@@ -353,11 +411,12 @@ export class Schedules {
     if (!(await TEST_BRAKE.take(this.#s.db, this.#who.userId))) {
       throw new UserError('You sent several tests in a row. Wait a few minutes before the next one.', 'invalid', 'schedule.test_limit');
     }
-    const { messages } = await compose(
+    const { messages, pdfFailed } = await compose(
       this.#s,
       this.#who,
-      { slug: r.slug, filters: r.filters, attachCsv: r.attach_csv, when: whenOf(r), scheduledBy: r.created_by_name, test: true },
+      { slug: r.slug, filters: r.filters, attachCsv: r.attach_csv, attachPdf: r.attach_pdf, when: whenOf(r), scheduledBy: r.created_by_name, test: true },
       [{ email: this.#who.email }],
+      this.#pdf,
     );
     try {
       await this.#mailer.send(messages[0]!);
@@ -365,7 +424,8 @@ export class Schedules {
       console.error('[schedules] test', err instanceof Error ? err.message : err);
       throw new UserError('The mail server did not accept the message. Check the email settings of the installation.', 'invalid', 'schedule.send_failed');
     }
-    return { sent: true, to: this.#who.email };
+    // Sent all the same without the PDF; the person is told it is missing.
+    return { sent: true, to: this.#who.email, ...(pdfFailed ? { pdf_failed: true } : {}) };
   }
 }
 
@@ -382,7 +442,7 @@ async function record(services: McpServices, id: string, status: 'sent' | 'faile
  * moved forward in one statement), so another process that saw it due too
  * skips it. A delivery missed while the server was off goes out once.
  */
-export async function runDueSchedules(services: McpServices, mailer: Mailer, now = new Date()): Promise<{ sent: number; failed: number }> {
+export async function runDueSchedules(services: McpServices, mailer: Mailer, now = new Date(), pdf?: PdfRenderer): Promise<{ sent: number; failed: number }> {
   const due = await services.db.query<ScheduleRow>(`${SELECT} WHERE NOT s.paused AND s.next_run_at <= $1 ORDER BY s.next_run_at LIMIT 20`, [now]);
   let sent = 0;
   let failed = 0;
@@ -422,11 +482,12 @@ export async function runDueSchedules(services: McpServices, mailer: Mailer, now
         await fail('no_recipients');
         continue;
       }
-      const { messages, failedSources } = await compose(
+      const { messages, failedSources, pdfFailed } = await compose(
         services,
         who,
-        { slug: r.slug, filters: r.filters, attachCsv: r.attach_csv, when: whenOf(r), scheduledBy: r.created_by_name, test: false },
+        { slug: r.slug, filters: r.filters, attachCsv: r.attach_csv, attachPdf: r.attach_pdf, when: whenOf(r), scheduledBy: r.created_by_name, test: false },
         to,
+        pdf,
       );
       let delivered = 0;
       for (const m of messages) {
@@ -442,7 +503,7 @@ export async function runDueSchedules(services: McpServices, mailer: Mailer, now
         continue;
       }
       sent++;
-      await record(services, r.id, 'sent', delivered < messages.length ? 'send_failed' : failedSources ? 'data_failed' : null);
+      await record(services, r.id, 'sent', delivered < messages.length ? 'send_failed' : failedSources ? 'data_failed' : pdfFailed ? 'pdf_failed' : null);
     } catch (err) {
       console.error('[schedules]', err instanceof Error ? err.message : err);
       await fail('data_failed');
@@ -452,13 +513,13 @@ export async function runDueSchedules(services: McpServices, mailer: Mailer, now
 }
 
 /** Looks for due deliveries now and every minute. The timer never keeps the process alive. */
-export function startSchedules(services: McpServices, mailer: Mailer, everyMs = 60_000): NodeJS.Timeout {
+export function startSchedules(services: McpServices, mailer: Mailer, pdf?: PdfRenderer, everyMs = 60_000): NodeJS.Timeout {
   let running = false;
   const once = async () => {
     if (running) return;
     running = true;
     try {
-      await runDueSchedules(services, mailer);
+      await runDueSchedules(services, mailer, new Date(), pdf);
     } catch (err) {
       console.error('[schedules]', err instanceof Error ? err.message : err);
     } finally {

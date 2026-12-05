@@ -16,6 +16,7 @@ import { apiRoutes, type ApiOptions } from './http/api.js';
 import { staticRoutes } from './http/static.js';
 import { buildMcpServer, SERVER_INFO, type McpServices } from './mcp.js';
 import type { Mailer } from './mail.js';
+import type { PdfRenderer } from './pdf.js';
 
 export interface AppOptions {
   host: string;
@@ -23,6 +24,8 @@ export interface AppOptions {
   locale: string;
   /** Sends invitations and recovery links. Without it, the web app shows links to copy. */
   mailer?: Mailer | undefined;
+  /** Prints dashboards as PDF for scheduled deliveries. Without it, deliveries carry no PDF. */
+  pdf?: PdfRenderer | undefined;
   /** Replaces the assistant's model client (tests). */
   ai?: ApiOptions['ai'];
   /** Reverse proxies in front of the platform (TRUST_PROXY). */
@@ -116,7 +119,7 @@ export function createApp(input: McpServices, options: AppOptions) {
     return mcp.fetch(c.req.raw, { authInfo });
   });
 
-  apiRoutes(app, services, { publicUrl: services.publicUrl, locale: options.locale, mailer: options.mailer, ai: options.ai, trustProxy: options.trustProxy });
+  apiRoutes(app, services, { publicUrl: services.publicUrl, locale: options.locale, mailer: options.mailer, pdf: options.pdf, ai: options.ai, trustProxy: options.trustProxy });
   staticRoutes(app, services.plugins);
 
   return { app, close: () => mcp.close() };

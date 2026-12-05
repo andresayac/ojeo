@@ -9,7 +9,14 @@ export interface MailMessage {
   text: string;
   /** The same message laid out, for clients that show HTML; text stays for the others. */
   html?: string;
-  attachments?: { filename: string; content: string; contentType: string }[];
+  attachments?: MailAttachment[];
+}
+
+/** A file sent with a message: text (a CSV) or bytes (a PDF). */
+export interface MailAttachment {
+  filename: string;
+  content: string | Buffer;
+  contentType: string;
 }
 
 export interface Mailer {
