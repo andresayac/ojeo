@@ -6,6 +6,7 @@ import { Link, useLocation } from '../router';
 import { confirmAction, DeliveryNote, ErrorText, formatDate, Icon, Notice, useAction, useLoad, WarnTag } from '../ui';
 import { AssistantUsage } from './AdminAssistant';
 import { Guides } from './AdminGuides';
+import { GuideReader } from './GuideReader';
 import { Datasets } from './AdminDatasets';
 import { AuditLog } from './AdminAudit';
 
@@ -142,6 +143,29 @@ export function AdminTeam({ team, me, onChanged }: { team: string; me: Me; onCha
     await reload();
     await onChanged();
   };
+  // A guide opened to read takes the page: the document gets the room the sections' index would take.
+  const reading = tab === 'guides' ? query.get('guide') : null;
+  if (reading) {
+    return (
+      <section className="page wide guide-page">
+        <div className="crumbs">
+          <Link href="/admin">{t('admin.title')}</Link>
+          {data.can_manage_organization && (
+            <>
+              {' / '}
+              <Link href={`/admin/o/${data.organization.id}`}>{data.organization.name}</Link>
+            </>
+          )}
+          {' / '}
+          <Link href={`/admin/t/${team}`}>{data.name}</Link>
+          {' / '}
+          <Link href={`/admin/t/${team}?tab=guides`}>{t('team.tab.guides')}</Link>
+        </div>
+        <GuideReader team={team} name={reading} file={query.get('file')} summary={data.guides.find((g) => g.name === reading)} reload={reload} />
+      </section>
+    );
+  }
+
   const counts: Partial<Record<Tab, number>> = {
     members: data.members.length,
     areas: data.areas.length,

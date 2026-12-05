@@ -1,6 +1,6 @@
 import { t, translateError } from './i18n';
 import type { Look } from '../../src/shared/template';
-import type { GuideFileProblem } from '../../src/shared/skill';
+import type { GuideFileProblem, GuideReadMode } from '../../src/shared/skill';
 export type { Look };
 
 /** Calls to the platform API. Session cookies travel automatically. */
@@ -527,6 +527,20 @@ export interface GuideFile {
   title: string;
   updated_at: string;
   updated_by: string | null;
+  /** How the assistant reads it when it opens it: whole, its outline then one section, or its start then some lines. */
+  reads: GuideReadMode;
+  /** Whether the guide's instructions or another of its files name it (its path, its name or its folder). */
+  mentioned: boolean;
+}
+
+/** The lines of a guide that hold every word searched for. */
+export interface GuideSearch {
+  query: string;
+  /** Lines found in all; matches holds the first ones. */
+  total: number;
+  matches: { guide: string; file: string; line: number; heading?: string; text: string }[];
+  /** The words looked for, without case or accents, to mark them in each line. */
+  words: string[];
 }
 
 /** What importing a skill folder did. */
@@ -775,6 +789,9 @@ export const admin = {
     request<GuideFile & { body: string }>('GET', `${teamPath(team)}/guides/${enc(name)}/files/${filePath(path)}`),
   deleteGuideFile: (team: string, name: string, path: string) =>
     request<{ ok: true }>('DELETE', `${teamPath(team)}/guides/${enc(name)}/files/${filePath(path)}`),
+  /** The lines of one guide (its instructions and files) that hold every word of q. */
+  searchGuide: (team: string, name: string, q: string, signal?: AbortSignal) =>
+    request<GuideSearch>('GET', `${teamPath(team)}/guides/${enc(name)}/search?q=${enc(q)}`, undefined, { signal }),
   organizationAudit: (org: string, before?: number) =>
     request<AuditPage>('GET', `/api/admin/orgs/${enc(org)}/audit${before ? `?before=${before}` : ''}`),
   teamAudit: (team: string, before?: number) => request<AuditPage>('GET', `${teamPath(team)}/audit${before ? `?before=${before}` : ''}`),

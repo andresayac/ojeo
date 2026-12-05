@@ -1,7 +1,9 @@
 import { useRef, useState, type FormEvent } from 'react';
-import { admin, type GuideFile, type GuideImport, type TeamAdmin } from '../api';
+import { admin, type GuideImport, type TeamAdmin } from '../api';
+import { guideUrl } from '../guideReader';
 import { currentLanguage, plural, relativeTime, t, type MessageKey } from '../i18n';
-import { confirmAction, ErrorText, Notice, useAction, useLoad } from '../ui';
+import { Link } from '../router';
+import { confirmAction, ErrorText, Notice, useAction } from '../ui';
 import {
   cleanGuidePath,
   findSkillFile,
@@ -19,11 +21,12 @@ import {
  * how to investigate a kind of question, which datasets to use, how the team
  * names things. The assistant sees each name and description and reads the
  * whole guide when a request fits it. A guide imported from a skill folder
- * brings the folder's text files, which the assistant opens one at a time.
+ * brings the folder's text files, which the assistant opens one at a time;
+ * the guide reader (GuideReader.tsx) shows them.
  */
 
 /** Saves text as a file in the person's downloads. */
-function saveFile(text: string, name: string, type: string) {
+export function saveFile(text: string, name: string, type: string) {
   const url = URL.createObjectURL(new Blob([text], { type }));
   const a = document.createElement('a');
   a.href = url;
@@ -74,8 +77,6 @@ async function readFolder(picked: File[]) {
 export function Guides({ team, data, reload }: { team: string; data: TeamAdmin; reload: () => Promise<void> }) {
   // null: the list; '': a new guide; a name: that guide.
   const [editing, setEditing] = useState<string | null>(null);
-  /** The guide whose files are listed. */
-  const [open, setOpen] = useState<string | null>(null);
   const [imported, setImported] = useState<GuideImport | null>(null);
   const action = useAction();
   const importing = useAction();
@@ -97,7 +98,6 @@ export function Guides({ team, data, reload }: { team: string; data: TeamAdmin; 
       }
       const result = await admin.importGuide(team, read.files, replace);
       setImported({ ...result, skipped: [...read.skipped, ...result.skipped] });
-      if (open === result.name) setOpen(null);
       await reload();
     });
 
@@ -144,16 +144,16 @@ export function Guides({ team, data, reload }: { team: string; data: TeamAdmin; 
       </div>
       <p className="muted">{t('team.guides.intro')}</p>
       <ErrorText>{importing.error}</ErrorText>
-      {imported && <ImportSummary result={imported} onClose={() => setImported(null)} />}
+      {imported && <ImportSummary team={team} result={imported} onClose={() => setImported(null)} />}
       <ErrorText>{action.error}</ErrorText>
       {data.guides.length === 0 && <p className="muted">{t('team.guides.empty')}</p>}
       <ul className="link-list">
         {data.guides.map((g) => (
           <li key={g.name} className="guide-row">
             <div className="stack-tight grow guide-item">
-              <strong>
+              <Link className="guide-name" href={guideUrl(team, g.name)}>
                 <code>{g.name}</code>
-              </strong>
+              </Link>
               <span>{g.description}</span>
               <span className="muted small">
                 {t('team.guides.meta', { size: number(g.size), who: g.updated_by ?? '–', when: relativeTime(g.updated_at) })}
@@ -166,12 +166,10 @@ export function Guides({ team, data, reload }: { team: string; data: TeamAdmin; 
               </span>
             </div>
             <span className="row">
-              {g.files > 0 && (
-                <button type="button" className="btn btn-small btn-ghost" aria-expanded={open === g.name} onClick={() => setOpen(open === g.name ? null : g.name)}>
-                  {open === g.name ? t('team.guides.hideFiles') : t('team.guides.showFiles')}
-                </button>
-              )}
-              <button type="button" className="btn btn-small" onClick={() => setEditing(g.name)}>
+              <Link className="btn btn-small" href={guideUrl(team, g.name)} aria-label={t('team.guides.openNamed', { name: g.name })}>
+                {t('team.guides.open')}
+              </Link>
+              <button type="button" className="btn btn-small btn-ghost" onClick={() => setEditing(g.name)}>
                 {t('team.guides.edit')}
               </button>
               <button type="button" className="btn btn-small btn-ghost" disabled={action.busy} onClick={() => download(g.name)}>
@@ -192,7 +190,6 @@ export function Guides({ team, data, reload }: { team: string; data: TeamAdmin; 
                 {t('team.guides.delete')}
               </button>
             </span>
-            {open === g.name && <GuideFiles team={team} name={g.name} onChanged={reload} />}
           </li>
         ))}
       </ul>
@@ -200,8 +197,8 @@ export function Guides({ team, data, reload }: { team: string; data: TeamAdmin; 
   );
 }
 
-/** What an import did: the files kept, and those left out and why. */
-function ImportSummary({ result, onClose }: { result: GuideImport; onClose: () => void }) {
+/** What an import did: the files kept, and those left out and why; and a way to open the guide and review it. */
+function ImportSummary({ team, result, onClose }: { team: string; result: GuideImport; onClose: () => void }) {
   const SHOWN = 12;
   const files = plural(result.files, 'count.files.one', 'count.files.other');
   return (
@@ -220,93 +217,17 @@ function ImportSummary({ result, onClose }: { result: GuideImport; onClose: () =
           {result.skipped.length > SHOWN && <p className="small">{t('team.guides.folder.more', { n: result.skipped.length - SHOWN })}</p>}
         </>
       )}
+      <p>
+        <Link className="btn btn-small" href={guideUrl(team, result.name)}>
+          {t('team.guides.openNamed', { name: result.name })}
+        </Link>
+      </p>
     </Notice>
   );
 }
 
-/** A guide's files: each with its size, to view (read-only), download or delete. */
-function GuideFiles({ team, name, onChanged }: { team: string; name: string; onChanged: () => Promise<void> }) {
-  const list = useLoad(() => admin.guideFiles(team, name), [team, name]);
-  const [viewing, setViewing] = useState<(GuideFile & { body: string }) | null>(null);
-  const action = useAction();
-  const asked = useRef('');
-
-  const view = (path: string) => {
-    if (viewing?.path === path) {
-      asked.current = '';
-      setViewing(null);
-      return;
-    }
-    asked.current = path;
-    void action.run(async () => {
-      const f = await admin.guideFile(team, name, path);
-      // An answer for a file asked before another one is dropped.
-      if (asked.current === path) setViewing(f);
-    });
-  };
-
-  const remove = async (path: string) => {
-    if (!(await confirmAction(t('team.guides.file.confirmDelete', { path, name }), { danger: true, confirm: t('common.delete') }))) return;
-    void action.run(async () => {
-      await admin.deleteGuideFile(team, name, path);
-      if (viewing?.path === path) setViewing(null);
-      await list.reload();
-      await onChanged();
-    });
-  };
-
-  return (
-    <div className="guide-files">
-      <p className="muted small">{t('team.guides.filesHint')}</p>
-      <ErrorText small>{list.error || action.error}</ErrorText>
-      {!list.data && !list.error && <p className="muted small">{t('app.loading')}</p>}
-      {list.data && (
-        <ul className="guide-file-list">
-          {list.data.files.map((f) => (
-            <li key={f.path}>
-              <div className="stack-tight grow">
-                <code>{f.path}</code>
-                <span className="muted small">
-                  {f.title && `${f.title} · `}
-                  {t('team.guides.file.meta', { size: number(f.size), when: relativeTime(f.updated_at) })}
-                </span>
-              </div>
-              <span className="row">
-                <button type="button" className="btn btn-small btn-ghost" aria-expanded={viewing?.path === f.path} onClick={() => view(f.path)}>
-                  {viewing?.path === f.path ? t('team.guides.file.close') : t('team.guides.file.view')}
-                </button>
-                <button type="button" className="btn btn-small btn-ghost" disabled={action.busy} onClick={() => void remove(f.path)}>
-                  {t('team.guides.file.delete')}
-                </button>
-              </span>
-            </li>
-          ))}
-        </ul>
-      )}
-      {/* Below the list, which scrolls on its own: a long file gets the room to read it. */}
-      {viewing && (
-        <div className="guide-file-view">
-          <div className="row spread">
-            <code>{viewing.path}</code>
-            <span className="row">
-              <button type="button" className="btn btn-small" onClick={() => saveFile(viewing.body, viewing.path.split('/').pop()!, 'text/plain;charset=utf-8')}>
-                {t('team.guides.file.download')}
-              </button>
-              <button type="button" className="btn btn-small btn-ghost" onClick={() => view(viewing.path)}>
-                {t('team.guides.file.close')}
-              </button>
-            </span>
-          </div>
-          <pre className="sel-sql" tabIndex={0} aria-label={viewing.path}>
-            {viewing.body}
-          </pre>
-        </div>
-      )}
-    </div>
-  );
-}
-
-function GuideForm({ team, name, onDone, onCancel }: { team: string; name: string; onDone: () => Promise<void>; onCancel: () => void }) {
+/** Writes a new guide, or changes one (name is '' for a new one); onDone gets the name it was saved with. */
+export function GuideForm({ team, name, onDone, onCancel }: { team: string; name: string; onDone: (saved: string) => Promise<void>; onCancel: () => void }) {
   const isNew = name === '';
   const [form, setForm] = useState<GuideText | null>(isNew ? { name: '', description: '', body: '' } : null);
   const [note, setNote] = useState('');
@@ -327,9 +248,8 @@ function GuideForm({ team, name, onDone, onCancel }: { team: string; name: strin
     e.preventDefault();
     if (!form) return;
     void save.run(async () => {
-      if (isNew) await admin.createGuide(team, form);
-      else await admin.updateGuide(team, name, form);
-      await onDone();
+      const saved = isNew ? await admin.createGuide(team, form) : await admin.updateGuide(team, name, form);
+      await onDone(saved.name);
     });
   };
 

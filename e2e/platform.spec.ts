@@ -7,7 +7,8 @@ import { SCRIPTED } from './scripted.js';
  * assistant's key, loads the sample data, filters and publishes the sample
  * dashboard, shares it by link with a password, asks the (scripted) assistant,
  * selects part of the page, edits it by touching and undoes, switches the
- * language and signs out. Each test goes on from the one before.
+ * language, imports a guide and reads it, and signs out. Each test goes on
+ * from the one before.
  */
 
 const BASE_URL = process.env['E2E_BASE_URL'] ?? '';
@@ -262,6 +263,49 @@ test('the interface switches to Spanish, keeps it after a reload, and back to En
   await page.getByRole('menuitemradio', { name: 'English' }).click();
   await page.keyboard.press('Escape');
   await expect(page.getByRole('button', { name: 'Share' })).toBeVisible();
+});
+
+test('a skill folder imported as a guide reads in its reader: the tree, a link to a file, a search', async () => {
+  const team = ((await (await page.request.get('/api/me')).json()) as { active_team: string }).active_team;
+  const folder = [
+    {
+      path: 'orders-guide/SKILL.md',
+      text: '---\nname: orders-guide\ndescription: Use when someone asks how orders are counted\n---\n\n# Orders guide\n\nRead `references/order-rules.md` first. Queries are in `sql/`.\n',
+    },
+    {
+      path: 'orders-guide/references/order-rules.md',
+      text: '# Order rules\n\n## Valid order\n\nAn order counts once it is paid.\n\n## Refunds\n\nA refund within 30 days cancels the order.\n\n## Channels\n\nOnline and stores.\n',
+    },
+    { path: 'orders-guide/sql/orders.sql', text: '-- Orders by day\nSELECT day, count() FROM orders GROUP BY day\n' },
+    { path: 'orders-guide/notes/draft.md', text: '# Draft\n\nOld notes.\n' },
+  ];
+  const imported = await page.request.post(`/api/admin/teams/${team}/guides/import`, { data: { files: folder }, headers: { origin: new URL(BASE_URL).origin } });
+  expect(imported.ok()).toBe(true);
+
+  await page.goto(`/admin/t/${team}?tab=guides`);
+  await page.getByRole('link', { name: 'Open orders-guide' }).click();
+  await expect(page.getByText('Use when someone asks how orders are counted')).toBeVisible();
+  const tree = page.getByRole('tree', { name: 'Files of the guide' });
+  await expect(tree.getByRole('treeitem', { name: /^SKILL\.md/ })).toHaveAttribute('aria-selected', 'true');
+  // Nothing names the draft: it is marked, to prune it.
+  await expect(tree.getByRole('treeitem', { name: /^draft\.md/ })).toContainText('Not mentioned by any other file of the guide');
+
+  // Words naming a file of the guide open it.
+  await page.getByRole('link', { name: 'references/order-rules.md' }).click();
+  await expect(page).toHaveURL(/file=references\/order-rules\.md/);
+  await expect(page.getByRole('heading', { name: /Refunds/ })).toBeVisible();
+  await expect(page.getByText('the assistant reads it whole')).toBeVisible();
+  await expect(tree.getByRole('treeitem', { name: /^order-rules\.md/ })).toHaveAttribute('aria-selected', 'true');
+
+  // A search inside the files goes to the line it found.
+  await page.getByRole('group', { name: 'Look in' }).getByRole('button', { name: 'Contents' }).click();
+  await page.getByRole('searchbox').fill('refund days');
+  await page.getByRole('button', { name: /A refund within 30 days/ }).click();
+  await expect(page.locator('.md [data-line="9"]')).toHaveText('A refund within 30 days cancels the order.');
+  await expect(page.locator('.md [data-line="9"]')).toBeInViewport();
+
+  await page.getByRole('link', { name: 'Back to guides' }).click();
+  await expect(page.getByRole('link', { name: 'Open orders-guide' })).toBeVisible();
 });
 
 test('signing out ends the session and shows the sign-in page', async () => {
