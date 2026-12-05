@@ -414,6 +414,7 @@ describe('the history of a dashboard', () => {
 
   /** The database, noting every statement it runs, also inside transactions. */
   const counting = (db: Db, seen: string[]): Db => ({
+    kind: db.kind,
     query: <T,>(sql: string, params?: unknown[]) => {
       seen.push(sql);
       return db.query<T>(sql, params);
@@ -491,6 +492,7 @@ describe('the history of a dashboard', () => {
     // Someone adds a block between this save's read and its write (no base_version, as Claude over MCP may do).
     let fired = false;
     const racing: Db = {
+      kind: world.db.kind,
       query:<T,>(sql: string, params?: unknown[]) => world.db.query<T>(sql, params),
       exec: (sql: string) => world.db.exec(sql),
       close: () => world.db.close(),

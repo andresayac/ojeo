@@ -1,7 +1,13 @@
 import type { SecretBox } from '../crypto.js';
 import type { ConnectionRow } from '../admin.js';
 import { UserError } from '../errors.js';
+import type { QuerySlots } from './slots.js';
 import type { ConnectionSettings, Connector, ConnectorFactory } from './types.js';
+
+/** What a query that waited for its turn hears when its caller gave up. */
+export const cancelled = () => new UserError('The query was cancelled.');
+/** What a query hears when it cannot get its turn: too many are waiting already, or for too long. */
+export const connectionBusy = () => new UserError('The connection is busy with other queries. Try again in a moment.', 'invalid', 'connection.busy');
 
 /**
  * Queries running at once on one connection. The rest wait in a short
@@ -24,7 +30,7 @@ export class Gate {
   }
 
   async run<T>(fn: () => Promise<T>, signal?: AbortSignal): Promise<T> {
-    if (signal?.aborted) throw new UserError('The query was cancelled.');
+    if (signal?.aborted) throw cancelled();
     if (this.#free > 0) this.#free -= 1;
     else await this.#wait(signal);
     try {
@@ -37,9 +43,7 @@ export class Gate {
   }
 
   #wait(signal?: AbortSignal): Promise<void> {
-    if (this.#waiting.length >= this.#maxWaiting) {
-      throw new UserError('The connection is busy with other queries. Try again in a moment.', 'invalid', 'connection.busy');
-    }
+    if (this.#waiting.length >= this.#maxWaiting) throw connectionBusy();
     return new Promise<void>((resolve, reject) => {
       const entry = {
         go: () => {
@@ -50,7 +54,7 @@ export class Gate {
       const leave = () => {
         const at = this.#waiting.indexOf(entry);
         if (at >= 0) this.#waiting.splice(at, 1);
-        reject(new UserError('The query was cancelled.'));
+        reject(cancelled());
       };
       signal?.addEventListener('abort', leave, { once: true });
       this.#waiting.push(entry);
@@ -63,10 +67,17 @@ export class ConnectorPool {
   readonly #cache = new Map<string, { stamp: string; connector: Connector }>();
   readonly #factories: Record<string, ConnectorFactory>;
   readonly #box: SecretBox;
+  readonly #slots: QuerySlots | undefined;
 
-  constructor(factories: Record<string, ConnectorFactory>, box: SecretBox) {
+  /**
+   * With `slots`, connectors that can count their queries with every server
+   * process (ClickHouse) take a slot there too; without them, each process
+   * counts its own.
+   */
+  constructor(factories: Record<string, ConnectorFactory>, box: SecretBox, options: { slots?: QuerySlots | undefined } = {}) {
     this.#factories = factories;
     this.#box = box;
+    this.#slots = options.slots;
   }
 
   get(conn: ConnectionRow): Connector {
@@ -80,6 +91,7 @@ export class ConnectorPool {
     const connector = factory(
       { ...conn.settings, ...(conn.databases[0] ? { defaultDatabase: conn.databases[0] } : {}), databases: [...conn.databases] },
       this.#box.open(conn.secret),
+      { connectionId: conn.id, ...(this.#slots ? { slots: this.#slots } : {}) },
     );
     this.#cache.set(conn.id, { stamp, connector });
     return connector;

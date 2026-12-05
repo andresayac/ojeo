@@ -46,6 +46,7 @@ const req = async (method: string, path: string, body?: unknown) => {
 function racing(db: Db, meanwhile: () => Promise<unknown>): Db {
   let fired = false;
   return {
+    kind: db.kind,
     query: <T,>(sql: string, params?: unknown[]) => db.query<T>(sql, params),
     exec: (sql: string) => db.exec(sql),
     async transaction<T>(fn: (tx: Db) => Promise<T>): Promise<T> {

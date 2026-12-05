@@ -1,3 +1,5 @@
+import type { QuerySlots } from './slots.js';
+
 /** What every data source plugs into: ClickHouse databases, and the files a team imported (DuckDB). */
 
 export interface ConnectionSettings {
@@ -66,4 +68,11 @@ export interface Connector {
   close(): Promise<void>;
 }
 
-export type ConnectorFactory = (settings: ConnectionSettings, password: string) => Connector;
+/** What a connector knows of the connection it serves besides its settings. A throwaway one, to check a credential, gets none. */
+export interface ConnectorContext {
+  connectionId?: string;
+  /** Slots shared by every server process. Without them, the queries a connection runs at once are counted in this process only. */
+  slots?: QuerySlots;
+}
+
+export type ConnectorFactory = (settings: ConnectionSettings, password: string, context?: ConnectorContext) => Connector;

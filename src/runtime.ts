@@ -6,7 +6,33 @@ import { SecretBox } from './crypto.js';
 import { openDb, type Db } from './db.js';
 import { createClickHouseConnector } from './connectors/clickhouse.js';
 import { ConnectorPool } from './connectors/pool.js';
+import { QuerySlots } from './connectors/slots.js';
 import { PluginRegistry } from './plugins.js';
+import { SharedResults, type ResultCache } from './results.js';
+
+/**
+ * Where a process keeps two things several processes on one database must
+ * agree on: dashboard results (so everyone sees the same figures, and a
+ * refresh refreshes them for all) and the queries running on each ClickHouse
+ * connection (so its limit holds for all of them together).
+ *
+ * - database: in the platform's database, shared by every process on it.
+ * - process: in this process's memory.
+ *
+ * A PostgreSQL server can be shared by several processes, so it gets
+ * `database`. The embedded database (PGlite) can only be opened by one, so it
+ * gets `process`: the same results, without writing large ones into it.
+ */
+export type Sharing = 'database' | 'process';
+
+export function defaultSharing(db: Db): Sharing {
+  return db.kind === 'postgres' ? 'database' : 'process';
+}
+
+/** What a process keeps where `sharing` says: nothing extra for `process`, whose services keep both in memory. */
+export function sharedState(db: Db, sharing: Sharing): { results?: ResultCache; slots?: QuerySlots } {
+  return sharing === 'database' ? { results: new SharedResults(db), slots: new QuerySlots(db) } : {};
+}
 
 export interface Runtime {
   config: Config;
@@ -16,6 +42,9 @@ export interface Runtime {
   /** Files the teams imported, one DuckDB database per team. */
   files: FileStore;
   plugins: PluginRegistry;
+  sharing: Sharing;
+  /** Dashboard results shared through the database; absent: kept in this process. */
+  results?: ResultCache | undefined;
   close(): Promise<void>;
 }
 
@@ -48,7 +77,8 @@ function lockEmbedded(dataDir: string): () => void {
   return () => rmSync(file, { force: true });
 }
 
-export async function openRuntime(config: Config): Promise<Runtime> {
+/** Opens what a process runs on. `sharing` overrides where shared state lives (defaultSharing). */
+export async function openRuntime(config: Config, options: { sharing?: Sharing } = {}): Promise<Runtime> {
   const unlock = config.databaseUrl ? () => undefined : lockEmbedded(config.dataDir);
   let db: Db;
   try {
@@ -59,7 +89,9 @@ export async function openRuntime(config: Config): Promise<Runtime> {
   }
   const box = new SecretBox(config.secretKey);
   const files = new FileStore(join(config.dataDir, 'files'));
-  const pool = new ConnectorPool({ clickhouse: createClickHouseConnector, files: (settings) => fileConnector(files, settings) }, box);
+  const sharing = options.sharing ?? defaultSharing(db);
+  const { results, slots } = sharedState(db, sharing);
+  const pool = new ConnectorPool({ clickhouse: createClickHouseConnector, files: (settings) => fileConnector(files, settings) }, box, { slots });
   const plugins = PluginRegistry.load(config.pluginsDir);
   return {
     config,
@@ -68,8 +100,12 @@ export async function openRuntime(config: Config): Promise<Runtime> {
     pool,
     plugins,
     files,
+    sharing,
+    results,
     async close() {
       await pool.closeAll();
+      // Slots of queries cut short by the close are free at once on the other processes.
+      await slots?.releaseAll().catch((err: unknown) => console.error('Could not give back the query slots:', err));
       await files.closeAll();
       await db.close();
       unlock();

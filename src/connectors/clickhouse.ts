@@ -2,7 +2,16 @@ import { ClickHouseError, ClickHouseLogLevel, createClient, type ClickHouseSetti
 import { UserError } from '../errors.js';
 import { checkParsedQuery } from '../sql-guard.js';
 import { Gate } from './pool.js';
-import { RESULT_BYTES, type ColumnInfo, type ConnectionSettings, type Connector, type QueryOptions, type QueryResult, type TableInfo } from './types.js';
+import {
+  RESULT_BYTES,
+  type ColumnInfo,
+  type ConnectionSettings,
+  type Connector,
+  type ConnectorContext,
+  type QueryOptions,
+  type QueryResult,
+  type TableInfo,
+} from './types.js';
 
 const HINTS: Record<string, string> = {
   '47': 'Use describe_table to check the column names.',
@@ -22,6 +31,8 @@ const HINTS: Record<string, string> = {
 
 /** Lines of EXPLAIN AST read at most: a query whose tree is longer is not run. */
 const MAX_AST_LINES = 20_000;
+/** A statement still running this long after its time limit is stopped from here. */
+const STOP_AFTER_MS = 2_000;
 
 function cleanServerText(text: string): string {
   return (text.split('\n')[0] ?? '')
@@ -85,7 +96,7 @@ function converter(type: string): Convert | undefined {
 /** Which settings the credential's profile lets queries send. */
 type SettingsMode = 'all' | 'base' | 'none';
 
-export function createClickHouseConnector(settings: ConnectionSettings, password: string): Connector {
+export function createClickHouseConnector(settings: ConnectionSettings, password: string, context: ConnectorContext = {}): Connector {
   const client = createClient({
     url: settings.url,
     username: settings.username,
@@ -166,7 +177,7 @@ export function createClickHouseConnector(settings: ConnectionSettings, password
     const timer = setTimeout(() => {
       timedOut = true;
       stop();
-    }, timeoutMs + 2_000);
+    }, timeoutMs + STOP_AFTER_MS);
     const started = performance.now();
     try {
       const clickhouseSettings = settingsFor(settingsMode, timeoutMs, maxRows, maxBytes);
@@ -242,20 +253,38 @@ export function createClickHouseConnector(settings: ConnectionSettings, password
     }
   }
 
+  /**
+   * With slots shared by every server process, a query also takes one of the
+   * connection's there. Its lease lasts as long as the statements it sends can
+   * take: each one is stopped STOP_AFTER_MS after its time limit (runOnce).
+   * The probe of the settings, a SELECT 1 sent once, runs before, outside it.
+   */
+  const slotted = <T>(statements: number, options: QueryOptions, fn: () => Promise<T>): Promise<T> =>
+    context.slots && context.connectionId
+      ? context.slots.run(
+          context.connectionId,
+          { size: settings.maxConcurrent, holdMs: statements * (options.timeoutMs + STOP_AFTER_MS), waitMs: options.timeoutMs, signal: options.signal },
+          fn,
+        )
+      : fn();
+
   /** Runs a query the platform wrote, or one a person wrote (checked against how the server parsed it). */
   async function run(sql: string, options: QueryOptions, checked: boolean): Promise<QueryResult> {
+    const databases = checked ? settings.databases : undefined;
     return gate.run(async () => {
       try {
         const current = await settingsMode();
-        if (checked && settings.databases) {
-          const tree = await runOnce(`EXPLAIN AST ${sql}`, { ...options, maxRows: MAX_AST_LINES, maxBytes: 4 * 1024 * 1024 }, current);
-          if (tree.truncated) throw new UserError('The query is too long to check. Split it into smaller queries.');
-          checkParsedQuery(
-            tree.rows.map((r) => String(r[0])),
-            settings.databases,
-          );
-        }
-        return await runOnce(sql, options, current);
+        return await slotted(databases ? 2 : 1, options, async () => {
+          if (databases) {
+            const tree = await runOnce(`EXPLAIN AST ${sql}`, { ...options, maxRows: MAX_AST_LINES, maxBytes: 4 * 1024 * 1024 }, current);
+            if (tree.truncated) throw new UserError('The query is too long to check. Split it into smaller queries.');
+            checkParsedQuery(
+              tree.rows.map((r) => String(r[0])),
+              databases,
+            );
+          }
+          return runOnce(sql, options, current);
+        });
       } catch (err) {
         throw translate(err);
       }

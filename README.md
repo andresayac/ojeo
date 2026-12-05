@@ -64,7 +64,7 @@ Creating a report with the assistant, adjusting it, trusting its numbers and get
 - Datasets: named, reusable queries with typed parameters.
 - Connections are checked before saving: the platform lists the databases the credential reaches and the lead chooses the team's.
 - **Connection health.** Each connection in **Administration › Connections** shows whether its last query worked, when the last good one ran, how many queries ran and failed in the last day, their usual time and the last error.
-- Dashboard data is cached for 5 minutes per team, dataset version and parameters. **Refresh** skips the cache.
+- Dashboard data is cached for 5 minutes per team, dataset version and parameters, counted from when its rows were fetched, and the page says when that was. **Refresh** runs the queries again and replaces what is cached. On PostgreSQL the cache lives in the platform's database (compressed), so every server process serves the same figures and a refresh refreshes them for everyone; each process keeps a copy in memory and only checks that it is still the current one. Results over 2 MB compressed are not shared: they stay in the memory of the process that fetched them. With the embedded database the cache stays in memory.
 
 **Ask the data**
 
@@ -94,7 +94,7 @@ Creating a report with the assistant, adjusting it, trusting its numbers and get
 
 - `docker compose up` in `deploy/` runs the platform with its PostgreSQL. On the first start it creates the installation admin named in `ADMIN_EMAIL` and logs a link to choose their password.
 - The container runs as an unprivileged user and only answers to the host name of `PUBLIC_URL` (plus localhost and any `ALLOWED_HOSTS`).
-- `/health` answers 200 when the server and its database answer, 503 otherwise. Once an hour the platform deletes ended sessions, old password links, invitations closed for 90 days, query logs older than 90 days, ended brake windows, expired share-link unlock keys and assistant answers whose server stopped.
+- `/health` answers 200 when the server and its database answer, 503 otherwise. Once an hour the platform deletes ended sessions, old password links, invitations closed for 90 days, query logs older than 90 days, ended brake windows, expired share-link unlock keys, assistant answers whose server stopped, cached dashboard data past its time (and the oldest beyond 256 MB) and query slots whose server stopped.
 
 ## Install with Docker
 
@@ -183,7 +183,7 @@ The platform also:
 - lets parameters carry values only (`{from:Date}`), never a table or database name (`Identifier`);
 - allows `SHOW TABLES`, `SHOW COLUMNS`, `SHOW CREATE`, `DESCRIBE` and `EXISTS` only on the team's databases, and refuses `SHOW DATABASES`;
 - also checks each query as ClickHouse parsed it (`EXPLAIN AST`, one short extra round trip), with its parameters filled in; table names that contain a dot cannot be checked that way and are refused;
-- limits rows, result size (20 MB for a dashboard source, 2 MB for the assistant's tools), time, concurrent queries and the queue of waiting ones per connection;
+- limits rows, result size (20 MB for a dashboard source, 2 MB for the assistant's tools), time, concurrent queries and the queue of waiting ones per connection (on PostgreSQL the limit of concurrent queries counts every server process together: a query waits for a free slot for as long as it may run, then the connection answers that it is busy; the slot of a server that stopped frees itself once the query's time and a margin have passed);
 - encrypts each connection password (AES-256-GCM) and never shows it to the AI;
 - warns when a credential reaches more databases than the ones chosen.
 

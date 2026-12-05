@@ -4,6 +4,11 @@ import { migrate } from './migrations.js';
 
 /** The small slice of PostgreSQL the platform needs. Backed by `pg` or by PGlite. */
 export interface Db {
+  /**
+   * postgres: a PostgreSQL server, which several server processes can share.
+   * pglite: the embedded database, which only one process can open.
+   */
+  readonly kind: 'postgres' | 'pglite';
   query<T = Record<string, unknown>>(sql: string, params?: unknown[]): Promise<T[]>;
   /** Runs one or more statements without parameters. */
   exec(sql: string): Promise<void>;
@@ -33,6 +38,7 @@ async function openPg(url: string): Promise<Db> {
   pool.on('error', (err) => console.error('[db] a pooled connection was lost:', err.message));
   type Client = { query: (sql: string, params?: unknown[]) => Promise<{ rows: unknown[] }> };
   const wrap = (client: Client, inTx: boolean): Db => ({
+    kind: 'postgres',
     async query<T>(sql: string, params?: unknown[]) {
       return (await client.query(sql, params)).rows as T[];
     },
@@ -87,6 +93,7 @@ async function openPglite(dataDir: string): Promise<Db> {
     exec: (sql: string) => Promise<unknown>;
   };
   const wrap = (runner: Runner, inTx: boolean): Db => ({
+    kind: 'pglite',
     async query<T>(sql: string, params?: unknown[]) {
       return (await runner.query(sql, params)).rows as T[];
     },

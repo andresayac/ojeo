@@ -10,6 +10,7 @@ import { UserError } from './errors.js';
 import { listGuides } from './guides.js';
 import { checkParamDefs, resolveParams, type ParamDef } from './params.js';
 import type { DatasetInfo } from './dashboards/validate.js';
+import { MemoryResults, type CachedResult, type ResultCache } from './results.js';
 import { checkFileSql, checkReadOnlySql } from './sql-guard.js';
 
 /** The read-only checks of a connection's own SQL dialect. */
@@ -28,6 +29,11 @@ export interface Services {
   pool: ConnectorPool;
   /** Where the tables of files teams import live. */
   files?: FileStore | undefined;
+  /**
+   * Where dashboard results are kept between requests. Without it, in this
+   * process's memory, as with the embedded database (see runtime.ts).
+   */
+  results?: ResultCache | undefined;
   /** The installation's regional settings, for teams that set none. */
   currency?: string | undefined;
   timeZone?: string | undefined;
@@ -58,10 +64,8 @@ export async function teamRegion(s: Services, teamId: string): Promise<Region> {
 export const TOOL_ROW_LIMIT = { default: 200, max: 2_000 };
 /** Rows a dashboard data source may load. */
 export const RENDER_ROW_LIMIT = 5_000;
-/** Dashboard data is reused for this long, per team, dataset version and parameters. */
-const RENDER_CACHE_MS = 5 * 60_000;
-const RENDER_CACHE_SIZE = 300;
-const renderCache = new Map<string, { result: QueryResult; expires: number }>();
+/** Dashboard data of the processes whose services keep it nowhere else. */
+const processResults = new MemoryResults();
 
 /**
  * One query that several requests wait for. It is cancelled only when every
@@ -109,8 +113,8 @@ class SharedRun<T> {
   }
 }
 
-/** Dashboard queries running now, by cache key. */
-const inFlight = new Map<string, SharedRun<QueryResult>>();
+/** Dashboard queries running now in this process, by cache key. */
+const inFlight = new Map<string, SharedRun<CachedResult>>();
 export const DATASET_NAME = /^[a-z][a-z0-9_]{0,62}$/;
 /**
  * Characters a query result may take in a tool's answer, whole. It stays
@@ -630,42 +634,38 @@ export class Workspace {
    * Rows for a dashboard data source: more than a tool call returns, never
    * trimmed for size. A published dashboard passes the version it was
    * published with (pin); otherwise the latest runs. Results are reused for a
-   * few minutes for the same team, dataset version and parameters, unless
-   * `fresh` is asked for.
+   * few minutes, counted from when their rows were fetched, for the same team,
+   * dataset version and parameters, unless `fresh` is asked for: then the
+   * query runs and its result replaces the one kept.
    */
   async datasetRows(
     name: string,
     params: Record<string, unknown>,
     signal?: AbortSignal,
     options: { fresh?: boolean; limit?: number; pin?: DatasetPin | undefined } = {},
-  ): Promise<QueryResult> {
+  ): Promise<CachedResult> {
     const limit = Math.min(options.limit ?? RENDER_ROW_LIMIT, RENDER_ROW_LIMIT);
     // The version read here is the one that runs and the one in the key, so one version's rows never
     // stand for another's. A connection whose data was replaced (an imported file) is not served from the cache.
     const ds = await this.#datasetVersion(name, options.pin);
     const at = (v: Date | string | null) => (v === null ? '' : new Date(v).toISOString());
     const key = `${this.who.teamId}|${ds.id}|${ds.version}|${at(ds.connection_at)}|${limit}|${JSON.stringify(params)}`;
+    const results = this.#s.results ?? processResults;
     if (!options.fresh) {
-      const hit = renderCache.get(key);
-      if (hit && hit.expires > Date.now()) {
-        // Recently used entries move to the end, so the oldest unused ones go first.
-        renderCache.delete(key);
-        renderCache.set(key, hit);
-        return hit.result;
-      }
-      if (hit) renderCache.delete(key);
+      const hit = await results.get(key);
+      if (hit) return hit;
       // Many people opening the same dashboard at once share one query.
       const running = inFlight.get(key);
       if (running) return running.join(signal);
     }
-    const shared: SharedRun<QueryResult> = new SharedRun(() => this.#run(ds, params, (max) => Math.min(limit, max), 'dashboard', shared.signal).then((r) => r.result));
+    // The result is kept as soon as it arrives, also when the person who started the query has gone.
+    const shared: SharedRun<CachedResult> = new SharedRun(async () => {
+      const { result } = await this.#run(ds, params, (max) => Math.min(limit, max), 'dashboard', shared.signal);
+      return results.set(key, this.who.teamId, result);
+    });
     inFlight.set(key, shared);
     try {
-      const result = await shared.join(signal);
-      renderCache.delete(key);
-      renderCache.set(key, { result, expires: Date.now() + RENDER_CACHE_MS });
-      while (renderCache.size > RENDER_CACHE_SIZE) renderCache.delete(renderCache.keys().next().value!);
-      return result;
+      return await shared.join(signal);
     } finally {
       if (inFlight.get(key) === shared) inFlight.delete(key);
     }

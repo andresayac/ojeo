@@ -113,7 +113,7 @@ Datasets (the named, reusable queries behind every figure):
 | CON-1 | Dataset = SQL + typed parameters + output columns inferred when it runs. It belongs to a team and to a connection. | Core | Done |
 | CON-2 | Parameters bound safely; never string concatenation. | Core | Done |
 | CON-7 (new) | Delete or rename a dataset that no dashboard uses. | Core | Done. Team leads, in Administration |
-| CON-3 | Result cache per dataset and parameters, with configurable expiry. | Later | Partial. Results are kept 5 minutes and **Refresh** skips them; the time is not configurable |
+| CON-3 | Result cache per dataset and parameters, with configurable expiry. | Later | Partial. Results are kept 5 minutes from when they were fetched, shared by every server process on PostgreSQL, and **Refresh** replaces them; the time is not configurable |
 | CON-4 | A dataset can be based on another, so rules are not repeated. | Later | Not started |
 | CON-6 | Run history and combining results from several connections. | Later | Not started |
 

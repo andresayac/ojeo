@@ -1,12 +1,16 @@
 import type { Db } from './db.js';
+import { sweepQuerySlots } from './connectors/slots.js';
+import { trimResults } from './results.js';
 import { sweepStaleTurns } from './turns.js';
 
 /**
  * Tables that only grow are trimmed at start and once an hour: sessions past
  * their end, password links and invitations long closed, brake windows that
  * ended, share-link unlock keys that expired, assistant turns whose process
- * stopped without saying so, and the query log beyond what connection health
- * and the people who look at it use.
+ * stopped without saying so, dashboard results past their time (and the
+ * oldest beyond what they may take together), query slots whose process
+ * stopped without giving them back, and the query log beyond what connection
+ * health and the people who look at it use.
  */
 
 /** Days the query log keeps; connection health reads the last day. */
@@ -26,6 +30,8 @@ export async function sweep(db: Db): Promise<Record<string, number>> {
     rate_limits: await run('DELETE FROM rate_limits WHERE window_end < now()'),
     share_unlocks: await run('DELETE FROM share_unlocks WHERE expires_at < now()'),
     running_turns: await sweepStaleTurns(db),
+    dataset_results: await trimResults(db),
+    query_slots: await sweepQuerySlots(db),
   };
 }
 

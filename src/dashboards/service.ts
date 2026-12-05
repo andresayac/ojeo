@@ -912,10 +912,13 @@ export class Dashboards {
       ),
     );
     const data: Record<string, { columns: { name: string; type: string }[]; rows: unknown[][]; truncated: boolean } | { error: string }> = Object.create(null);
+    // The page shows when its data is from: the oldest fetch among the sources, which may come from the cache.
+    let loadedAt = Date.now();
     entries.forEach(([source], i) => {
       const r = results[i]!;
       if (r.status === 'fulfilled') {
         data[source] = { columns: r.value.columns.map(({ name: n, type }) => ({ name: n, type })), rows: r.value.rows, truncated: r.value.truncated };
+        loadedAt = Math.min(loadedAt, r.value.fetchedAt.getTime());
       } else {
         const err = r.reason;
         data[source] = { error: err instanceof UserError ? err.message : 'The data could not be loaded.' };
@@ -927,7 +930,7 @@ export class Dashboards {
       version: dashboard.version,
       filters,
       data,
-      loaded_at: new Date().toISOString(),
+      loaded_at: new Date(loadedAt).toISOString(),
     };
   }
 

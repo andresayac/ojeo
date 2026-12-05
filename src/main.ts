@@ -22,6 +22,7 @@ const { app, close } = createApp(
     db: runtime.db,
     pool: runtime.pool,
     files: runtime.files,
+    results: runtime.results,
     plugins: runtime.plugins,
     timeZone: config.timeZone,
     publicUrl: config.publicUrl,
@@ -48,6 +49,11 @@ const server = serve({ fetch: app.fetch, hostname: config.host, port: config.por
   );
   console.log(`Plugins: ${runtime.plugins.list().map((p) => p.name).join(', ') || 'none'}`);
   if (!config.databaseUrl) console.log(`Embedded database in ${config.dataDir}`);
+  console.log(
+    runtime.sharing === 'database'
+      ? 'Dashboard results and query limits per connection: shared by every server process on this PostgreSQL'
+      : 'Dashboard results and query limits per connection: kept in this process',
+  );
   console.log(config.mail ? `Email: sending through ${new URL(config.mail.smtpUrl).host}` : 'Email: off (invitation and reset links are shown to copy)');
   for (const line of startup) console.log(line);
 });
