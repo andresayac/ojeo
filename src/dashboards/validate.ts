@@ -740,10 +740,6 @@ export function validateDashboard(input: unknown, ctx: ValidationContext): Valid
       if (!columns.includes(col)) c.error(`filters.${f.name}`, `Column "${q(col)}" is not in data source "${f.options.data}". Columns: ${columns.join(', ')}.`);
     }
   }
-  // Filters whose choices follow each other in a circle have no order to be chosen in.
-  const loop = dependencyLoop(filterDependencies(doc));
-  if (loop) c.error('filters', `The choices of ${loop.map((n) => `"${n}"`).join(' and ')} follow each other in a circle: one of them must not read the other in its options' data source.`);
-
   c.checkPage();
   if (!c.blocks.length && !c.errors.length) c.error('html', 'Add at least one block: <section data-block="Name">…</section>.');
 
@@ -772,13 +768,8 @@ function filtersRead(params: Record<string, unknown> | undefined): string[] {
   return [...out];
 }
 
-/**
- * Dependent filters: for each list filter whose choices come from a data
- * source that reads other filters, those filters (any kind). A city filter
- * whose choices are the cities of the chosen countries follows the country
- * filter. A source that reads its own filter does not count.
- */
-export function filterDependencies(doc: Pick<DashboardDoc, 'filters' | 'data'>): Map<string, string[]> {
+/** For each list filter, the other declared filters its options' data source reads. */
+function filterReads(doc: Pick<DashboardDoc, 'filters' | 'data'>): Map<string, string[]> {
   const declared = new Set((doc.filters ?? []).map((f) => f.name));
   const out = new Map<string, string[]>();
   for (const f of doc.filters ?? []) {
@@ -790,28 +781,69 @@ export function filterDependencies(doc: Pick<DashboardDoc, 'filters' | 'data'>):
   return out;
 }
 
-/** Two or more filters that follow each other in a circle, or null. */
-function dependencyLoop(deps: Map<string, string[]>): string[] | null {
-  const state = new Map<string, 'visiting' | 'done'>();
-  const path: string[] = [];
-  const visit = (name: string): string[] | null => {
-    if (state.get(name) === 'done') return null;
-    if (state.get(name) === 'visiting') return path.slice(path.indexOf(name));
-    state.set(name, 'visiting');
-    path.push(name);
-    for (const next of deps.get(name) ?? []) {
-      const found = visit(next);
-      if (found) return found;
+/** Groups of filters that read each other, directly or through others (Tarjan's strongly connected components). */
+function circles(reads: Map<string, string[]>): string[][] {
+  const index = new Map<string, number>();
+  const low = new Map<string, number>();
+  const stack: string[] = [];
+  const onStack = new Set<string>();
+  const out: string[][] = [];
+  let next = 0;
+  const visit = (name: string) => {
+    index.set(name, next);
+    low.set(name, next);
+    next += 1;
+    stack.push(name);
+    onStack.add(name);
+    for (const to of reads.get(name) ?? []) {
+      if (!index.has(to)) {
+        visit(to);
+        low.set(name, Math.min(low.get(name)!, low.get(to)!));
+      } else if (onStack.has(to)) low.set(name, Math.min(low.get(name)!, index.get(to)!));
     }
-    path.pop();
-    state.set(name, 'done');
-    return null;
+    if (low.get(name) === index.get(name)) {
+      const group: string[] = [];
+      let member: string;
+      do {
+        member = stack.pop()!;
+        onStack.delete(member);
+        group.push(member);
+      } while (member !== name);
+      if (group.length > 1) out.push(group.reverse());
+    }
   };
-  for (const name of deps.keys()) {
-    const found = visit(name);
-    if (found) return found;
+  for (const name of reads.keys()) if (!index.has(name)) visit(name);
+  return out;
+}
+
+/**
+ * Faceted lists: list filters whose choices read each other (brands, sources
+ * and lead types, each counted within what the others have chosen). Each
+ * keeps its choices when another changes, and none is dropped for having no
+ * rows with the others: that combination shows no data. One group per circle.
+ */
+export function facetGroups(doc: Pick<DashboardDoc, 'filters' | 'data'>): string[][] {
+  return circles(filterReads(doc));
+}
+
+/**
+ * Dependent filters: for each list filter whose choices come from a data
+ * source that reads other filters, those filters (any kind). A city filter
+ * whose choices are the cities of the chosen countries follows the country
+ * filter. A source that reads its own filter does not count, and neither do
+ * lists that read each other: they are facets (facetGroups), not levels.
+ */
+export function filterDependencies(doc: Pick<DashboardDoc, 'filters' | 'data'>): Map<string, string[]> {
+  const reads = filterReads(doc);
+  const groupOf = new Map<string, number>();
+  circles(reads).forEach((group, i) => group.forEach((name) => groupOf.set(name, i)));
+  const out = new Map<string, string[]>();
+  for (const [name, read] of reads) {
+    const group = groupOf.get(name);
+    const kept = group === undefined ? read : read.filter((p) => groupOf.get(p) !== group);
+    if (kept.length) out.set(name, kept);
   }
-  return null;
+  return out;
 }
 
 /**

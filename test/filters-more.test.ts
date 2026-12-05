@@ -1,12 +1,14 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { resolve } from 'node:path';
+import type { Hono } from 'hono';
+import { createApp } from '../src/app.js';
 import { authenticate } from '../src/auth.js';
 import { Dashboards } from '../src/dashboards/service.js';
-import { dependentFilters, filterDependencies, validateDashboard, type ValidationContext } from '../src/dashboards/validate.js';
+import { dependentFilters, facetGroups, filterDependencies, validateDashboard, type ValidationContext } from '../src/dashboards/validate.js';
 import type { ParamDef } from '../src/params.js';
 import { PluginRegistry } from '../src/plugins.js';
 import { Workspace } from '../src/workspace.js';
-import { buildWorld, type World } from './helpers.js';
+import { buildWorld, PASSWORD, type World } from './helpers.js';
 
 /**
  * Filters that follow others (the cities of the chosen countries) and filters
@@ -53,6 +55,9 @@ const page = {
   html: '<section data-block="A"><pt-table data="sales"></pt-table></section>',
 };
 
+/** Countries counted within the chosen cities and cities within the chosen countries: facets. */
+const facets = { ...page, data: { ...page.data, countries: { dataset: 'by_city', params: { cities: '{{filters.city}}' } } } };
+
 describe('declaring them', () => {
   it('accepts a list whose choices read another filter, and a search bound to a text parameter', () => {
     expect(validateDashboard(page, ctx).errors).toEqual([]);
@@ -68,15 +73,34 @@ describe('declaring them', () => {
     expect(shown).toMatch(/"filters.q" is a search filter/);
   });
 
-  it('refuses filters whose choices follow each other in a circle', () => {
-    const loop = {
-      ...page,
-      data: { ...page.data, countries: { dataset: 'by_city', params: { countries: '{{filters.city}}' } } },
-    };
-    expect(validateDashboard(loop, ctx).errors.join(' ')).toMatch(/choices of "(country|city)" and "(city|country)" follow each other in a circle/);
-    // A source that reads its own filter is not a circle.
+  it('takes lists that read each other as facets, not levels: none follows another', () => {
+    expect(validateDashboard(facets, ctx).errors).toEqual([]);
+    expect(facetGroups(facets as never)).toEqual([['country', 'city']]);
+    expect([...filterDependencies(facets as never)]).toEqual([]);
+    expect(dependentFilters(facets as never)).toEqual([]);
+    // A source that reads its own filter is neither.
     const self = { ...page, data: { ...page.data, countries: { dataset: 'by_country', params: { countries: '{{filters.country}}' } } } };
     expect(validateDashboard(self, ctx).errors).toEqual([]);
+    expect(facetGroups(self as never)).toEqual([]);
+  });
+
+  it('keeps the levels below a group of facets', () => {
+    const mixed = {
+      filters: [
+        { name: 'country', type: 'list', options: { data: 'countries', column: 'campaign' } },
+        { name: 'brand', type: 'list', options: { data: 'brands', column: 'campaign' } },
+        { name: 'city', type: 'list', options: { data: 'cities', column: 'campaign' } },
+      ],
+      data: {
+        // Countries and brands are counted within each other; cities are those of the chosen countries.
+        countries: { dataset: 'by_city', params: { cities: '{{filters.brand}}' } },
+        brands: { dataset: 'by_city', params: { countries: '{{filters.country}}' } },
+        cities: { dataset: 'by_city', params: { countries: '{{filters.country}}' } },
+      },
+    };
+    expect(facetGroups(mixed as never)).toEqual([['country', 'brand']]);
+    expect([...filterDependencies(mixed as never)]).toEqual([['city', ['country']]]);
+    expect(dependentFilters(mixed as never).map((f) => f.name)).toEqual(['city']);
   });
 
   it('reads the levels in order, from the first down', () => {
@@ -127,6 +151,7 @@ describe('the data they give', () => {
     });
     boards = new Dashboards(world.services, ana);
     await boards.save({ name: 'sales', doc: page, source: 'mcp' });
+    await boards.save({ name: 'facets', doc: facets, source: 'mcp' });
   });
   afterAll(async () => {
     await world?.db.close();
@@ -144,6 +169,32 @@ describe('the data they give', () => {
     // Nothing searched is an empty text.
     const all = await boards.data('sales', 'draft', {});
     expect(all.filters['q']).toBe('');
+  });
+
+  it('keeps every choice of faceted lists: a combination without rows shows no data', async () => {
+    world.calls.length = 0;
+    const result = await boards.data('facets', 'draft', { country: 'campaign_1', city: ['campaign_2', 'gone'] });
+    expect(result.filters).toMatchObject({ country: ['campaign_1'], city: ['campaign_2', 'gone'] });
+    expect(world.calls.find((c) => c.options.params?.['q'] !== undefined)?.options.params).toEqual({ countries: ['campaign_1'], cities: ['campaign_2', 'gone'], q: '' });
+  });
+
+  it('tells the page which lists follow others, and none of the facets', async () => {
+    const app = createApp(world.services, { host: '127.0.0.1', locale: 'en-US' }).app as unknown as Hono;
+    let cookie = '';
+    const req = async (method: string, path: string, body?: unknown) => {
+      const res = await app.request(`http://localhost${path}`, {
+        method,
+        headers: { host: 'localhost', ...(cookie ? { cookie } : {}), ...(method !== 'GET' ? { origin: 'http://localhost', 'content-type': 'application/json' } : {}) },
+        ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+      });
+      const set = res.headers.get('set-cookie');
+      if (set) cookie = set.split(';')[0]!;
+      return (await res.json()) as { filter_deps?: Record<string, string[]> };
+    };
+    await req('POST', '/api/auth/login', { email: 'ana@demo.com', password: PASSWORD });
+    await req('POST', '/api/me/team', { team: 'demo/spain' });
+    expect((await req('GET', '/api/dashboards/sales?version=draft')).filter_deps).toEqual({ city: ['country'] });
+    expect((await req('GET', '/api/dashboards/facets?version=draft')).filter_deps).toEqual({});
   });
 
   it('downloads a source with the same choices left out', async () => {

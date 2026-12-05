@@ -162,7 +162,7 @@ Datasets (the named, reusable queries behind every figure):
 | TAB-4 | Responsive grid layout; light and dark theme. | Core | Done |
 | TAB-5 | Date filter with shortcuts. | Core | Done |
 | TAB-7 | List filters whose choices come from the data, with counts; the filter state is kept in the link. | Core | Done. A free-text filter is not built: tables have their own search |
-| TAB-13 | Dependent filters, comparison with an earlier period, row detail. | Core | Done. Comparison (each date filter chooses how: same weekday, the days before, a month or a year earlier), row detail, and lists whose choices follow other filters (a choice no longer among them is cleared and left out of the queries); also a search filter |
+| TAB-13 | Dependent filters, comparison with an earlier period, row detail. | Core | Done. Comparison (each date filter chooses how: same weekday, the days before, a month or a year earlier), row detail, and lists whose choices follow other filters (a choice no longer among them is cleared and left out of the queries); lists that read each other are facets, each keeping its choices when another changes; also a search filter |
 | TAB-17 | Formats: besides the panel, the visual analysis (a narrated document with charts and conclusions). | Core | Done |
 | TAB-19 (new) | The look of a page (format, accent color, density) changes without touching its content, when creating it and afterwards. | Core | Done |
 | CMP-1 | Public component contract: name, description for the AI, properties, expected data, code that renders it and controls to edit it. The platform's components use the same contract as a plugin's. | Core | Done. The controls to edit a component by hand are made from its manifest: each attribute gets the control its type asks for |
