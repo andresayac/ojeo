@@ -401,9 +401,10 @@ describe('guide files in the administration, MCP and the assistant', () => {
     expect((await call(luis, 'search_guides', { query: 'column notes', guide: 'sales-playbook' })).data.matches[0]).toMatchObject({ file: 'SKILL.md', heading: 'Sales playbook' });
     // Many matches: the first ones and the count.
     const lots = await call(luis, 'search_guides', { query: 'orders row' });
-    expect(lots.data.matches).toHaveLength(20);
+    expect(lots.data.matches).toHaveLength(10);
+    expect((await call(luis, 'search_guides', { query: 'orders row', limit: 30 })).data.matches).toHaveLength(30);
     expect(lots.data.total).toBe(50);
-    expect(lots.data.note).toMatch(/first 20 of 50/);
+    expect(lots.data.note).toMatch(/first 10 of 50 lines.*limit/);
     expect((await call(luis, 'search_guides', { query: 'x', guide: 'sales-playbook' })).isError).toBe(true);
     expect((await call(luis, 'search_guides', { query: 'rules', guide: 'nope' })).text).toMatch(/There is no guide "nope"/);
   });

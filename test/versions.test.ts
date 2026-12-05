@@ -92,7 +92,7 @@ describe('saving a dataset', () => {
     // The dataset row is the latest version.
     const row = (await world.db.query<{ version: number; sql: string }>('SELECT version, sql FROM datasets WHERE name = $1', [DATASET.name]))[0]!;
     expect(row).toEqual({ version: 3, sql: V2 });
-    expect((await ws().listDatasets({ name: DATASET.name })).datasets[0]).toMatchObject({ version: 3, sql: V2 });
+    expect(await ws().datasetDetail(DATASET.name)).toMatchObject({ version: 3, sql: V2 });
     expect((await teamDatasets(world.db, ana.teamId)).find((d) => d.name === DATASET.name)).toMatchObject({ version: 3 });
   });
 

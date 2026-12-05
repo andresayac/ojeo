@@ -131,6 +131,7 @@ A guide may come with files (references, rules, examples, SQL): reading the guid
       inputSchema: z.object({
         query: z.string().min(2).max(200).describe('Words that are all on the same line, e.g. "refund rule".'),
         guide: z.string().max(64).optional().describe('Only this guide.'),
+        limit: z.number().int().min(1).max(30).optional().describe('Matches to return (default 10, at most 30).'),
       }),
       annotations: read,
     },
@@ -156,8 +157,8 @@ A guide may come with files (references, rules, examples, SQL): reading the guid
       description: 'Columns of a table (name, type, comment) and a few sample rows. Use it before writing SQL against a table.',
       inputSchema: z.object({
         connection,
-        database: z.string().optional().describe('Optional when the connection has only one database.'),
-        table: z.string().min(1),
+        database: z.string().optional().describe('Optional when the connection has only one database, or when table says it (database.table).'),
+        table: z.string().min(1).describe('The table, or database.table.'),
         sample_rows: z.number().int().min(0).max(20).optional().describe('Sample rows to include (default 5).'),
       }),
       annotations: read,
@@ -184,8 +185,8 @@ Results are capped; "truncated" means there were more rows: aggregate or filter 
     {
       title: 'List datasets',
       description:
-        "The team's saved datasets, certified ones first: name, whether a team lead certified it, description, connection, parameters and output columns. Give a name to also get that dataset's SQL. Dashboards read data only through datasets. Prefer certified datasets: their rules were checked.",
-      inputSchema: z.object({ name: z.string().optional().describe('A dataset name, to get its SQL too.') }),
+        "The team's saved datasets, certified ones first, in short: name, whether a team lead certified it, the start of its description, connection and parameter names. Give a name to get one dataset in full: description, parameters (types and defaults), output columns and SQL. Dashboards read data only through datasets. Prefer certified datasets: their rules were checked.",
+      inputSchema: z.object({ name: z.string().optional().describe('A dataset name, to get it in full.') }),
       annotations: read,
     },
     (args) => guard(() => ws.listDatasets(args)),

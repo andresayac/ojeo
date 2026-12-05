@@ -142,10 +142,12 @@ describe('datasets', () => {
     const all = (await call(es, 'list_datasets')).data.datasets;
     expect(all.map((d: { name: string }) => d.name)).toEqual([DATASET.name]);
     expect(all[0]).not.toHaveProperty('sql');
-    expect(all[0].columns).toHaveLength(2);
+    expect(all[0]).not.toHaveProperty('columns');
+    expect(all[0].parameters).toEqual(['from']);
     const one = (await call(es, 'list_datasets', { name: DATASET.name })).data.datasets;
     expect(one).toHaveLength(1);
     expect(one[0].sql).toBe(DATASET.sql);
+    expect(one[0].columns).toHaveLength(2);
     expect((await call(es, 'list_datasets', { name: 'missing' })).text).toMatch(/no dataset "missing"/);
   });
 

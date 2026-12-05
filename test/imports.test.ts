@@ -244,11 +244,11 @@ describe('the team file store', () => {
   it('loads the sample again without touching the datasets a team changed, with defaults that end today', async () => {
     await loadSample(world.services, eva, new Date('2027-03-10T12:00:00Z'));
     const ws = new Workspace(world.services, eva);
-    const byDay = (await ws.listDatasets({ name: 'sample_sales_by_day' })).datasets[0]!;
+    const byDay = await ws.datasetDetail('sample_sales_by_day');
     expect(byDay.parameters).toEqual(expect.arrayContaining([expect.objectContaining({ name: 'from', default: '2027-02-09' }), expect.objectContaining({ name: 'to', default: '2027-03-10' })]));
     await ws.saveDataset({ ...{ name: 'sample_channels', connection: 'files' }, description: 'Our own channels.', sql: 'SELECT channel FROM sample_orders GROUP BY channel' });
     await loadSample(world.services, eva, new Date('2027-03-11T12:00:00Z'));
-    const channels = (await ws.listDatasets({ name: 'sample_channels' })).datasets[0]!;
+    const channels = await ws.datasetDetail('sample_channels');
     expect(channels.description).toBe('Our own channels.');
   });
 });

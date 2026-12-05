@@ -61,6 +61,34 @@ export async function teamRegion(s: Services, teamId: string): Promise<Region> {
   };
 }
 
+/** Characters of a dataset's description in a list of datasets: enough to choose one. */
+const BRIEF_DESCRIPTION = 200;
+
+/** A dataset's description in a list: its start, cut at a word, on one line. */
+export function briefDescription(text: string): string {
+  const flat = text.replace(/\s+/g, ' ').trim();
+  if (flat.length <= BRIEF_DESCRIPTION) return flat;
+  const cut = flat.slice(0, BRIEF_DESCRIPTION);
+  const space = cut.lastIndexOf(' ');
+  return `${(space > BRIEF_DESCRIPTION * 0.6 ? cut.slice(0, space) : cut).replace(/[\s,;:.]+$/, '')}…`;
+}
+
+/**
+ * The database and table a person or the model named. A table may come as it
+ * is written in SQL, database.table, quoted or not: the database part is taken
+ * when it is one of the connection's, and a database given twice is given once.
+ */
+export function splitTableName(databases: readonly string[], database: string | undefined, table: string): { database: string | undefined; table: string } {
+  const unquote = (s: string) => s.trim().replace(/^[`"](.*)[`"]$/, '$1');
+  const name = table.trim();
+  const dot = /^([`"]?)([^`".]+)\1\.(.+)$/.exec(name);
+  if (dot) {
+    const db = dot[2]!;
+    if (databases.includes(db) && (database === undefined || database === db)) return { database: db, table: unquote(dot[3]!) };
+  }
+  return { database, table: unquote(name) };
+}
+
 export const TOOL_ROW_LIMIT = { default: 200, max: 2_000 };
 /** Rows a dashboard data source may load. */
 export const RENDER_ROW_LIMIT = 5_000;
@@ -320,7 +348,8 @@ export class Workspace {
         databases: c.databases,
         query_timeout_s: Math.round(c.settings.timeoutMs / 1000),
       })),
-      datasets,
+      // In short, as list_datasets gives them: one in full comes by name.
+      datasets: datasets.map((d) => ({ ...d, description: briefDescription(d.description) })),
       guides: await listGuides(this.#s.db, this.who.teamId),
       ...(await (async () => {
         const region = await teamRegion(this.#s, this.who.teamId);
@@ -338,19 +367,21 @@ export class Workspace {
 
   async describeTable(input: { connection?: string; database?: string; table: string; sample_rows?: number }) {
     const conn = await this.#connection(input.connection);
-    const database = this.#database(conn, input.database);
+    const named = splitTableName(conn.databases, input.database, input.table);
+    const database = this.#database(conn, named.database);
+    const table = named.table;
     const connector = this.#s.pool.get(conn);
-    const columns = await connector.describeTable(database, input.table);
+    const columns = await connector.describeTable(database, table);
     if (!columns.length) {
-      throw new UserError(`Table "${database}.${input.table}" was not found. Use list_tables to see the available tables.`);
+      throw new UserError(`Table "${database}.${table}" was not found. Use list_tables to see the available tables.`);
     }
     const n = Math.max(0, Math.min(input.sample_rows ?? 5, 20));
     // Sample rows are cut to size like any query result: wide or long values would fill the model's context.
-    const sample = n > 0 ? toOutput(await connector.sampleRows(database, input.table, n, { maxBytes: RESULT_BYTES.tool })) : undefined;
+    const sample = n > 0 ? toOutput(await connector.sampleRows(database, table, n, { maxBytes: RESULT_BYTES.tool })) : undefined;
     return {
       connection: conn.name,
       database,
-      table: input.table,
+      table,
       columns,
       ...(sample
         ? { sample_rows: sample.rows, ...(sample.truncated && sample.rows.length < n ? { sample_note: 'Some sample rows were left out to keep the answer small.' } : {}) }
@@ -383,31 +414,55 @@ export class Workspace {
    * The team's datasets. The SQL comes only for the one asked for by name:
    * every dataset's SQL at once is long and rarely needed.
    */
+  /**
+   * The team's datasets, certified ones first (a team lead checked their
+   * rules), in short: a team's list grows long, and every read of it goes into
+   * the model's context. With a name, that one dataset in full.
+   */
   async listDatasets(input: { name?: string | undefined } = {}) {
+    if (input.name) return { datasets: [await this.datasetDetail(input.name)] };
+    const rows = await this.#s.db.query<{ name: string; description: string; parameters: ParamDef[]; connection_name: string; certified: boolean }>(
+      `SELECT d.name, d.description, d.parameters, c.name AS connection_name, d.certified_at IS NOT NULL AS certified
+         FROM datasets d JOIN connections c ON c.id = d.connection_id
+        WHERE d.team_id = $1 ORDER BY (d.certified_at IS NULL), d.name`,
+      [this.who.teamId],
+    );
+    return {
+      datasets: rows.map((d) => ({
+        name: d.name,
+        certified: d.certified,
+        description: briefDescription(d.description),
+        connection: d.connection_name,
+        parameters: d.parameters.map((p) => p.name),
+      })),
+      note: 'In short. Give a name to get one dataset in full: its description, parameters (types and defaults), output columns and SQL.',
+    };
+  }
+
+  /** One dataset in full: who certified it, its description, parameters, output columns and SQL. */
+  async datasetDetail(name: string) {
     const rows = await this.#s.db.query<DatasetRow>(
       `SELECT d.id, d.name, d.description, d.sql, d.parameters, d.columns, d.connection_id,
               c.name AS connection_name, d.version, d.updated_at, d.certified_at, u.name AS certified_by_name
          FROM datasets d JOIN connections c ON c.id = d.connection_id LEFT JOIN users u ON u.id = d.certified_by
-        WHERE d.team_id = $1 ${input.name ? 'AND d.name = $2' : ''} ORDER BY (d.certified_at IS NULL), d.name`,
-      input.name ? [this.who.teamId, input.name] : [this.who.teamId],
+        WHERE d.team_id = $1 AND d.name = $2`,
+      [this.who.teamId, name],
     );
-    if (input.name && !rows.length) {
-      throw new UserError(`There is no dataset "${input.name}" in this team. Call list_datasets without a name to see them.`, 'not_found', 'dataset.not_found', { p1: input.name });
+    const d = rows[0];
+    if (!d) {
+      throw new UserError(`There is no dataset "${name}" in this team. Call list_datasets without a name to see them.`, 'not_found', 'dataset.not_found', { p1: name });
     }
     return {
-      // Certified ones first: a team lead checked their rules.
-      datasets: rows.map((d) => ({
-        name: d.name,
-        certified: d.certified_at !== null,
-        ...(d.certified_at ? { certified_by: d.certified_by_name, certified_at: new Date(d.certified_at).toISOString() } : {}),
-        description: d.description,
-        connection: d.connection_name,
-        parameters: d.parameters,
-        columns: d.columns,
-        ...(input.name ? { sql: d.sql } : {}),
-        version: d.version,
-        updated_at: new Date(d.updated_at).toISOString(),
-      })),
+      name: d.name,
+      certified: d.certified_at !== null,
+      ...(d.certified_at ? { certified_by: d.certified_by_name, certified_at: new Date(d.certified_at).toISOString() } : {}),
+      description: d.description,
+      connection: d.connection_name,
+      parameters: d.parameters,
+      columns: d.columns,
+      sql: d.sql,
+      version: d.version,
+      updated_at: new Date(d.updated_at).toISOString(),
     };
   }
 

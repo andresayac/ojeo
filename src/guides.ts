@@ -57,8 +57,9 @@ export const GUIDE_READ = {
   longFile: 12_000,
   /** Most characters of text one read returns. */
   maxText: 30_000,
-  /** Matches one search returns. */
-  matches: 20,
+  /** Matches one search returns, unless it asks for more (up to maxMatches): the first few usually point to the passage. */
+  matches: 10,
+  maxMatches: 30,
   /** Text before a long file's first heading, shown with its outline. */
   intro: 1_500,
 } as const;
@@ -530,7 +531,8 @@ function fileOutline(head: { guide: string; file: string; size: number }, text: 
  * the guides and files that hold every word somewhere; the lines are found
  * here.
  */
-export async function searchGuides(db: Db, teamId: string, input: { query: string; guide?: string | undefined }) {
+export async function searchGuides(db: Db, teamId: string, input: { query: string; guide?: string | undefined; limit?: number | undefined }) {
+  const keep = Math.max(1, Math.min(Math.trunc(input.limit ?? GUIDE_READ.matches), GUIDE_READ.maxMatches));
   // Quotes and punctuation around a word are not part of it: "valid sale", → valid, sale.
   const words = [
     ...new Set(
@@ -564,7 +566,7 @@ export async function searchGuides(db: Db, teamId: string, input: { query: strin
   let total = 0;
   const matches: { guide: string; file: string; line: number; heading?: string; text: string }[] = [];
   for (const r of rows) {
-    const found = findLines(r.body, words, r.path === null || isMarkdown(r.path), GUIDE_READ.matches - matches.length);
+    const found = findLines(r.body, words, r.path === null || isMarkdown(r.path), keep - matches.length);
     total += found.count;
     for (const m of found.first) matches.push({ guide: r.guide, file: r.path ?? SKILL_FILE, ...m });
   }
@@ -572,7 +574,7 @@ export async function searchGuides(db: Db, teamId: string, input: { query: strin
     total === 0
       ? 'Nothing found: every word must be on the same line. Try fewer or other words.'
       : total > matches.length
-        ? `The first ${matches.length} of ${total} lines: add a word, or name a guide, to narrow it.`
+        ? `The first ${matches.length} of ${total} lines: add a word, or name a guide, to narrow it (or ask for up to ${GUIDE_READ.maxMatches} with limit).`
         : undefined;
   return { query: input.query, total, matches, ...(note ? { note } : {}) };
 }

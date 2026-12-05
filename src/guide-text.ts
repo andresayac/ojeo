@@ -287,10 +287,10 @@ export function fileIndex(files: FileEntry[], folder = ''): string[] {
 }
 
 /** A long line cut around where the words were found. */
-function around(line: string, at: number, max = 240): string {
+function around(line: string, at: number, max = 160): string {
   const text = line.trim();
   if (text.length <= max) return text;
-  const from = Math.max(0, Math.min(at - (line.length - line.trimStart().length) - 60, text.length - max));
+  const from = Math.max(0, Math.min(at - (line.length - line.trimStart().length) - 40, text.length - max));
   return `${from > 0 ? '…' : ''}${text.slice(from, from + max)}${from + max < text.length ? '…' : ''}`;
 }
 

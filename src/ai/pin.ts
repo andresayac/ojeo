@@ -135,8 +135,8 @@ export async function pinVisual(services: PlatformServices, who: Principal, conv
   let connection: string | undefined;
   if (evidence.tool === 'run_dataset') {
     const name = String(evidence.input['name'] ?? '');
-    const ds = (await ws.listDatasets({ name })).datasets[0];
-    if (!ds?.sql) throw new UserError(`The dataset "${name}" no longer exists.`, 'not_found', 'pin.no_dataset', { p1: name });
+    const ds = await ws.datasetDetail(name).catch(() => null);
+    if (!ds) throw new UserError(`The dataset "${name}" no longer exists.`, 'not_found', 'pin.no_dataset', { p1: name });
     sql = ds.sql;
     connection = ds.connection;
     parameters = (ds.parameters as ParamDef[]).map((p) => (Object.hasOwn(used, p.name) ? { ...p, default: used[p.name] as ParamDef['default'] } : p));

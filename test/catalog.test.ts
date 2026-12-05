@@ -79,7 +79,8 @@ describe('certified datasets', () => {
         ['sales_by_campaign', true],
         ['all_orders', false],
       ]);
-      expect(list.datasets[0].certified_by).toBe('Ana');
+      // Who certified it comes with the dataset in full.
+      expect(JSON.parse((await box.call('list_datasets', { name: 'sales_by_campaign' })).text).datasets[0].certified_by).toBe('Ana');
       const ws = JSON.parse((await box.call('get_workspace', {})).text);
       expect(ws.datasets[0]).toMatchObject({ name: 'sales_by_campaign', certified: true });
     } finally {
