@@ -18,6 +18,7 @@ import {
 } from '../access.js';
 import { Dashboards, type VersionRef, type Visibility } from '../dashboards/service.js';
 import { TeamShares } from '../dashboards/team-shares.js';
+import { bundleOf, TeamComponents } from '../team-components.js';
 import { teamDesignChoices } from '../design-systems.js';
 import type { Principal } from '../auth.js';
 import { Schedules } from '../schedules/service.js';
@@ -51,6 +52,14 @@ import { TouchEditSchema } from '../dashboards/touch.js';
 
 /** Routes that do not act on the active team, so a window showing another team may call them. */
 const TEAM_FREE_PATH = /^\/api\/(auth|shared|me|invitations|setup|admin)(\/|$)/;
+
+/** A frame's script of the team's own components; none when the team has none. Never cached: approvals change it. */
+function script(c: Ctx, code: string | null): Response {
+  if (code === null) return c.json({ error: 'This team has no components of its own.' }, 404);
+  return new Response(code, {
+    headers: { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'private, no-store', 'x-content-type-options': 'nosniff' },
+  });
+}
 
 /** Single sign-ons started from one address in 15 minutes: each keeps a state for ten minutes. */
 const SSO_STARTS = new Limiter('sso-start', 30, 15 * 60_000);
@@ -478,6 +487,8 @@ export function apiRoutes(root: Hono, services: McpServices, options: ApiOptions
         currency: region.currency,
         // Colors, type and styles: the design system its look names, else the team's; null for the platform's look.
         design: await ctx.dashboards.designOf(dashboard.doc),
+        // The team's own components, as this version draws them: the frame's script, by its address and hash.
+        frame_components: await ctx.dashboards.ownComponents(dashboard.version.kind, '/api/components/own/{mode}.js'),
       });
     } catch (err) {
       return fail(c, err);
@@ -723,7 +734,19 @@ export function apiRoutes(root: Hono, services: McpServices, options: ApiOptions
           currency: region.currency,
           // Drawn as its own team draws it.
           design: await s.dashboards.designOf(doc),
+          // Its team's own components, approved versions only: fetched from this share's own address.
+          frame_components: await s.dashboards.ownComponents('published', `${c.req.path}/components.js`),
         });
+      } catch (err) {
+        return sharedFail(c, err);
+      }
+    });
+
+    app.get(`${prefix}/components.js`, async (c) => {
+      const s = await resolve(c);
+      if (s instanceof Response) return s;
+      try {
+        return script(c, await s.dashboards.ownComponentsCode('published'));
       } catch (err) {
         return sharedFail(c, err);
       }
@@ -887,6 +910,33 @@ export function apiRoutes(root: Hono, services: McpServices, options: ApiOptions
     if (ctx.error) return ctx.error;
     try {
       return c.json(await teamDesignChoices(services.db, ctx.session.principal!.teamId));
+    } catch (err) {
+      return fail(c, err);
+    }
+  });
+
+  /** A frame's script with the team's own components: as drafts draw them, or as published pages do. */
+  app.get('/api/components/own/:file', async (c) => {
+    const ctx = withTeam(c);
+    if (ctx.error) return ctx.error;
+    const mode = c.req.param('file') === 'draft.js' ? 'draft' : c.req.param('file') === 'published.js' ? 'published' : null;
+    if (!mode) return c.notFound();
+    try {
+      return script(c, await ctx.dashboards.ownComponentsCode(mode));
+    } catch (err) {
+      return fail(c, err);
+    }
+  });
+
+  /** One version of a component of the team, alone: what its review shows drawn. */
+  app.get('/api/components/own/:tag/:file', async (c) => {
+    const ctx = withTeam(c);
+    if (ctx.error) return ctx.error;
+    const version = /^(\d{1,6})\.js$/.exec(c.req.param('file'))?.[1];
+    if (!version) return c.notFound();
+    try {
+      const one = await new TeamComponents(db, ctx.session.principal!.teamId).version(c.req.param('tag'), Number(version));
+      return script(c, bundleOf([one])?.code ?? null);
     } catch (err) {
       return fail(c, err);
     }

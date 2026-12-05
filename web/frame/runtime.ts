@@ -34,6 +34,7 @@ import {
   type FormatSpec,
   type Look,
 } from '../../src/shared/template.js';
+import { PLATFORM_CONTRACT } from '../../src/shared/contract.js';
 import { cleanDesign, DEFAULT_PALETTE, designVariables, MAX_PALETTE, themeColors, type DesignTokens } from '../../src/shared/design.js';
 
 type Column = { name: string; type: string };
@@ -426,7 +427,8 @@ function makeDrillable(el: HTMLElement, open: () => void) {
 
 const registry = new Map<string, ComponentImpl>();
 window.platform = {
-  version: 1,
+  // The contract components are written for (src/shared/contract.ts).
+  version: PLATFORM_CONTRACT,
   // A plugin that registers wrongly is told so in the console, rather than its component silently missing.
   defineComponent(tag, impl) {
     if (typeof tag !== 'string' || !/^pt-[a-z][a-z0-9-]*$/.test(tag)) {

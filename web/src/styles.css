@@ -988,6 +988,18 @@ svg.lucide.md-link-ico { width: 12px; height: 12px; }
 .pv-text { height: 5px; background: var(--muted) !important; opacity: 0.35; }
 .pv-text.short { width: 70%; }
 /* Where a team works, in its administration */
+/* The team's own components: the list, and the review of a version. */
+.own-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.own-list li { display: flex; align-items: center; gap: var(--space-3); padding: var(--space-3) 0; border-top: 1px solid var(--line); }
+.own-list li:first-child { border-top: 0; }
+.own-list-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.own-review h3 { font-size: 13px; margin: var(--space-2) 0 0; color: var(--muted); }
+.own-back { align-self: flex-start; }
+.own-preview { width: 100%; border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--bg); }
+.own-attributes code { font-size: 12px; }
+.own-code { margin: 0; max-height: 420px; overflow: auto; padding: var(--space-3); background: var(--sunken); border-radius: var(--radius-md); font-size: 12px; line-height: 1.5; white-space: pre; tab-size: 2; }
+.own-decide { border-top: 1px solid var(--line); padding-top: var(--space-3); }
+.own-delete { justify-content: flex-end; }
 /* Single sign-on: the organization's provider and the rules that give teams. */
 .sso-summary { display: flex; flex-direction: column; gap: var(--space-3); }
 .sso-facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 16px; margin: 0; font-size: 13px; }

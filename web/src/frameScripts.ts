@@ -16,6 +16,9 @@ const bytes = new Map<string, Promise<ArrayBuffer>>();
 
 /** The only files a frame may ask for. */
 const SCRIPT = /^\/(static\/vendor\/echarts\.min\.js|static\/frame\/frame\.js|plugins\/[a-z0-9][a-z0-9_-]*\/[\w-]+(\/[\w-]+)*\.m?js)$/;
+/** The team's own components (src/http/static.ts names the same addresses): fetched with this page's session or a share's key. */
+const OWN_COMPONENTS =
+  /^\/api\/(components\/own\/(draft|published|pt-x-[a-z][a-z0-9-]{1,40}\/\d{1,6})|shared\/[A-Za-z0-9_-]{8,100}\/components|team-shares\/[0-9a-f-]{36}\/components)\.js$/;
 const STYLE = /^\/static\/frame\/frame\.css$/;
 const FONT = /^\/(assets|static\/frame)\/[\w-]+\.woff2$/;
 const VERSION = /^[\w-]{1,32}$/;
@@ -51,7 +54,7 @@ function isVersioned(item: unknown, pattern: RegExp): item is { src: string; v: 
 export function answerScriptRequest(msg: unknown, frame: Window): boolean {
   if (!msg || typeof msg !== 'object' || (msg as { type?: unknown }).type !== 'scripts-needed') return false;
   const { scripts, style, fonts } = msg as { scripts?: unknown; style?: unknown; fonts?: unknown };
-  if (!Array.isArray(scripts) || scripts.length === 0 || scripts.length > MAX_FILES || !scripts.every((s) => isVersioned(s, SCRIPT))) return true;
+  if (!Array.isArray(scripts) || scripts.length === 0 || scripts.length > MAX_FILES || !scripts.every((s) => isVersioned(s, SCRIPT) || isVersioned(s, OWN_COMPONENTS))) return true;
   // A frame of an older server asks for scripts only.
   const css = style === undefined || style === null ? null : isVersioned(style, STYLE) ? style : undefined;
   const faces = fonts === undefined ? [] : Array.isArray(fonts) && fonts.length <= MAX_FILES && fonts.every((f) => typeof f === 'string' && FONT.test(f)) ? (fonts as string[]) : undefined;

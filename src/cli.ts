@@ -1,4 +1,5 @@
 import { createInterface } from 'node:readline';
+import { dirname } from 'node:path';
 import { parseArgs } from 'node:util';
 import { loadConfig, loadDotEnv } from './config.js';
 import { isUserError, UserError } from './errors.js';
@@ -27,6 +28,8 @@ import {
   type Role,
 } from './admin.js';
 import { createClickHouseConnector } from './connectors/clickhouse.js';
+import { componentGuide } from './plugin-contract.js';
+import { checkPlugin, newPlugin, previewPlugin } from './plugin-kit.js';
 import { createMysqlConnector } from './connectors/mysql.js';
 import { createPostgresConnector } from './connectors/postgres.js';
 
@@ -63,6 +66,13 @@ Usage: npm run cli -- <command> [options]
   plugin list
   plugin enable --team <org/team> --plugin <name>
   plugin disable --team <org/team> --plugin <name>
+
+Plugin kit (no database needed; see docs/plugins.md):
+  plugin new <name> [--dir <folder>]     A new plugin with one working component, to start from (folder: plugins)
+  plugin check <folder> [--pictures <folder>] [--browser <path>]
+                                         Reads it as the server will and draws every example, light and dark
+  plugin preview <folder> [--port <n>]   Shows its components in the real frame; draws them again on every save
+  plugin guide                           How to write a component: the platform's contract
 
 With the embedded database, stop the server before running these commands.`;
 
@@ -347,12 +357,43 @@ async function run(rt: Runtime, command: string, action: string | undefined, fla
   }
 }
 
+/** The plugin kit's commands. */
+async function kit(action: string, target: string | undefined, flags: Flags) {
+  const pluginsDir = process.env['PLUGINS_DIR'] || 'plugins';
+  if (action === 'guide') {
+    console.log(componentGuide());
+    return;
+  }
+  if (!target) throw new UserError(`Name the plugin${action === 'new' ? '' : "'s folder"}: npm run cli -- plugin ${action} <${action === 'new' ? 'name' : 'folder'}>`);
+  if (action === 'new') {
+    const files = newPlugin({ name: target, dir: flags.dir ?? pluginsDir });
+    const folder = dirname(files[0]!);
+    console.log(['A new plugin, ready to try:', ...files.map((f) => `  ${f}`), `Next: npm run cli -- plugin preview ${folder}`].join('\n'));
+    return;
+  }
+  if (action === 'check') {
+    const result = await checkPlugin({ dir: target, pluginsDir, pictures: flags.pictures, browser: flags.browser });
+    console.log(result.lines.join('\n'));
+    console.log(result.ok ? 'The plugin is ready.' : 'The plugin has problems (✗ above).');
+    if (!result.ok) process.exitCode = 1;
+    return;
+  }
+  const port = Number(flags.port ?? 4180);
+  if (!Number.isInteger(port) || port < 1 || port > 65_535) throw new UserError('--port is a port number, such as 4180.');
+  const preview = previewPlugin({ dir: target, pluginsDir, port });
+  console.log(`Preview on ${preview.url} (Ctrl+C to stop). Each save draws the components again.`);
+  await new Promise<void>((resolve) => process.once('SIGINT', () => {
+    preview.close();
+    resolve();
+  }));
+}
+
 async function main() {
   const { positionals, values } = parseArgs({
     allowPositionals: true,
     strict: true,
     options: Object.fromEntries(
-      ['name', 'id', 'org', 'email', 'team', 'role', 'prefix', 'url', 'user', 'databases', 'timeout', 'rows', 'area', 'plugin'].map((k) => [
+      ['name', 'id', 'org', 'email', 'team', 'role', 'prefix', 'url', 'user', 'databases', 'timeout', 'rows', 'area', 'plugin', 'dir', 'pictures', 'port', 'browser'].map((k) => [
         k,
         { type: 'string' as const },
       ]),
@@ -364,6 +405,11 @@ async function main() {
     return;
   }
   loadDotEnv();
+  // The plugin kit works on a folder, without the platform's database.
+  if (command === 'plugin' && action && ['new', 'check', 'preview', 'guide'].includes(action)) {
+    await kit(action, positionals[2], values as Flags);
+    return;
+  }
   const rt = await openRuntime(loadConfig());
   try {
     await run(rt, command, action, values as Flags);

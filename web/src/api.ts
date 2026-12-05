@@ -201,6 +201,53 @@ export interface SharedDashboard {
   currency: string;
   /** The design system it is drawn with, as its own team draws it; null: the platform's look. */
   design: DesignSystemInfo | null;
+  /** The script of its team's own components (approved versions), by address and hash; null: none. */
+  frame_components?: FrameComponents | null;
+}
+
+/** A team's own component in the team's settings: its approved version and any waiting for review. */
+export interface OwnComponentSummary {
+  tag: string;
+  title: string;
+  description: string;
+  approved: { version: number; by: string | null; at: string | null } | null;
+  pending: { version: number; by: string | null; at: string } | null;
+  rejected: { version: number; note: string | null } | null;
+}
+
+export interface OwnComponentAttribute {
+  type: string;
+  description: string;
+  required?: boolean;
+  values?: string[];
+  of?: string;
+}
+
+/** One version of a team's component, for its review. */
+export interface OwnComponentVersion {
+  version: number;
+  status: 'pending' | 'approved' | 'rejected' | 'replaced';
+  spec: {
+    title: string;
+    description: string;
+    attributes: Record<string, OwnComponentAttribute>;
+    example: string;
+    sample: Record<string, { columns: { name: string; type: string }[]; rows: unknown[][] }>;
+  };
+  code: string;
+  proposed_by: string | null;
+  proposed_at: string;
+  reviewed_by: string | null;
+  reviewed_at: string | null;
+  review_note: string | null;
+  /** Its script alone, to draw its example: by address and hash. */
+  frame: FrameComponents | null;
+}
+
+/** Where the frame gets the team's own components, and the hash its policy allows. */
+export interface FrameComponents {
+  src: string;
+  sha256: string;
 }
 
 /** What is left before a team can make its first dashboard. */
@@ -474,6 +521,8 @@ export interface Dashboard extends DashboardSummary {
   currency: string;
   /** The design system it is drawn with: the one its look names, else the team's; null: the platform's look. */
   design: DesignSystemInfo | null;
+  /** The script of the team's own components as this version draws them; null: none. */
+  frame_components?: FrameComponents | null;
 }
 
 /** What the person clicked in the drawn dashboard, as the frame reports it. */
@@ -638,6 +687,8 @@ export interface TeamAdmin {
   region_defaults: { currency: string; time_zone: string; locale: string };
   /** The organization's design systems, and the team's default. */
   design: DesignChoices;
+  /** The team's own components (pt-x-…) and their review. */
+  own_components: OwnComponentSummary[];
   guides: TeamGuideSummary[];
   datasets: TeamDataset[];
 }
@@ -1022,6 +1073,11 @@ export const admin = {
       ? request<DesignSystem>('POST', `/api/admin/orgs/${enc(org)}/design-systems`, input)
       : request<DesignSystem>('PUT', `/api/admin/orgs/${enc(org)}/design-systems/${enc(id)}`, input),
   deleteDesignSystem: (org: string, id: string) => request<{ ok: true }>('DELETE', `/api/admin/orgs/${enc(org)}/design-systems/${enc(id)}`),
+  ownComponent: (team: string, tag: string) => request<{ tag: string; versions: OwnComponentVersion[] }>('GET', `${teamPath(team)}/components/${enc(tag)}`),
+  /** A lead approves or rejects the version waiting for review. */
+  reviewComponent: (team: string, tag: string, version: number, decision: 'approve' | 'reject', note: string) =>
+    request<{ tag: string; versions: OwnComponentVersion[] }>('POST', `${teamPath(team)}/components/${enc(tag)}/${version}/review`, { decision, note }),
+  deleteComponent: (team: string, tag: string) => request<{ ok: true }>('DELETE', `${teamPath(team)}/components/${enc(tag)}`),
   /** Saves the organization's single sign-on, once the server checked that its provider answers. */
   saveSso: (org: string, input: SsoInput) => request<SsoSettings>('PUT', `/api/admin/orgs/${enc(org)}/sso`, input),
   removeSso: (org: string) => request<{ ok: true }>('DELETE', `/api/admin/orgs/${enc(org)}/sso`),

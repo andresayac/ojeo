@@ -271,8 +271,8 @@ The second thing the assistant does: a person asks a question and it investigate
 | ID | Requirement | Scope | Status |
 |---|---|---|---|
 | CMP-4 | Plugins: a package adds components without touching the platform. It is installed on the installation and each team enables the ones it uses. | Support | Done |
-| CMP-7 | Custom component: when none fits, the AI writes one inside the dashboard, with its own code. The team lead reviews and approves it; from then on it is a plugin the whole team uses. | Later | Not started |
-| CMP-8 | Plugin development kit: project template, preview and tests. The contract is versioned. | Later | Not started |
+| CMP-7 | Custom component: when none fits, the AI writes one inside the dashboard, with its own code. The team lead reviews and approves it; from then on it is a plugin the whole team uses. | Later | Done. `propose_component` (pt-x- tags), drawn at once with sample data for the assistant; drafts use it, a lead reviews each version (drawn, settings, code) and pages with it are published only once approved |
+| CMP-8 | Plugin development kit: project template, preview and tests. The contract is versioned. | Later | Done. `plugin new`, `plugin check` (draws every example in a headless browser), `plugin preview` and `plugin guide`; manifests name the contract version (`platform`); docs/plugins.md |
 | CMP-9 | Plugins can also add connectors, themes and output formats. | Later | Not started |
 | CMP-10 | Community plugin gallery. | Later | Not started |
 | MCP-2 | **The platform as an MCP client**: each team registers the MCP servers of its applications. | Later | Not started |
@@ -303,7 +303,7 @@ Core requirements, by step of the loop:
 | Sign-in and tokens | 2 | 0 | 0 |
 | **Core, total (61)** | **60** | **1** | **0** |
 
-Around the core: the 33 support requirements are done. Of the 38 later requirements, 6 are done (AUT-3, FUE-9, IA-9, IA-10, SHR-3, TAB-16), 4 are partly covered and the rest are not started.
+Around the core: the 33 support requirements are done. Of the 38 later requirements, 8 are done (AUT-3, CMP-7, CMP-8, FUE-9, IA-9, IA-10, SHR-3, TAB-16), 4 are partly covered and the rest are not started.
 
 So the loop from creating a report to delivering it is built, and a first report no longer needs a database: a file or the sample data is enough. What is left in the core is the product's name (OSS-1).
 
@@ -328,9 +328,9 @@ In this order. Each item closes a gap in the core.
 5. **Open source basics** (OSS-1): license, contribution guide and public repository are done; the name is still the owner's decision.
 6. **Components from real reports** (CMP-6): done, with dependent and search filters (TAB-13).
 
-After the core, in the order they are most likely to matter: custom components and the plugin kit (CMP-7, CMP-8), and application connectors over MCP (MCP-2 to MCP-10).
+After the core, in the order they are most likely to matter: alerts when a figure crosses a threshold (SHR-5), plugins for connectors, themes and formats (CMP-9), and application connectors over MCP (MCP-2 to MCP-10).
 
-What has been delivered so far is described in the README: the MCP server and the data layer, the page format with its components and plugins, administration, the Docker installation, the assistant next to the dashboard, the creation wizard, editing by selecting and touching, version history, the analysis assistant, guides, certified datasets, the audit log, the regional and currency settings, the controls to edit a component by hand, the design systems, the assistant looking at the dashboard and single sign-on.
+What has been delivered so far is described in the README: the MCP server and the data layer, the page format with its components and plugins, administration, the Docker installation, the assistant next to the dashboard, the creation wizard, editing by selecting and touching, version history, the analysis assistant, guides, certified datasets, the audit log, the regional and currency settings, the controls to edit a component by hand, the design systems, the assistant looking at the dashboard, single sign-on, the team's own components and the plugin kit.
 
 ## 8. The model
 

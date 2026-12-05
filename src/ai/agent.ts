@@ -414,7 +414,7 @@ const DASHBOARD_TOOLS = new Set(['save_dashboard', 'edit_dashboard_block', 'repl
  * before it, and two edits of one dashboard must not race) and the
  * platform's own tools, which read what earlier tools stored.
  */
-const RUN_ALONE = new Set(['save_dataset', ...DASHBOARD_TOOLS, SUBMIT_ANALYSIS, SUBMIT_PLAN, SUBMIT_PROPOSALS]);
+const RUN_ALONE = new Set(['save_dataset', 'propose_component', ...DASHBOARD_TOOLS, SUBMIT_ANALYSIS, SUBMIT_PLAN, SUBMIT_PROPOSALS]);
 /** Changes to part of a dashboard: one asked for with another in the same step goes on top of it. */
 const LOCAL_EDITS = new Set(['edit_dashboard_block', 'replace_in_dashboard']);
 

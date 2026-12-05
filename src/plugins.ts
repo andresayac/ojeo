@@ -1,6 +1,7 @@
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, resolve, sep } from 'node:path';
 import { z } from 'zod';
+import { PLATFORM_CONTRACT } from './shared/contract.js';
 
 /**
  * Plugins add components to dashboards. Each plugin is a folder with a
@@ -11,6 +12,8 @@ import { z } from 'zod';
  */
 
 export const ATTRIBUTE_TYPES = ['string', 'number', 'boolean', 'enum', 'data', 'column', 'columns', 'format', 'condition', 'drill'] as const;
+
+export { PLATFORM_CONTRACT };
 
 const AttributeSpec = z
   .object({
@@ -26,7 +29,7 @@ const AttributeSpec = z
   .strict();
 export type AttributeSpec = z.infer<typeof AttributeSpec>;
 
-const ComponentSpec = z
+export const ComponentSpecSchema = z
   .object({
     tag: z.string().regex(/^pt-[a-z][a-z0-9-]*$/, 'Component tags start with "pt-" and use lowercase letters, digits and hyphens'),
     title: z.string().min(1).max(80),
@@ -35,7 +38,7 @@ const ComponentSpec = z
     example: z.string().min(1).max(2000),
   })
   .strict();
-export type ComponentSpec = z.infer<typeof ComponentSpec>;
+export type ComponentSpec = z.infer<typeof ComponentSpecSchema>;
 
 const Manifest = z
   .object({
@@ -44,7 +47,9 @@ const Manifest = z
     title: z.string().min(1).max(80),
     description: z.string().min(1).max(1000),
     entry: z.string().regex(/^[\w./-]+\.js$/),
-    components: z.array(ComponentSpec).min(1),
+    /** The contract version it was written for (PLATFORM_CONTRACT); 1 when left out. */
+    platform: z.number().int().min(1).optional(),
+    components: z.array(ComponentSpecSchema).min(1),
   })
   .strict();
 
@@ -57,19 +62,37 @@ export interface Plugin extends z.infer<typeof Manifest> {
 export const BUILTIN_PLUGINS = new Set(['core']);
 const GENERIC_COMPONENT_ATTRIBUTES = new Set(['class', 'style', 'data-if']);
 
-function checkManifest(plugin: z.infer<typeof Manifest>): string[] {
+/** What is wrong with one component's attributes, beyond their shape: reserved names, enums without values, columns of no data source. */
+export function componentProblems(c: ComponentSpec): string[] {
   const problems: string[] = [];
-  for (const c of plugin.components) {
-    for (const [name, spec] of Object.entries(c.attributes)) {
-      if (GENERIC_COMPONENT_ATTRIBUTES.has(name)) problems.push(`${c.tag}: "${name}" is reserved`);
-      if (spec.type === 'enum' && !spec.values) problems.push(`${c.tag}.${name}: enum needs "values"`);
-      if (spec.type === 'column' || spec.type === 'columns' || spec.type === 'condition') {
-        const source = spec.of ? c.attributes[spec.of] : undefined;
-        if (!source || source.type !== 'data') problems.push(`${c.tag}.${name}: "of" must name a "data" attribute`);
-      }
+  for (const [name, spec] of Object.entries(c.attributes)) {
+    if (GENERIC_COMPONENT_ATTRIBUTES.has(name)) problems.push(`${c.tag}: "${name}" is reserved`);
+    if (spec.type === 'enum' && !spec.values) problems.push(`${c.tag}.${name}: enum needs "values"`);
+    if (spec.type === 'column' || spec.type === 'columns' || spec.type === 'condition') {
+      const source = spec.of ? c.attributes[spec.of] : undefined;
+      if (!source || source.type !== 'data') problems.push(`${c.tag}.${name}: "of" must name a "data" attribute`);
     }
   }
   return problems;
+}
+
+/** What is wrong with a manifest beyond its shape; empty when the plugin can load. */
+export function manifestProblems(plugin: z.infer<typeof Manifest>): string[] {
+  const problems = plugin.components.flatMap(componentProblems);
+  if ((plugin.platform ?? 1) > PLATFORM_CONTRACT) {
+    problems.push(`it was written for version ${plugin.platform} of the platform's contract, and this server knows up to ${PLATFORM_CONTRACT}: update the platform`);
+  }
+  // Tags of the team's own components (pt-x-…) are theirs alone.
+  for (const c of plugin.components) if (c.tag.startsWith('pt-x-')) problems.push(`${c.tag}: tags starting with pt-x- are for teams' own components`);
+  return problems;
+}
+
+/** A manifest read as the registry reads it: its shape checked, then manifestProblems. */
+export function parseManifest(value: unknown): { manifest: z.infer<typeof Manifest> } | { problems: string[] } {
+  const result = Manifest.safeParse(value);
+  if (!result.success) return { problems: [z.prettifyError(result.error)] };
+  const problems = manifestProblems(result.data);
+  return problems.length ? { problems } : { manifest: result.data };
 }
 
 export class PluginRegistry {
@@ -118,7 +141,7 @@ export class PluginRegistry {
         log(`Plugin "${name}" skipped: ${err instanceof Error ? err.message : err}`);
         continue;
       }
-      const problems = checkManifest(parsed);
+      const problems = manifestProblems(parsed);
       if (parsed.name !== name) problems.push(`its folder must be named "${parsed.name}"`);
       const root = resolve(folder);
       const entry = resolve(root, parsed.entry);

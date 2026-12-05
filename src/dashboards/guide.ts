@@ -108,6 +108,7 @@ Classes:
 ## Components
 
 Charts, tables and figures are components: <pt-...> tags. Call list_components to see the ones this team has, with their attributes and an example. Use only those. Components draw themselves: leave them empty.
+When none can show what is needed, the team can have a component of its own (pt-x-…): read get_component_guide and write it with propose_component. Drafts use it at once; a dashboard using it is published only once a team lead has approved it.
 
 ## Workflow
 

@@ -3,7 +3,8 @@ import type { Role } from '../admin.js';
 import type { Principal } from '../auth.js';
 import { resolveDesign, type ResolvedDesign } from '../design-systems.js';
 import { UserError } from '../errors.js';
-import type { PluginRegistry } from '../plugins.js';
+import type { ComponentSpec, PluginRegistry } from '../plugins.js';
+import { TeamComponents, type DrawMode } from '../team-components.js';
 import { PLATFORM_SYSTEM } from '../shared/design.js';
 import { DATE_PRESETS, DATE_RANGE_FIELDS, isIsoDate, resolveDateRange, todayIn, type DatePreset, type DateRange } from '../shared/template.js';
 import { pinOf, teamRegion, Workspace, type DatasetPins, type Region, type Services } from '../workspace.js';
@@ -221,8 +222,20 @@ export class Dashboards {
     return rows.map((r) => r.plugin);
   }
 
+  /** The team's own components (pt-x-…), as drafts draw them: the newest version of each. */
+  get #own(): TeamComponents {
+    return new TeamComponents(this.#s.db, this.#who.teamId);
+  }
+
+  /** The components this team's pages can use: its plugins' and its own (the newest version, as drafts have them). */
+  async #componentMap(enabled?: string[]): Promise<Map<string, ComponentSpec & { plugin: string }>> {
+    const map = this.#s.plugins.components(enabled ?? (await this.#enabledPlugins()));
+    for (const spec of await this.#own.specs('draft')) if (!map.has(spec.tag)) map.set(spec.tag, spec);
+    return map;
+  }
+
   async components() {
-    return [...this.#s.plugins.components(await this.#enabledPlugins()).values()];
+    return [...(await this.#componentMap()).values()];
   }
 
   /** Plugin scripts the dashboard frame must load for this team. */
@@ -230,9 +243,24 @@ export class Dashboards {
     return this.#s.plugins.scriptsFor(await this.#enabledPlugins());
   }
 
+  /**
+   * The script of the team's own components for the frame of a page of this
+   * kind, by its address and hash: a draft draws the newest versions, a
+   * published page the approved ones. Null when the team has none.
+   */
+  async ownComponents(kind: 'draft' | 'published' | 'history', address: string): Promise<{ src: string; sha256: string } | null> {
+    const bundle = await this.#own.bundle(kind === 'published' ? 'published' : 'draft');
+    return bundle ? { src: address.replace('{mode}', kind === 'published' ? 'published' : 'draft'), sha256: bundle.sha256 } : null;
+  }
+
+  /** The text of that script, for the frame (by its parent page) or for the server's browser. */
+  async ownComponentsCode(mode: DrawMode): Promise<string | null> {
+    return (await this.#own.bundle(mode))?.code ?? null;
+  }
+
   async context(): Promise<ValidationContext> {
     const [datasets, enabled] = await Promise.all([this.#ws.datasetInfo(), this.#enabledPlugins()]);
-    return { datasets, components: this.#s.plugins.components(enabled) };
+    return { datasets, components: await this.#componentMap(enabled) };
   }
 
   async #find(slug: string): Promise<DashboardRow | undefined> {
@@ -888,6 +916,16 @@ export class Dashboards {
         'forbidden',
       );
     }
+    // A published page draws the approved version of the team's components: one still waiting would show otherwise.
+    if (Number.isInteger(version) && version >= 1 && version <= d.draft_version) {
+      const reviewed = await this.#s.db.query<{ html: string }>("SELECT doc->>'html' AS html FROM dashboard_versions WHERE dashboard_id = $1 AND version = $2", [d.id, version]);
+      const waiting = reviewed[0] ? await this.#own.publishProblems(reviewed[0].html) : [];
+      if (waiting.length) {
+        throw new UserError(`It cannot be published yet: ${waiting.join('; ')}. A lead reviews it in the team's settings, under Components.`, 'invalid', 'dashboard.components_pending', {
+          p1: waiting.join('; '),
+        });
+      }
+    }
     const rows = await this.#s.db.transaction(async (tx) => {
       // One statement: the draft is published only while it is still the one reviewed.
       const published = await tx.query<{ published_version: number }>(
@@ -1115,7 +1153,10 @@ export class Dashboards {
     const { filters, run } = await this.#filtersOf(dashboard.doc, pins, values, signal, Boolean(options.fresh));
     // With tabs, only the data the active tab reads is loaded. Every installed component counts:
     // which attributes name a data source does not depend on the team.
-    const needed = sourcesForTab(dashboard.doc, options.tab, this.#s.plugins.components(this.#s.plugins.list().map((p) => p.name)));
+    // The team's own components name data sources too.
+    const everything = this.#s.plugins.components(this.#s.plugins.list().map((p) => p.name));
+    for (const spec of await this.#own.specs('draft')) if (!everything.has(spec.tag)) everything.set(spec.tag, spec);
+    const needed = sourcesForTab(dashboard.doc, options.tab, everything);
     const entries = Object.entries(dashboard.doc.data ?? {}).filter(([source]) => !needed || needed.has(source));
     const results = await Promise.allSettled(entries.map(([source, entry]) => run(source, entry)));
     const data: Record<string, { columns: { name: string; type: string }[]; rows: unknown[][]; truncated: boolean } | { error: string }> = Object.create(null);

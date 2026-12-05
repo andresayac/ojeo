@@ -89,6 +89,8 @@ const TOOL_KEYS = new Set([
   'read_guide',
   'list_dashboard_versions',
   'view_dashboard',
+  'propose_component',
+  'get_component_guide',
 ]);
 
 export function toolLabel(name: string): string {

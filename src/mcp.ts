@@ -9,6 +9,8 @@ import { isUserError } from './errors.js';
 import { readGuideForAssistant, searchGuides } from './guides.js';
 import { ParamDefSchema, ParamValue, PARAM_TYPES } from './params.js';
 import { pictureDashboard } from './dashboards/picture.js';
+import { componentGuide } from './plugin-contract.js';
+import { bundleOf, TeamComponents } from './team-components.js';
 import { MAX_SHOTS, SHOT_DEVICES, type PageRenderer } from './render.js';
 import { TOOL_ROW_LIMIT, Workspace } from './workspace.js';
 
@@ -247,22 +249,36 @@ Changing the query of a certified dataset removes its certification until a team
     {
       title: 'Components available to this team',
       description:
-        'The <pt-...> components this team can use in dashboards (charts, tables, figures, and those added by plugins), with their attributes, the data they expect and an example.',
+        'The <pt-...> components this team can use in dashboards (charts, tables, figures, those added by plugins and the team’s own, plugin "team"), with their attributes, the data they expect and an example.',
       inputSchema: z.object({}),
       annotations: read,
     },
     () =>
-      guard(async () => ({
-        components: (await boards.components()).map((c) => ({
-          tag: c.tag,
-          title: c.title,
-          description: c.description,
-          plugin: c.plugin,
-          attributes: c.attributes,
-          example: c.example,
-        })),
-        plain_html: `Text, headings, lists and tables are plain HTML: ${ALLOWED_TAG_LIST.join(', ')}.`,
-      })),
+      guard(async () => {
+        const own = await new TeamComponents(services.db, who.teamId).list();
+        return {
+          components: (await boards.components()).map((c) => ({
+            tag: c.tag,
+            title: c.title,
+            description: c.description,
+            plugin: c.plugin,
+            attributes: c.attributes,
+            example: c.example,
+          })),
+          plain_html: `Text, headings, lists and tables are plain HTML: ${ALLOWED_TAG_LIST.join(', ')}.`,
+          // The team's own components and their review: drafts use the newest version, published pages the approved one.
+          ...(own.length
+            ? {
+                team_components: own.map((c) => ({
+                  tag: c.tag,
+                  approved_version: c.approved?.version ?? null,
+                  waiting_for_review: c.pending?.version ?? null,
+                  ...(c.rejected ? { rejected: c.rejected } : {}),
+                })),
+              }
+            : {}),
+        };
+      }),
   );
 
   server.registerTool(
@@ -296,6 +312,80 @@ Changing the query of a certified dataset removes its certification until a team
         const d = await boards.get(args.name, args.version);
         return { ...d, url: link(d.name, d.version.kind === 'history' ? d.version.number : d.version.kind) };
       }),
+  );
+
+  server.registerTool(
+    'get_component_guide',
+    {
+      title: 'How to write a component',
+      description:
+        "The contract of a component: its manifest (tag, attributes and their types, example) and its code (platform.defineComponent and what render(ctx) gets: attributes, data, formats, the theme's colors, the chart library). Read it before propose_component.",
+      inputSchema: z.object({}),
+      annotations: read,
+    },
+    () => guard(async () => componentGuide()),
+  );
+
+  const ownComponents = new TeamComponents(services.db, who.teamId);
+  server.registerTool(
+    'propose_component',
+    {
+      title: "Propose a team's own component",
+      description: `Writes a component of the team's own when none in list_components fits what the person needs (a cohort grid, a gauge, a custom layout of figures): its manifest and its code, under a pt-x- tag. Read get_component_guide first. Proposing the same tag again makes a new version.
+Drafts can use it at once (save the page with it as usual); a team lead reviews the code in the team's settings, and a dashboard using it cannot be published until it is approved. Give sample data (a few rows per data source, with the columns the example reads) so it can be drawn and reviewed.
+${services.renderer ? 'It is drawn at once with the sample data: the answer brings a picture and what went wrong. Look at it and propose a fixed version when needed.' : ''}
+Prefer the existing components: propose one only for what they cannot show. Requires the editor or lead role.`,
+      inputSchema: z.object({
+        tag: z.string().describe('pt-x- and lowercase letters, digits and hyphens, e.g. pt-x-cohort-grid.'),
+        title: z.string().max(80),
+        description: z.string().max(1000).describe('What it shows and when to use it.'),
+        attributes: z.record(z.string(), z.record(z.string(), z.unknown())).describe('By name: { type, description, required?, values?, of?, min?, max?, default? }, as in get_component_guide.'),
+        example: z.string().max(2000).describe('One element using it, as a page writes it.'),
+        sample: z
+          .record(z.string(), z.object({ columns: z.array(z.object({ name: z.string(), type: z.string() })), rows: z.array(z.array(z.unknown())) }))
+          .describe('Data sources by name, as the example reads them: { columns: [{ name, type }], rows: [[values in column order]] }.'),
+        code: z.string().max(60_000).describe("Plain JavaScript that calls platform.defineComponent('pt-x-…', { render(ctx) { … } })."),
+      }),
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    },
+    async (args) => {
+      try {
+        const saved = await ownComponents.propose(who, args);
+        const summary: Record<string, unknown> = {
+          ...saved,
+          next: 'Drafts can use it now. A team lead reviews it in the team settings (Components) before a dashboard using it can be published: tell the person.',
+        };
+        const content: CallToolResult['content'] = [];
+        if (services.renderer && (await services.renderer.available())) {
+          try {
+            const region = await boards.regionOf({});
+            const shot = await services.renderer.screenshot({
+              html: `<section data-block="Preview">${args.example}</section>`,
+              plugins: await boards.pluginScripts(),
+              data: Object.fromEntries(Object.entries(args.sample).map(([k, v]) => [k, { ...v, truncated: false }])),
+              filters: {},
+              locale: region.locale,
+              currency: region.currency,
+              components: bundleOf([{ tag: saved.tag, version: saved.version, code: args.code }])?.code ?? null,
+              theme: 'light',
+              device: 'desktop',
+              block: 'Preview',
+            });
+            const { errors, overflow, empty } = shot.problems;
+            summary['drawn'] = {
+              size_px: { width: shot.width, height: shot.height },
+              problems: errors.length || overflow.length || empty.length ? { errors: errors.map((e) => e.message), wider_than_its_block: overflow.length > 0, no_data: empty.length > 0 } : 'None found.',
+            };
+            content.push(...shot.images.map((image) => ({ type: 'image' as const, data: image.toString('base64'), mimeType: 'image/jpeg' })));
+          } catch (err) {
+            summary['drawn'] = `It could not be drawn: ${err instanceof Error ? err.message.split('\n')[0] : String(err)}`;
+          }
+        }
+        return { content: [{ type: 'text', text: JSON.stringify(summary) }, ...content] };
+      } catch (err) {
+        return fail(err);
+      }
+    },
   );
 
   // Only where the server has a browser to draw with: the tools stay the same for every request of an installation.

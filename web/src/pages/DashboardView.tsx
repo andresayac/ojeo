@@ -536,8 +536,10 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
               </div>
             )}
             <DashboardFrame
-              key={dash.frame_plugins.join(',')}
+              // A new script of the team's own components needs a new frame: its policy names the script's hash.
+              key={`${dash.frame_plugins.join(',')}|${dash.frame_components?.sha256 ?? ''}`}
               plugins={dash.frame_plugins}
+              components={dash.frame_components}
               payload={payload}
               onRequest={onFrameRequest}
               onFocus={scrollToChange}

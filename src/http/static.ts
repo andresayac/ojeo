@@ -31,6 +31,13 @@ const COMPRESSIBLE = new Set(['.html', '.js', '.mjs', '.css', '.json', '.map', '
 
 /** What a plugin folder may serve: scripts, styles, data, fonts and images, never pages. */
 const PLUGIN_FILES = new Set(['.js', '.mjs', '.css', '.json', '.map', '.svg', '.png', '.woff2', '.woff', '.txt']);
+/**
+ * Where a frame's script of the team's own components comes from: the team's
+ * (a draft's or a published page's), one version to preview it, or what a
+ * share link or another team's share shows. The same list is in the web app.
+ */
+export const OWN_COMPONENTS =
+  /^\/api\/(components\/own\/(draft|published|pt-x-[a-z][a-z0-9-]{1,40}\/\d{1,6})|shared\/[A-Za-z0-9_-]{8,100}\/components|team-shares\/[0-9a-f-]{36}\/components)\.js$/;
 
 /**
  * Files served from disk are never documents of the app: opened on their own
@@ -387,6 +394,14 @@ export function staticRoutes(app: Hono, plugins: PluginRegistry) {
           ? { src: f.src, v: cached.sha256.slice(0, 16).replace(/\+/g, '-').replace(/\//g, '_'), sha256: cached.sha256 }
           : { src: f.src, v: 'missing', sha256: null },
       );
+    }
+    // The team's own components: one script the parent page fetches with its session (or a share's
+    // key), named with the hash the server gave it. Only that exact text runs, after the plugins.
+    const own = c.req.query('components');
+    const ownHash = c.req.query('csha');
+    if (own && ownHash && OWN_COMPONENTS.test(own) && /^[A-Za-z0-9_-]{43}=?$/.test(ownHash)) {
+      const sha256 = ownHash.replace(/-/g, '+').replace(/_/g, '/').replace(/=?$/, '=');
+      scripts.push({ src: own, v: ownHash.slice(0, 16), sha256 });
     }
     const csp = [
       "default-src 'none'",

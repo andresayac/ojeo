@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { Hono } from 'hono';
 import type { Browser, BrowserContext, Page } from 'playwright-core';
 import { staticRoutes } from './http/static.js';
@@ -34,6 +35,8 @@ export interface DrawnPage {
   look?: unknown;
   /** Tokens of the design system it is drawn with; null or left out: the platform's look. */
   design?: unknown;
+  /** The script of the team's own components the page uses (a bundle of their code); left out: none. */
+  components?: string | null | undefined;
 }
 
 export interface PdfPage extends DrawnPage {
@@ -91,6 +94,8 @@ export interface PageRenderer {
 const ORIGIN = 'http://render.invalid';
 /** The frame's files: the only addresses the browser gets an answer for. */
 const FRAME_FILES = /^\/(?:frame|static\/frame\/[\w.-]+|static\/vendor\/echarts\.min\.js|plugins\/[\w.-]+\/[\w./-]+|assets\/[\w.-]+\.woff2?)$/;
+/** Where the frame asks for the team's own components; answered here from the page's input. */
+const OWN_SRC = '/api/components/own/draft.js';
 /** A page that takes longer (code in it that never ends) is given up, and the browser with it. */
 const RENDER_TIMEOUT = 60_000;
 const IDLE_MS = 60_000;
@@ -391,8 +396,13 @@ export function createPageRenderer(plugins: PluginRegistry, options: { executabl
     });
     opened(context);
     context.setDefaultTimeout(RENDER_TIMEOUT);
+    // The team's own components: served here, at the address and with the hash the frame's policy names.
+    const own = input.components ? { src: OWN_SRC, code: input.components, sha: createHash('sha256').update(input.components).digest('base64') } : null;
+    const ownText = (address: string) => (own && address.split('?')[0] === own.src ? own.code : null);
     await context.route('**/*', async (route) => {
       const request = route.request();
+      const mine = request.method() === 'GET' ? ownText(new URL(request.url()).pathname) : null;
+      if (mine !== null) return route.fulfill({ status: 200, contentType: 'text/javascript; charset=utf-8', body: mine });
       const res = request.method() === 'GET' ? await serve(request.url()).catch(() => null) : null;
       if (!res) return route.abort('blockedbyclient');
       return route.fulfill({ status: res.status, headers: Object.fromEntries(res.headers), body: Buffer.from(await res.arrayBuffer()) });
@@ -400,13 +410,14 @@ export function createPageRenderer(plugins: PluginRegistry, options: { executabl
     await context.exposeBinding('__ptFiles', async (_source, asked: unknown) => {
       const wanted = askedFiles(asked);
       if (!wanted) throw new Error('Not files of the frame');
-      return { texts: await Promise.all(wanted.scripts.map(text)), ...(wanted.style ? { css: await text(wanted.style) } : {}) };
+      return { texts: await Promise.all(wanted.scripts.map((a) => ownText(a) ?? text(a))), ...(wanted.style ? { css: await text(wanted.style) } : {}) };
     });
     await context.addInitScript(listen);
     const page = await context.newPage();
     // For paper, drawn in the print colors from the start, so nothing is laid out again when printing.
     await page.emulateMedia({ media: screen.media });
-    await page.goto(`${ORIGIN}/frame?plugins=${encodeURIComponent(input.plugins.join(','))}`);
+    const ownParams = own ? `&components=${encodeURIComponent(own.src)}&csha=${own.sha.replace(/\+/g, '-').replace(/\//g, '_').replace(/=$/, '')}` : '';
+    await page.goto(`${ORIGIN}/frame?plugins=${encodeURIComponent(input.plugins.join(','))}${ownParams}`);
     await page.waitForFunction(() => window.__ptReady === true);
     await page.evaluate(loadFonts);
     await page.evaluate(draw, {

@@ -199,6 +199,7 @@ async function compose(
         currency: region.currency,
         look: page.doc.look,
         design: (await dashboards.designOf(page.doc))?.tokens ?? null,
+        components: await dashboards.ownComponentsCode('published'),
         ...words,
         paper: paperFor(region.locale),
       });

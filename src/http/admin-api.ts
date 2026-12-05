@@ -73,6 +73,7 @@ import { shareLinksEnabled } from '../shares.js';
 import { parseDomains } from '../schedules/outside.js';
 import { deleteDesignSystem, listDesignSystems, saveDesignSystem, setTeamDesignSystem, teamDesignChoices } from '../design-systems.js';
 import { removeSso, saveSso, SSO_CALLBACK_PATH, ssoSettings } from '../sso.js';
+import { TeamComponents } from '../team-components.js';
 import { adminAction, audit, listAudit, redact } from '../audit.js';
 import { invitationMail, trySend, type Mailer } from '../mail.js';
 import { body, fail, str, type ApiApp, type Ctx } from './common.js';
@@ -604,7 +605,49 @@ export function adminRoutes(app: ApiApp, services: PlatformServices, options: Ad
         region_defaults: { currency: services.currency ?? DEFAULT_CURRENCY, time_zone: services.timeZone, locale: options.locale },
         // The organization's design systems, and the one the team's dashboards use unless they pick another.
         design: await teamDesignChoices(db, team.id),
+        // The team's own components and their review.
+        own_components: await new TeamComponents(db, team.id).list(),
       });
+    }),
+  );
+
+  // The team's own components: the assistant proposes them; a lead reviews each version.
+  app.get(
+    '/api/admin/teams/:org/:team/components',
+    guarded(async (c, s) => {
+      const team = await managedTeam(c, s.userId);
+      return c.json({ components: await new TeamComponents(db, team.id).list() });
+    }),
+  );
+
+  app.get(
+    '/api/admin/teams/:org/:team/components/:tag',
+    guarded(async (c, s) => {
+      const team = await managedTeam(c, s.userId);
+      return c.json(await new TeamComponents(db, team.id).detail(c.req.param('tag') ?? ''));
+    }),
+  );
+
+  app.post(
+    '/api/admin/teams/:org/:team/components/:tag/:version/review',
+    guarded(async (c, s) => {
+      const team = await managedTeam(c, s.userId);
+      const b = await body(c);
+      const decision = b['decision'] === 'approve' ? 'approve' : b['decision'] === 'reject' ? 'reject' : null;
+      if (!decision) throw new UserError('Say whether you approve or reject it.', 'invalid', 'component.decision');
+      // Whoever manages the team reviews as its lead.
+      return c.json(
+        await new TeamComponents(db, team.id).review({ userId: s.userId, role: 'lead' }, c.req.param('tag') ?? '', Number(c.req.param('version')), decision, str(b, 'note')),
+      );
+    }),
+  );
+
+  app.delete(
+    '/api/admin/teams/:org/:team/components/:tag',
+    guarded(async (c, s) => {
+      const team = await managedTeam(c, s.userId);
+      await new TeamComponents(db, team.id).remove({ role: 'lead' }, c.req.param('tag') ?? '');
+      return c.json({ ok: true });
     }),
   );
 

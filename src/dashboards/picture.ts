@@ -83,11 +83,12 @@ export async function pictureDashboard(boards: Dashboards, renderer: PageRendere
 
   const theme = input.theme ?? 'light';
   const device = input.device ?? 'desktop';
-  const [result, region, design, plugins] = await Promise.all([
+  const [result, region, design, plugins, components] = await Promise.all([
     boards.data(input.name, ref, {}, signal, { tab }),
     boards.regionOf(doc),
     boards.designOf(doc),
     boards.pluginScripts(),
+    boards.ownComponentsCode(d.version.kind === 'published' ? 'published' : 'draft'),
   ]);
   let shot;
   try {
@@ -101,6 +102,7 @@ export async function pictureDashboard(boards: Dashboards, renderer: PageRendere
       currency: region.currency,
       look: doc.look,
       design: design?.tokens ?? null,
+      components,
       theme,
       device,
       block: input.block,

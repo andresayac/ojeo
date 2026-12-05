@@ -117,8 +117,15 @@ const userActed = () => (navigator as Navigator & { userActivation?: { isActive:
  * when it makes sense now: a selection while selecting, an edit while editing, a
  * picture when one was asked for, a download or a detail list right after a click.
  */
+/** The frame's address: its plugins, and the team's own components by the address and hash of their script. */
+export function frameAddress(plugins: string[], components?: { src: string; sha256: string } | null): string {
+  const own = components ? `&components=${encodeURIComponent(components.src)}&csha=${components.sha256.replace(/\+/g, '-').replace(/\//g, '_').replace(/=$/, '')}` : '';
+  return `/frame?plugins=${encodeURIComponent(plugins.join(','))}${own}`;
+}
+
 export function DashboardFrame({
   plugins,
+  components,
   payload,
   onRequest,
   onFocus,
@@ -131,6 +138,8 @@ export function DashboardFrame({
   onError,
 }: {
   plugins: string[];
+  /** The script of the team's own components the page uses, by its address and hash; null or left out: none. */
+  components?: { src: string; sha256: string } | null | undefined;
   payload: FramePayload | null;
   /** The picture as a data URL, or null with the frame's reason when it could not make one. */
   onSnapshot?: ((url: string | null, reason?: string) => void) | undefined;
@@ -262,7 +271,7 @@ export function DashboardFrame({
       className="dash-frame"
       title={t('dash.frameTitle')}
       sandbox="allow-scripts"
-      src={`/frame?plugins=${encodeURIComponent(plugins.join(','))}`}
+      src={frameAddress(plugins, components)}
       style={{ height }}
     />
   );

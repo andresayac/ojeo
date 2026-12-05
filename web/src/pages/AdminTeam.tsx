@@ -1,5 +1,5 @@
 import { useCallback, useState, type FormEvent } from 'react';
-import { BookOpen, Database, History, Plug, Puzzle, Shapes, Users, type LucideIcon } from 'lucide-react';
+import { Blocks, BookOpen, Database, History, Plug, Puzzle, Shapes, Users, type LucideIcon } from 'lucide-react';
 import { admin, type Delivery, type Invitation, type Me, type Role, type TeamAdmin } from '../api';
 import { currentLanguage, plural, relativeTime, t, type MessageKey } from '../i18n';
 import { Link, useLocation } from '../router';
@@ -11,6 +11,7 @@ import { SHOW_PARAM, SHOW_UNMENTIONED } from '../guideReader';
 import { Datasets } from './AdminDatasets';
 import { CONNECTION_KIND_NAMES, connectionKind, type ConnectionKind } from '../../../src/shared/connection-kind';
 import { AuditLog } from './AdminAudit';
+import { OwnComponents } from './AdminComponents';
 
 const ROLES: Role[] = ['lead', 'editor', 'viewer'];
 /** Offered while typing; any ISO 4217 code works. */
@@ -160,14 +161,14 @@ export function TeamDesignForm({ team, data, reload }: { team: string; data: Tea
   );
 }
 
-const TABS = ['members', 'areas', 'connections', 'datasets', 'plugins', 'guides', 'activity'] as const;
+const TABS = ['members', 'areas', 'connections', 'datasets', 'plugins', 'components', 'guides', 'activity'] as const;
 type Tab = (typeof TABS)[number];
 
 /** The sections, grouped the way people look for them, each with its icon. */
 const GROUPS: { key: string; tabs: { tab: Tab; icon: LucideIcon }[] }[] = [
   { key: 'people', tabs: [{ tab: 'members', icon: Users }, { tab: 'areas', icon: Shapes }] },
   { key: 'data', tabs: [{ tab: 'connections', icon: Plug }, { tab: 'datasets', icon: Database }] },
-  { key: 'assistant', tabs: [{ tab: 'plugins', icon: Puzzle }, { tab: 'guides', icon: BookOpen }] },
+  { key: 'assistant', tabs: [{ tab: 'plugins', icon: Puzzle }, { tab: 'components', icon: Blocks }, { tab: 'guides', icon: BookOpen }] },
   { key: 'record', tabs: [{ tab: 'activity', icon: History }] },
 ];
 
@@ -221,6 +222,8 @@ export function AdminTeam({ team, me, onChanged }: { team: string; me: Me; onCha
     connections: data.connections.length,
     datasets: data.datasets.length,
     plugins: data.plugins.filter((p) => p.enabled).length,
+    // Components waiting for a lead's review.
+    ...(data.own_components.some((c) => c.pending) ? { components: data.own_components.filter((c) => c.pending).length } : {}),
     guides: data.guides.length,
   };
 
@@ -273,6 +276,7 @@ export function AdminTeam({ team, me, onChanged }: { team: string; me: Me; onCha
           {tab === 'connections' && <Connections team={team} data={data} reload={reload} active={me.active_team === team} />}
           {tab === 'datasets' && <Datasets team={team} data={data} reload={reload} />}
           {tab === 'plugins' && <Plugins team={team} data={data} reload={reload} />}
+          {tab === 'components' && <OwnComponents team={team} data={data} reload={reload} />}
           {tab === 'guides' && <Guides team={team} data={data} reload={reload} />}
           {tab === 'activity' && <AuditLog load={teamAudit} showTeam={false} title={t('team.tab.activity')} />}
         </div>
