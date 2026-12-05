@@ -127,6 +127,28 @@ describe('links', () => {
     expect(performance.now() - started).toBeLessThan(2_000);
   });
 
+  it('read a table, or a paragraph after a blank line, inside a list item as blocks of the item', () => {
+    const text = [
+      '- **Processes** on each server:',
+      '',
+      '  | Process | What it does |',
+      '  |---|---|',
+      '  | `sync` | Copies orders. |',
+      '  | `report` | Builds the report; see `rules.md`. |',
+      '',
+      '  Watchers restart a process that stops writing.',
+      '- **Queues**:',
+      '  continued on the next line.',
+    ].join('\n');
+    const list = parseMarkdown(text)[0] as Of<'list'>;
+    expect(list.items.map((i) => i.text)).toEqual(['**Processes** on each server:', '**Queues**:\ncontinued on the next line.']);
+    const [table, paragraph] = list.items[0]!.children;
+    expect((table as Of<'table'>).rows).toEqual([['`sync`', 'Copies orders.'], ['`report`', 'Builds the report; see `rules.md`.']]);
+    expect(table!.line).toBe(3);
+    expect((paragraph as Of<'paragraph'>).lines).toEqual(['Watchers restart a process that stops writing.']);
+    expect(paragraph!.line).toBe(8);
+  });
+
   it('give a heading’s words without its marks', () => {
     expect(plainText('3. **Valid** orders in `sql/` and [rules](r.md)')).toBe('3. Valid orders in sql/ and rules');
   });

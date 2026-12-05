@@ -190,6 +190,8 @@ function parseLines(lines: string[], offset: number): MdBlock[] {
     const first = ITEM.exec(lines[i]!)!;
     const ordered = /\d/.test(first[2]!);
     const list: Extract<MdBlock, { kind: 'list' }> = { kind: 'list', ordered, start: ordered ? parseInt(first[2]!, 10) : 1, items: [], line: lineNo(i) };
+    /** Whether a blank line came since the item's first line: what follows it is a block of the item, not more of its text. */
+    let afterBlank = false;
     while (i < lines.length) {
       const line = lines[i]!;
       if (!line.trim()) {
@@ -202,6 +204,7 @@ function parseLines(lines: string[], offset: number): MdBlock[] {
         const sameList = m && indentOf(next) === indent && /\d/.test(m[2]!) === ordered;
         if (!sameList && !(indentOf(next) > indent)) break;
         i = j;
+        afterBlank = true;
         continue;
       }
       const m = ITEM.exec(line);
@@ -209,6 +212,7 @@ function parseLines(lines: string[], offset: number): MdBlock[] {
       if (m && lineIndent === indent) {
         if (/\d/.test(m[2]!) !== ordered) break;
         list.items.push({ text: m[3]!, children: [], line: lineNo(i) });
+        afterBlank = false;
         i++;
         continue;
       }
@@ -216,7 +220,15 @@ function parseLines(lines: string[], offset: number): MdBlock[] {
       if (!item || lineIndent <= indent) break;
       if (m) item.children.push(readList(lineIndent));
       else if (fenceOf(line.trimStart())) item.children.push(readFence(lineIndent));
-      else {
+      else if (afterBlank || startsBlock(line.trimStart())) {
+        // A paragraph after a blank line, or a table, quote or heading inside the item: blocks of
+        // their own, read like any others from the item's indented lines.
+        const start = i;
+        const inner: string[] = [];
+        while (i < lines.length && lines[i]!.trim() && indentOf(lines[i]!) > indent) inner.push(lines[i++]!);
+        const cut = Math.min(...inner.map(indentOf));
+        item.children.push(...parseLines(inner.map((l) => dedent(l, cut)), start + offset));
+      } else {
         item.text += `\n${line.trim()}`;
         i++;
       }
