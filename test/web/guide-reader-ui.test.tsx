@@ -214,7 +214,8 @@ describe('the guide reader', () => {
     setup(START, long);
     const text = await screen.findByText(long);
     expect(text.classList.contains('is-clamped')).toBe(true);
-    const more = screen.getByRole('button', { name: t('team.guides.reader.showAll') });
+    // The button comes once the description has been measured, a render after the text.
+    const more = await screen.findByRole('button', { name: t('team.guides.reader.showAll') });
     expect(more.getAttribute('aria-expanded')).toBe('false');
     await userEvent.setup({ delay: null }).click(more);
     expect(text.classList.contains('is-clamped')).toBe(false);
