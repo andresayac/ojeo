@@ -180,7 +180,15 @@ describe('guide files in the administration, MCP and the assistant', () => {
 
     const list = await req('GET', `${BASE}/sales-playbook/files`, undefined, ana);
     expect(list.json.files).toHaveLength(25);
-    expect(list.json.files[0]).toEqual({ path: 'references/handbook.md', size: expect.any(Number), title: 'Sales handbook', updated_at: expect.any(String), updated_by: 'Ana' });
+    expect(list.json.files[0]).toEqual({
+      path: 'references/handbook.md',
+      size: expect.any(Number),
+      title: 'Sales handbook',
+      updated_at: expect.any(String),
+      updated_by: 'Ana',
+      reads: 'outline',
+      mentioned: false,
+    });
     const one = await req('GET', `${BASE}/sales-playbook/files/sql/funnel.sql`, undefined, ana);
     expect(one.json).toMatchObject({ path: 'sql/funnel.sql', body: expect.stringContaining('SELECT stage'), updated_by: 'Ana' });
     expect((await req('GET', `${BASE}/sales-playbook/files/sql/nope.sql`, undefined, ana)).json.code).toBe('guide.file_not_found');

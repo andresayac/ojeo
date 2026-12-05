@@ -28,6 +28,36 @@ export const GUIDE_LIMITS = {
 } as const;
 
 /**
+ * How much the assistant reads of a guide at once (read_guide, search_guides).
+ * Shared with the web app, which tells the team's leads how the assistant
+ * reads each file of a guide.
+ */
+export const GUIDE_READ = {
+  /** A file longer than this is answered with its outline unless a section or lines are asked for. */
+  longFile: 12_000,
+  /** Most characters of text one read returns. */
+  maxText: 30_000,
+  /** Matches one search returns, unless it asks for more (up to maxMatches): the first few usually point to the passage. */
+  matches: 10,
+  maxMatches: 30,
+  /** Text before a long file's first heading, shown with its outline. */
+  intro: 1_500,
+} as const;
+
+/**
+ * How read_guide gives a file asked for without a section or lines: whole;
+ * as its outline, to read one section next (a long file with headings); or
+ * its start, to read a range of lines next (a long file without them). The
+ * guide's own instructions always go whole.
+ */
+export type GuideReadMode = 'whole' | 'outline' | 'lines';
+
+export function guideReadMode(size: number, hasSections: boolean, instructions = false): GuideReadMode {
+  if (instructions || size <= GUIDE_READ.longFile) return 'whole';
+  return hasSections ? 'outline' : 'lines';
+}
+
+/**
  * The formats a guide's files may have: text the assistant can read. Scripts
  * are kept as text to read, never run. Anything else (images, PDFs, office
  * files, archives, files without an extension) is left out when a folder is

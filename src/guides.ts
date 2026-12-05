@@ -13,6 +13,7 @@ import {
   isMarkdown,
   lineAt,
   lineRange,
+  mentionedFiles,
   outline,
   type FileEntry,
   type Heading,
@@ -22,8 +23,10 @@ import {
   findSkillFile,
   GUIDE_LIMITS,
   GUIDE_NAME,
+  GUIDE_READ,
   guideFileProblem,
   guideNameFrom,
+  guideReadMode,
   parseSkillFile,
   SKILL_FILE,
   type GuideFileProblem,
@@ -51,18 +54,8 @@ export interface Guide extends GuideText {
   updated_by: string | null;
 }
 
-/** How much the assistant reads at once. */
-export const GUIDE_READ = {
-  /** A file longer than this is answered with its outline unless a section or lines are asked for. */
-  longFile: 12_000,
-  /** Most characters of text one read returns. */
-  maxText: 30_000,
-  /** Matches one search returns, unless it asks for more (up to maxMatches): the first few usually point to the passage. */
-  matches: 10,
-  maxMatches: 30,
-  /** Text before a long file's first heading, shown with its outline. */
-  intro: 1_500,
-} as const;
+/** Matches a search in the administration returns: a person scans a longer list than the assistant should read. */
+export const GUIDE_ADMIN_MATCHES = 50;
 
 /**
  * Largest import request: a guide's 4,000,000 characters fit with room, once
@@ -325,16 +318,32 @@ async function insertFiles(tx: Db, teamId: string, guide: string, userId: string
   }
 }
 
-/** A guide's files for its administration: path, size, first heading, who changed each and when. */
+/**
+ * A guide's files for its administration: path, size, first heading, who
+ * changed each and when, how the assistant reads it (whole, its outline or
+ * its lines), and whether the instructions or another file mention it: a
+ * file nothing mentions is one the assistant only finds by searching, worth
+ * a look when the guide is pruned. Reading every body for that is fine for a
+ * page a lead opens now and then; the assistant's tools never do it.
+ */
 export async function listGuideFiles(db: Db, teamId: string, name: string) {
-  await mustExist(db, teamId, name);
-  const rows = await db.query<{ path: string; size: number; title: string; updated_at: Date | string; updated_by: string | null }>(
-    `SELECT f.path, length(f.body) AS size, f.title, f.updated_at, u.name AS updated_by
+  const guide = await db.query<{ body: string }>('SELECT body FROM team_guides WHERE team_id = $1 AND name = $2', [teamId, name]);
+  if (!guide[0]) throw await notFound(db, teamId, name);
+  const rows = await db.query<{ path: string; body: string; title: string; updated_at: Date | string; updated_by: string | null }>(
+    `SELECT f.path, f.body, f.title, f.updated_at, u.name AS updated_by
        FROM team_guide_files f LEFT JOIN users u ON u.id = f.updated_by
       WHERE f.team_id = $1 AND f.guide_name = $2 ORDER BY f.path`,
     [teamId, name],
   );
-  return rows.map((r) => ({ ...r, size: Number(r.size), updated_at: new Date(r.updated_at).toISOString() }));
+  const mentioned = mentionedFiles(guide[0].body, rows);
+  return rows.map(({ body, ...r }) => ({
+    ...r,
+    size: body.length,
+    updated_at: new Date(r.updated_at).toISOString(),
+    // Headings are looked for only in a long file: a short one goes whole either way.
+    reads: guideReadMode(body.length, body.length > GUIDE_READ.longFile && isMarkdown(r.path) && headings(body).length > 0),
+    mentioned: mentioned.has(r.path),
+  }));
 }
 
 function noFile(guide: string, path: string, near: string[] = []): UserError {
@@ -483,7 +492,8 @@ function readText(guide: string, file: string, text: string, input: GuideRead, i
     }
     return section(head, text, found[0]!, all);
   }
-  if (instructions || text.length <= GUIDE_READ.longFile) return { ...head, text };
+  // The same rule the administration shows for each file (guideReadMode): a long file goes as its outline, or its start.
+  if (guideReadMode(text.length, false, instructions) === 'whole') return { ...head, text };
   return fileOutline(head, text, markdown);
 }
 
@@ -526,22 +536,35 @@ function fileOutline(head: { guide: string; file: string; size: number }, text: 
 }
 
 /**
- * Finds the lines of the team's guides, and their files, that hold every
- * word of the query, without regard to case or accents. The database picks
- * the guides and files that hold every word somewhere; the lines are found
- * here.
+ * The words a search looks for: folded (no case or accents), without the
+ * quotes and punctuation around them ("valid sale", → valid, sale), at most 8.
  */
-export async function searchGuides(db: Db, teamId: string, input: { query: string; guide?: string | undefined; limit?: number | undefined }) {
-  const keep = Math.max(1, Math.min(Math.trunc(input.limit ?? GUIDE_READ.matches), GUIDE_READ.maxMatches));
-  // Quotes and punctuation around a word are not part of it: "valid sale", → valid, sale.
-  const words = [
+export function searchWords(query: string): string[] {
+  return [
     ...new Set(
-      fold(input.query)
+      fold(query)
         .split(/\s+/)
         .map((w) => w.replace(/^["'“”‘’«»,;:!?¿¡()[\]{}]+|["'“”‘’«»,;:!?¿¡()[\]{}.]+$/g, ''))
         .filter(Boolean),
     ),
   ].slice(0, 8);
+}
+
+/**
+ * Finds the lines of the team's guides, and their files, that hold every
+ * word of the query, without regard to case or accents. The database picks
+ * the guides and files that hold every word somewhere; the lines are found
+ * here. The assistant gets up to cap matches (its own limit); the
+ * administration asks for more.
+ */
+export async function searchGuides(
+  db: Db,
+  teamId: string,
+  input: { query: string; guide?: string | undefined; limit?: number | undefined },
+  cap: number = GUIDE_READ.maxMatches,
+) {
+  const keep = Math.max(1, Math.min(Math.trunc(input.limit ?? GUIDE_READ.matches), cap));
+  const words = searchWords(input.query);
   if (!words.some((w) => w.length >= 2)) {
     throw new UserError('Search for at least one word of two or more letters.', 'invalid', 'guide.search_too_short');
   }

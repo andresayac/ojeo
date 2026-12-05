@@ -286,6 +286,65 @@ export function fileIndex(files: FileEntry[], folder = ''): string[] {
   return lines;
 }
 
+/** A run of characters a path can hold: letters, digits, dot, underscore, hyphen and slash. */
+const PATH_LIKE = /[\p{L}\p{N}_./-]+/gu;
+
+/**
+ * Every way a text could name a file or folder: each run of path characters
+ * it holds, and each run's tails after a slash ("references/rules.md" names
+ * "rules.md" too). A leading "./" or "../" and a trailing full stop are not
+ * part of the name.
+ */
+function namesIn(text: string): Set<string> {
+  const names = new Set<string>();
+  for (const [run] of text.matchAll(PATH_LIKE)) {
+    let name = run;
+    while (name.startsWith('./') || name.startsWith('../') || name.startsWith('/')) name = name.slice(name.indexOf('/') + 1);
+    while (name.endsWith('.')) name = name.slice(0, -1);
+    if (!name) continue;
+    names.add(name);
+    for (let at = name.indexOf('/'); at !== -1 && at < name.length - 1; at = name.indexOf('/', at + 1)) names.add(name.slice(at + 1));
+  }
+  return names;
+}
+
+/**
+ * The ways a file can be named: its path, its file name, or the folder it is
+ * in (a folder of column notes is named once, not file by file), written
+ * with its final slash ("columns/", "model/columns/"), or without it when it
+ * has more than one part ("model/columns"). A one-part folder needs its
+ * slash: "sql" alone is more often a word than the folder. A folder further
+ * up does not count: "references/" says little about what is deep inside it.
+ */
+function namesOf(path: string): string[] {
+  const parts = path.split('/');
+  const end = parts.length - 1;
+  const out = [path, parts[end]!];
+  for (let start = 0; start < end; start++) {
+    const folder = parts.slice(start, end).join('/');
+    out.push(`${folder}/`);
+    if (end - start > 1) out.push(folder);
+  }
+  return out;
+}
+
+/**
+ * The files of a guide that its instructions or another of its files name:
+ * by path, by file name, or by the folder they are in. A file naming itself
+ * does not count. For the administration, to point at the files nothing
+ * leads the assistant to, likely left over. One pass over each text.
+ */
+export function mentionedFiles(instructions: string, files: { path: string; body: string }[]): Set<string> {
+  const texts = [instructions, ...files.map((f) => f.body)].map(namesIn);
+  const out = new Set<string>();
+  files.forEach((f, i) => {
+    const names = namesOf(f.path);
+    // Text 0 is the instructions; file i is text i + 1.
+    if (texts.some((inText, t) => t !== i + 1 && names.some((n) => inText.has(n)))) out.add(f.path);
+  });
+  return out;
+}
+
 /** A long line cut around where the words were found. */
 function around(line: string, at: number, max = 160): string {
   const text = line.trim();

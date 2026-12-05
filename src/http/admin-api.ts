@@ -48,7 +48,19 @@ import {
 } from '../ai/settings.js';
 import type { PlatformServices } from '../dashboards/service.js';
 import { UserError } from '../errors.js';
-import { deleteGuide, deleteGuideFile, importGuide, listGuideFiles, listGuidesForAdmin, readGuide, readGuideFile, saveGuide } from '../guides.js';
+import {
+  deleteGuide,
+  deleteGuideFile,
+  GUIDE_ADMIN_MATCHES,
+  importGuide,
+  listGuideFiles,
+  listGuidesForAdmin,
+  readGuide,
+  readGuideFile,
+  saveGuide,
+  searchGuides,
+  searchWords,
+} from '../guides.js';
 import { deleteDataset, renameDataset, setCertified, teamDataset, teamDatasets } from '../catalog.js';
 import { shareLinksEnabled } from '../shares.js';
 import { adminAction, audit, listAudit, redact } from '../audit.js';
@@ -646,6 +658,21 @@ export function adminRoutes(app: ApiApp, services: PlatformServices, options: Ad
     guarded(async (c, s) => {
       const team = await managedTeam(c, s.userId);
       return c.json(await readGuideFile(db, team.id, c.req.param('name') ?? '', c.req.param('path') ?? ''));
+    }),
+  );
+
+  /**
+   * Searches one guide's instructions and files, as search_guides does for
+   * the assistant but with more matches, and the words it looked for, so the
+   * page can mark them in each line.
+   */
+  app.get(
+    '/api/admin/teams/:org/:team/guides/:name/search',
+    guarded(async (c, s) => {
+      const team = await managedTeam(c, s.userId);
+      const query = c.req.query('q') ?? '';
+      const found = await searchGuides(db, team.id, { query, guide: c.req.param('name') ?? '', limit: GUIDE_ADMIN_MATCHES }, GUIDE_ADMIN_MATCHES);
+      return c.json({ query, total: found.total, matches: found.matches, words: searchWords(query) });
     }),
   );
 
