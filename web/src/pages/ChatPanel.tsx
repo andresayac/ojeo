@@ -89,7 +89,7 @@ const TOOL_KEYS = new Set([
   'list_dashboard_versions',
 ]);
 
-const NOTICES = new Set(['refusal', 'limit', 'max_steps', 'truncated', 'stopped', 'fallback', 'budget']);
+const NOTICES = new Set(['refusal', 'limit', 'max_steps', 'truncated', 'stopped', 'fallback', 'budget', 'model_changed', 'long_conversation', 'compacted', 'context_full']);
 
 export function toolLabel(name: string): string {
   return TOOL_KEYS.has(name) ? t(`chat.tool.${name}` as MessageKey) : name;
@@ -603,7 +603,7 @@ export function ChatPanel(props: ChatPanelProps) {
         return;
       }
       case 'error':
-        setItems((prev) => [...prev, { kind: 'error', turn: now, message: translateError(e.message, e.code) }]);
+        setItems((prev) => [...prev, { kind: 'error', turn: now, message: translateError(e.message, e.code, e.params) }]);
         return;
       case 'done':
         return;

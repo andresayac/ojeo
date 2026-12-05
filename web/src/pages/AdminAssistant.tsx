@@ -34,7 +34,8 @@ export function AssistantSettings({ org }: { org: string }) {
     );
   }
 
-  const modelValue = model ?? data.model;
+  // A model the platform no longer offers is not among the choices: the admin picks one of them.
+  const modelValue = model ?? (data.model_retired ? '' : data.model);
   const limitValue = limit ?? String(data.team_monthly_limit_usd);
 
   const save = (e: FormEvent) => {
@@ -96,10 +97,20 @@ export function AssistantSettings({ org }: { org: string }) {
             <span className="muted small">{t('ai.keyHint')}</span>
           </label>
         )}
+        {data.model_retired && (
+          <Notice tone="warn" live={false}>
+            <p>{t('ai.modelRetired', { model: data.model })}</p>
+          </Notice>
+        )}
         <div className="row">
           <label className="field">
             <span>{t('ai.model')}</span>
-            <select value={modelValue} onChange={(e) => setModel(e.target.value)}>
+            <select value={modelValue} onChange={(e) => setModel(e.target.value)} required>
+              {data.model_retired && (
+                <option value="" disabled>
+                  {t('ai.modelRetired.choose')}
+                </option>
+              )}
               {data.models.map((m) => (
                 <option key={m.id} value={m.id}>
                   {m.label}

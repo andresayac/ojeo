@@ -47,6 +47,43 @@ jobs:
           CLICKHOUSE_TEST_USER: admin
           CLICKHOUSE_TEST_PASSWORD: admin
 
+  # The query checks read how ClickHouse itself parses a query (EXPLAIN AST):
+  # every version a team may run gets the queries dashboards write and the
+  # ways out of a team's databases.
+  clickhouse-versions:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        clickhouse: ['23.8', '24.8', '25.3', '25.8', 'latest']
+    services:
+      clickhouse:
+        image: clickhouse/clickhouse-server:${{ matrix.clickhouse }}
+        env:
+          CLICKHOUSE_USER: admin
+          CLICKHOUSE_PASSWORD: admin
+          CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: '1'
+        ports:
+          - 18123:8123
+        options: >-
+          --health-cmd "wget --spider -q http://127.0.0.1:8123/ping"
+          --health-interval 5s --health-timeout 5s --health-retries 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12.9.1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: npx vitest run test/clickhouse-queries.test.ts test/clickhouse.test.ts test/guard.test.ts
+        env:
+          CLICKHOUSE_TEST_URL: http://127.0.0.1:18123
+          CLICKHOUSE_TEST_USER: admin
+          CLICKHOUSE_TEST_PASSWORD: admin
+
   e2e:
     runs-on: ubuntu-latest
     steps:

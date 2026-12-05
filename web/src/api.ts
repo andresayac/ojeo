@@ -529,6 +529,8 @@ export interface OrganizationAi {
   configured: boolean;
   key_hint: string | null;
   model: string;
+  /** The platform no longer offers the chosen model: the assistant stops until an admin chooses another. */
+  model_retired?: boolean;
   team_monthly_limit_usd: number;
   updated_at: string | null;
   models: { id: string; label: string }[];
@@ -631,7 +633,7 @@ export type ChatEvent =
   | ({ type: 'change' } & ChatChange)
   | { type: 'usage'; used_usd: number; limit_usd: number }
   | { type: 'notice'; code: string; message: string }
-  | { type: 'error'; code: string; message: string }
+  | { type: 'error'; code: string; message: string; params?: Record<string, unknown> }
   | { type: 'done'; turn: number };
 
 /** Where the person is, so the assistant knows what "this chart" means. */

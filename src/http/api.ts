@@ -142,7 +142,7 @@ export function apiRoutes(root: Hono, services: McpServices, options: ApiOptions
   app.post('/api/auth/forgot', async (c) => {
     const email = (str(await body(c), 'email') ?? '').trim().toLowerCase();
     if (!options.mailer) return c.json({ ok: true, mail: false });
-    let allowed = false;
+    let allowed: boolean;
     try {
       // The brakes do not depend on whether the person exists, so waiting for them reveals nothing.
       allowed = Boolean(email) && (await allowResetRequest(db, email, addressOf(c)));
