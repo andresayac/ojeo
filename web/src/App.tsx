@@ -237,10 +237,11 @@ export function App({ first }: { first?: Promise<FirstMe> | undefined }) {
       if (path === '/new') {
         return (
           <CreateWizard
-            key={`${team.id}:${query.get('chat') ?? ''}:${query.get('q') ?? ''}:${query.get('template') ?? ''}`}
+            key={`${team.id}:${query.get('chat') ?? ''}:${query.get('q') ?? ''}:${query.get('template') ?? ''}:${query.get('from') ?? ''}`}
             conversation={query.get('chat')}
             initial={query.get('q')}
             template={query.get('template')}
+            from={query.get('from')}
             theme={theme.resolved}
           />
         );

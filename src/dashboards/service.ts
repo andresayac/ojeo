@@ -10,6 +10,7 @@ import { PLATFORM_SYSTEM } from '../shared/design.js';
 import { DATE_PRESETS, DATE_RANGE_FIELDS, isIsoDate, resolveDateRange, todayIn, type DatePreset, type DateRange } from '../shared/template.js';
 import { pinOf, teamRegion, Workspace, type DatasetPins, type Region, type Services } from '../workspace.js';
 import { applyTouchEdit, lookWithoutDefaults, type TouchEdit } from './touch.js';
+import { layoutOf } from './layout.js';
 import { diffDashboards, diffParsed, parseVersion, type BlockChanges } from './diff.js';
 import { edits, seesPublished, type AccessFacts, type EditPolicy, type Visibility } from './access.js';
 
@@ -47,6 +48,9 @@ import {
   type ValidationContext,
   type ValidationResult,
 } from './validate.js';
+
+/** What a template is good for, as its gallery card says it. */
+export const MAX_TEMPLATE_NOTE = 300;
 
 /** Rows a detail list shows at most (the most relevant first, as the dataset orders them). */
 export const DRILL_ROW_LIMIT = 1_000;
@@ -150,6 +154,10 @@ interface DashboardRow {
   in_area: boolean;
   /** What the person asking was granted on this dashboard, if anything. */
   my_access: 'view' | 'edit' | null;
+  /** Offered as a template of the team: when, by whom, and what for. */
+  template_at: Date | string | null;
+  template_by_name: string | null;
+  template_note: string | null;
 }
 
 const SLUG = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
@@ -157,6 +165,7 @@ const SLUG = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const selectFor = (user: string) => `SELECT d.id, d.team_id, d.slug, d.title, d.owner_id, u.name AS owner_name, d.visibility,
                        d.draft_version, d.published_version, a.slug AS area_slug, a.name AS area_name, d.updated_at,
                        d.archived_at, au.name AS archived_by_name, d.edit_policy,
+                       d.template_at, tu.name AS template_by_name, d.template_note,
                        NOT EXISTS (SELECT 1 FROM team_members m WHERE m.team_id = d.team_id AND m.user_id = d.owner_id) AS owner_gone,
                        EXISTS (SELECT 1 FROM area_members am WHERE am.area_id = d.area_id AND am.user_id = ${user}) AS in_area,
                        (SELECT CASE WHEN g.can_edit THEN 'edit' ELSE 'view' END FROM dashboard_access g
@@ -164,7 +173,8 @@ const selectFor = (user: string) => `SELECT d.id, d.team_id, d.slug, d.title, d.
                   FROM dashboards d
                   JOIN users u ON u.id = d.owner_id
                   LEFT JOIN areas a ON a.id = d.area_id
-                  LEFT JOIN users au ON au.id = d.archived_by`;
+                  LEFT JOIN users au ON au.id = d.archived_by
+                  LEFT JOIN users tu ON tu.id = d.template_by`;
 
 export class Dashboards {
   readonly #s: PlatformServices;
@@ -334,7 +344,60 @@ export class Dashboards {
       archived: d.archived_at !== null,
       archived_at: d.archived_at ? new Date(d.archived_at).toISOString() : null,
       archived_by: d.archived_by_name,
+      // Offered as a template, while it is published for the team or an area: those who see it may start from it.
+      template:
+        d.template_at !== null && d.published_version !== null && d.visibility !== 'private'
+          ? { note: d.template_note ?? '', by: d.template_by_name, at: new Date(d.template_at).toISOString() }
+          : null,
     };
+  }
+
+  /**
+   * Offers a dashboard as a template of the team, with what it is good for, or
+   * stops offering it (note null). Its owner or a team lead; it must be
+   * published for the team or an area, so whoever is offered it can see it.
+   */
+  async setTemplate(slug: string, note: string | null) {
+    const d = await this.#visible(slug);
+    if (!this.canShare(d)) throw new UserError(`You cannot offer "${slug}" as a template.`, 'forbidden', 'dashboard.cannot_template', { p1: slug });
+    if (note === null) {
+      await this.#s.db.query('UPDATE dashboards SET template_at = NULL, template_by = NULL, template_note = NULL WHERE id = $1', [d.id]);
+      return { name: d.slug, title: d.title, note: null };
+    }
+    if (d.archived_at !== null || d.published_version === null || d.visibility === 'private') {
+      throw new UserError(`Publish "${slug}" for the team or an area first: a template is offered to those who see it.`, 'invalid', 'dashboard.template_unpublished', { p1: slug });
+    }
+    const text = note.replace(/\s+/g, ' ').trim();
+    if (text.length > MAX_TEMPLATE_NOTE) {
+      throw new UserError(`Say what it is good for in up to ${MAX_TEMPLATE_NOTE} characters.`, 'invalid', 'dashboard.template_note', { p1: MAX_TEMPLATE_NOTE });
+    }
+    await this.#s.db.query('UPDATE dashboards SET template_at = now(), template_by = $2, template_note = $3 WHERE id = $1', [d.id, this.#who.userId, text]);
+    return { name: d.slug, title: d.title, note: text };
+  }
+
+  /**
+   * The team's templates this person may start from, newest first: each one's
+   * published title, what it is good for, who offered it, and the shape of its
+   * page (no data).
+   */
+  async templates() {
+    const { dashboards } = await this.list({ scope: 'all' });
+    const out = [];
+    for (const d of dashboards.filter((x) => x.template)) {
+      const page = await this.get(d.name, 'published').catch(() => null);
+      if (!page) continue;
+      out.push({
+        name: d.name,
+        title: page.doc.title,
+        description: page.doc.description ?? null,
+        note: d.template!.note,
+        by: d.template!.by,
+        at: d.template!.at,
+        area: d.area,
+        layout: layoutOf(page.doc.html, page.doc.tabs),
+      });
+    }
+    return out.sort((a, b) => b.at.localeCompare(a.at));
   }
 
   /**

@@ -418,6 +418,38 @@ export interface DashboardSummary {
   archived: boolean;
   archived_at: string | null;
   archived_by: string | null;
+  /** Offered as a template of the team: what it is good for, who offered it and when. */
+  template: { note: string; by: string | null; at: string } | null;
+}
+
+/** A block of a template's page, as its picture in the gallery draws it: no data. */
+export interface LayoutBlock {
+  label: string;
+  width: 'full' | 'two-thirds' | 'half' | 'third' | 'quarter';
+  kind: 'figures' | 'chart' | 'table' | 'text';
+}
+
+/** A dashboard of the team offered as a template. */
+export interface TeamTemplate {
+  name: string;
+  title: string;
+  description: string | null;
+  note: string;
+  by: string | null;
+  at: string;
+  area: { id: string; name: string } | null;
+  layout: LayoutBlock[];
+}
+
+/** A template another team of the organization shares with this one. */
+export interface SharedTemplate {
+  id: string;
+  title: string;
+  team: string;
+  shared_by: string | null;
+  shared_at: string;
+  description: string | null;
+  layout: LayoutBlock[];
 }
 
 /** Who sees and edits a dashboard: for its owner and the team's leads. */
@@ -1475,6 +1507,13 @@ export const api = {
   moveDashboard: (name: string, area: string | null) => request<{ name: string }>('PUT', `/api/dashboards/${encodeURIComponent(name)}/area`, { area }),
   archive: (name: string) => request<{ name: string }>('POST', `/api/dashboards/${encodeURIComponent(name)}/archive`, {}),
   restore: (name: string) => request<{ name: string }>('POST', `/api/dashboards/${encodeURIComponent(name)}/restore`, {}),
+  /** The template gallery: the team's templates and those other teams share with it. */
+  templates: () => request<{ team: TeamTemplate[]; shared: SharedTemplate[] }>('GET', '/api/templates'),
+  /** Offers a published dashboard as a template of the team, with what it is good for; null stops offering it. */
+  setTemplate: (name: string, note: string | null) =>
+    note === null
+      ? request<{ name: string; note: null }>('DELETE', `/api/dashboards/${encodeURIComponent(name)}/template`)
+      : request<{ name: string; note: string }>('PUT', `/api/dashboards/${encodeURIComponent(name)}/template`, { note }),
   /** Deletes an archived dashboard and its versions for good. */
   deleteDashboard: (name: string) => request<{ name: string }>('DELETE', `/api/dashboards/${encodeURIComponent(name)}`),
   /** Publishes the draft the person reviewed: version is its number, so a draft that moved since is refused (dashboard.stale). */

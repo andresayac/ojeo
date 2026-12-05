@@ -22,6 +22,7 @@ import { FilterBar, updatedText } from './dashboard/filters';
 import { DashboardFrame, type FrameRequest } from './dashboard/frame';
 import { AssumptionsBody, BlockProperties, Inspector, InspectorEmpty, inspectorPanels, type Panel } from './dashboard/Inspector';
 import { ReadingPanel } from './dashboard/ReadingPanel';
+import { TemplatePanel } from './dashboard/TemplatePanel';
 import { MoreMenu } from './dashboard/MoreMenu';
 import { outlineOf } from './dashboard/outline';
 import { frameWrapClass, own, useFramePayload } from './dashboard/payload';
@@ -379,6 +380,7 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
       <>
         {dash.can_share && <AccessPanel name={name} onChanged={reloadDoc} />}
         {dash.can_share && <TeamSharePanel name={name} published={dash.published} visibility={dash.visibility} />}
+        {dash.can_share && <TemplatePanel dash={dash} onChanged={reloadDoc} />}
         <SchedulePanel name={name} published={dash.published} me={props.me.user.email} />
         <SharePanel
           name={name}

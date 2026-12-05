@@ -12,8 +12,11 @@ import {
   type Look,
   type Plan,
   type Proposal,
+  type SharedTemplate,
+  type TeamTemplate,
   type WizardChoices,
 } from '../api';
+import { STARTER_LAYOUTS, Wireframe } from './Wireframe';
 import { currentLanguage, t, translateError, type MessageKey } from '../i18n';
 import { noticeText } from '../notices';
 import { Link, useNavigate } from '../router';
@@ -111,6 +114,7 @@ export function CreateWizard({
   conversation,
   initial,
   template,
+  from,
   theme,
 }: {
   conversation: string | null;
@@ -118,12 +122,18 @@ export function CreateWizard({
   initial?: string | null | undefined;
   /** A template another team shares, chosen in the library, to start from. */
   template?: string | null | undefined;
+  /** A dashboard of the team, chosen as a template in the library, to start from. */
+  from?: string | null | undefined;
   theme: 'light' | 'dark';
 }) {
   const navigate = useNavigate();
   const [restored] = useState(() => load(conversation));
   /** Another team's template to start from, for a new wizard only (the page is drawn anew for another one). */
   const startTemplate = useRef(restored ? null : (template ?? null));
+  /** The team's dashboard to start from, likewise. */
+  const startFrom = useRef(restored ? null : (from ?? null));
+  /** The template gallery: the team's templates and those other teams share. */
+  const [gallery, setGallery] = useState<{ team: TeamTemplate[]; shared: SharedTemplate[] } | null>(null);
   const [s, setS] = useState<Saved>(() => restored ?? { ...fresh(), text: (initial ?? '').slice(0, 4000) });
   const set = (patch: Partial<Saved>) => setS((cur) => ({ ...cur, ...patch }));
   // The organization's design systems, offered with the look.
@@ -169,9 +179,14 @@ export function CreateWizard({
         const all = new Map<string, DashboardSummary>();
         for (const d of [...mine.dashboards, ...team.dashboards]) all.set(d.name, d);
         setDashboards([...all.values()].sort((a, b) => a.title.localeCompare(b.title)));
+        // Opened from a template of the team in the library: it is the start, while nothing else was chosen.
+        const chosen = startFrom.current ? all.get(startFrom.current) : undefined;
+        if (chosen) setS((cur) => (cur.step === 'start' && !cur.template ? { ...cur, start: 'template', template: { dashboard: chosen.name, title: chosen.title } } : cur));
       },
       () => setDashboards([]),
     );
+    // Without the gallery, the templates other teams share are still offered, without their pictures.
+    api.templates().then(setGallery, () => setGallery(null));
     return () => abort.current?.abort();
   }, []);
 
@@ -222,6 +237,10 @@ export function CreateWizard({
 
   /** What the plan is made for; a change here (another connection, another file) asks for a new plan. */
   const planKey = JSON.stringify([s.start, s.text.trim(), s.template, s.chosen, s.fileKey || s.fileName, s.connection]);
+  /** The team's dashboards that are not templates: still a start, folded under the gallery. */
+  const others = dashboards.filter((d) => !gallery?.team.some((x) => x.name === d.name));
+  const sharedChoices: SharedTemplate[] =
+    gallery?.shared ?? (options?.shared_templates ?? []).map((x) => ({ ...x, shared_by: null, shared_at: '', description: null, layout: [] }));
   /** The plan on screen is for the choices made now. */
   const planCurrent = s.plan !== null && (s.planFor === planKey || s.planFor === 'restored');
 
@@ -548,40 +567,44 @@ export function CreateWizard({
 
             {s.start === 'template' && (
               <>
-                {dashboards.length > 0 && (
+                {(gallery?.team.length ?? 0) > 0 && (
                   <div className="stack">
-                    <h3 className="subhead">{t('wizard.template.team')}</h3>
-                    <div className="choice-grid" role="radiogroup" aria-label={t('wizard.template.team')}>
-                      {dashboards.map((d) => (
+                    <h3 className="subhead">{t('wizard.template.gallery')}</h3>
+                    <div className="choice-grid" role="radiogroup" aria-label={t('wizard.template.gallery')}>
+                      {gallery!.team.map((x) => (
                         <button
-                          key={d.name}
+                          key={x.name}
                           type="button"
                           role="radio"
-                          className="choice compact"
-                          aria-checked={!!s.template && 'dashboard' in s.template && s.template.dashboard === d.name}
-                          onClick={() => set({ template: { dashboard: d.name, title: d.title } })}
+                          className="choice tpl-choice"
+                          aria-checked={!!s.template && 'dashboard' in s.template && s.template.dashboard === x.name}
+                          onClick={() => set({ template: { dashboard: x.name, title: x.title } })}
                         >
-                          <strong>{d.title}</strong>
-                          <span className="muted small">{d.area && d.visibility !== 'area' ? d.area.name : audienceLabel(d)}</span>
+                          <Wireframe blocks={x.layout} />
+                          <strong>{x.title}</strong>
+                          {x.note && <span className="small">{x.note}</span>}
+                          <span className="muted small">{x.by ? t('tpl.by', { name: x.by }) : x.area?.name}</span>
                         </button>
                       ))}
                     </div>
                   </div>
                 )}
-                {(options?.shared_templates.length ?? 0) > 0 && (
+                {sharedChoices.length > 0 && (
                   <div className="stack">
                     <h3 className="subhead">{t('wizard.template.shared')}</h3>
                     <div className="choice-grid" role="radiogroup" aria-label={t('wizard.template.shared')}>
-                      {options!.shared_templates.map((x) => (
+                      {sharedChoices.map((x) => (
                         <button
                           key={x.id}
                           type="button"
                           role="radio"
-                          className="choice compact"
+                          className="choice tpl-choice"
                           aria-checked={!!s.template && 'shared' in s.template && s.template.shared === x.id}
                           onClick={() => set({ template: { shared: x.id, title: x.title, team: x.team } })}
                         >
+                          {x.layout.length > 0 && <Wireframe blocks={x.layout} />}
                           <strong>{x.title}</strong>
+                          {x.description && <span className="small">{x.description}</span>}
                           <span className="muted small">{t('wizard.template.from', { team: x.team })}</span>
                         </button>
                       ))}
@@ -596,16 +619,37 @@ export function CreateWizard({
                         key={k}
                         type="button"
                         role="radio"
-                        className="choice compact"
+                        className="choice tpl-choice"
                         aria-checked={!!s.template && 'starter' in s.template && s.template.starter === k}
                         onClick={() => set({ template: { starter: k }, ...(k === 'review' ? { look: { ...s.look, format: 'report' } } : {}) })}
                       >
+                        {STARTER_LAYOUTS[k] && <Wireframe blocks={STARTER_LAYOUTS[k]} />}
                         <strong>{t(`wizard.starter.${k}` as MessageKey)}</strong>
                         <span className="muted small">{t(`wizard.starter.${k}.hint` as MessageKey)}</span>
                       </button>
                     ))}
                   </div>
                 </div>
+                {others.length > 0 && (
+                  <details className="tpl-others" open={Boolean(s.template && 'dashboard' in s.template && others.some((d) => 'dashboard' in s.template! && d.name === s.template.dashboard))}>
+                    <summary>{t('wizard.template.others', { n: others.length })}</summary>
+                    <div className="choice-grid" role="radiogroup" aria-label={t('wizard.template.team')}>
+                      {others.map((d) => (
+                        <button
+                          key={d.name}
+                          type="button"
+                          role="radio"
+                          className="choice compact"
+                          aria-checked={!!s.template && 'dashboard' in s.template && s.template.dashboard === d.name}
+                          onClick={() => set({ template: { dashboard: d.name, title: d.title } })}
+                        >
+                          <strong>{d.title}</strong>
+                          <span className="muted small">{d.area && d.visibility !== 'area' ? d.area.name : audienceLabel(d)}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </details>
+                )}
                 <label className="field">
                   <span>{t('wizard.note.label')}</span>
                   <textarea rows={2} maxLength={4000} value={s.text} placeholder={t('wizard.template.notePlaceholder')} onChange={(e) => set({ text: e.target.value })} />

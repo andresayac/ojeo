@@ -1,21 +1,24 @@
 import { useEffect, useMemo, useState, type FormEvent, type KeyboardEvent } from 'react';
 import { AppWindow, ArrowRight, Eye, LayoutDashboard, LayoutGrid, LayoutList, LayoutTemplate, Plus, Search, Sparkles, X } from 'lucide-react';
-import { api, audienceLabel, chat, errorText, teamSharing, type DashboardSummary, type Me, type ReceivedShare } from '../api';
+import { api, audienceLabel, chat, errorText, teamSharing, type DashboardSummary, type Me, type ReceivedShare, type SharedTemplate, type TeamTemplate } from '../api';
 import { plural, relativeTime, t, type MessageKey } from '../i18n';
 import { Link, useLocation, useNavigate } from '../router';
 import { areaColor, areasOf, recentDashboards } from '../shell';
 import { ErrorText, Icon, initials } from '../ui';
 import { useTabReturns } from '../tabs';
 import { GettingStarted } from './GettingStarted';
+import { Wireframe } from './Wireframe';
 
 /**
  * The library: every dashboard the person can open in the team, the ones
  * opened lately first, then all of them grouped by area, as a list or a gallery.
  * What other teams of the organization share with this one is under "Shared with me".
+ * "Templates" is the gallery to start a dashboard from: the team's templates
+ * and those other teams share, each drawn as the shape of its page.
  */
 
-type Scope = 'all' | 'mine' | 'team' | 'shared' | 'drafts' | 'archived';
-const SCOPES: Scope[] = ['all', 'mine', 'team', 'shared', 'drafts', 'archived'];
+type Scope = 'all' | 'mine' | 'team' | 'shared' | 'templates' | 'drafts' | 'archived';
+const SCOPES: Scope[] = ['all', 'mine', 'team', 'shared', 'templates', 'drafts', 'archived'];
 type View = 'list' | 'gallery';
 const VIEW_KEY = 'library-view';
 
@@ -107,6 +110,8 @@ export function Home({ team }: { team: Me['teams'][number] }) {
   const [search, setSearch] = useState(query.get('q') ?? '');
   const [items, setItems] = useState<Entry[] | null>(null);
   const [received, setReceived] = useState<ReceivedShare[]>([]);
+  /** The template gallery, read when its tab is open. */
+  const [gallery, setGallery] = useState<{ team: TeamTemplate[]; shared: SharedTemplate[] } | null>(null);
   const [error, setError] = useState('');
   const [assistant, setAssistant] = useState(false);
   const [view, setView] = useState<View>(() => {
@@ -153,6 +158,18 @@ export function Home({ team }: { team: Me['teams'][number] }) {
     };
   }, [team.id, returns]);
 
+  useEffect(() => {
+    if (scope !== 'templates') return;
+    let live = true;
+    api.templates().then(
+      (g) => live && setGallery(g),
+      (e: unknown) => live && setError(errorText(e, t('app.error'))),
+    );
+    return () => {
+      live = false;
+    };
+  }, [scope, team.id, returns]);
+
   const changeView = (v: View) => {
     setView(v);
     try {
@@ -181,13 +198,24 @@ export function Home({ team }: { team: Me['teams'][number] }) {
   };
   // Archived dashboards are only in their own list.
   const inScope = (d: Entry, s: Scope) =>
-    s === 'archived' ? d.archived : d.archived ? false : s === 'all' ? true : s === 'drafts' ? hasDraft(d) : d.scopes.has(s);
+    s === 'archived'
+      ? d.archived
+      : d.archived
+        ? false
+        : s === 'all'
+          ? true
+          : s === 'drafts'
+            ? hasDraft(d)
+            : s === 'templates'
+              ? d.template !== null
+              : d.scopes.has(s);
   const inArea = (d: Entry) => !area || d.area?.id === area;
   const counts = Object.fromEntries(SCOPES.map((s) => [s, everything.filter((d) => inArea(d) && inScope(d, s)).length])) as Record<Scope, number>;
   const words = fold(search.trim()).split(/\s+/).filter(Boolean);
   // Other teams' dashboards have no area of this team: they show while no area is chosen.
   const fromTeams = area ? [] : received.filter((r) => words.every((w) => fold(`${r.title} ${r.team} ${r.shared_by}`).includes(w)));
   if (!area) counts.shared += received.length;
+  if (!area) counts.templates += received.filter((r) => r.mode === 'template').length;
   const shown = everything.filter(
     (d) =>
       inScope(d, scope) &&
@@ -300,11 +328,13 @@ export function Home({ team }: { team: Me['teams'][number] }) {
         </section>
       )}
 
-      {items !== null && shown.length === 0 && !(scope === 'shared' && fromTeams.length > 0) && (
+      {scope === 'templates' && <Templates gallery={gallery} words={words} area={area} />}
+
+      {scope !== 'templates' && items !== null && shown.length === 0 && !(scope === 'shared' && fromTeams.length > 0) && (
         <Empty scope={scope} team={team.name} search={search} total={all.length} assistant={assistant} />
       )}
 
-      {shown.length > 0 && view === 'list' && (
+      {scope !== 'templates' && shown.length > 0 && view === 'list' && (
         <div className="table-wrap">
           <table className="lib-table">
             <thead>
@@ -372,7 +402,7 @@ export function Home({ team }: { team: Me['teams'][number] }) {
         </div>
       )}
 
-      {shown.length > 0 && view === 'gallery' && (
+      {scope !== 'templates' && shown.length > 0 && view === 'gallery' && (
         <div className="lib-groups">
           {groups.map((g) => (
             <section key={g.id} className="lib-section" aria-label={g.name}>
@@ -395,6 +425,68 @@ export function Home({ team }: { team: Me['teams'][number] }) {
       )}
       {scope === 'shared' && fromTeams.length > 0 && <FromTeams shares={fromTeams} />}
     </section>
+  );
+}
+
+/**
+ * The gallery to start a dashboard from: the team's templates, then those
+ * other teams share with it. Each card opens the creation wizard with it.
+ */
+function Templates({ gallery, words, area }: { gallery: { team: TeamTemplate[]; shared: SharedTemplate[] } | null; words: string[]; area: string }) {
+  if (!gallery) return <p className="muted">{t('app.loading')}</p>;
+  const matches = (text: string) => words.every((w) => fold(text).includes(w));
+  const own = gallery.team.filter((x) => (!area || x.area?.id === area) && matches(`${x.title} ${x.note} ${x.by ?? ''}`));
+  // Other teams' templates have no area of this team: they show while no area is chosen.
+  const shared = area ? [] : gallery.shared.filter((x) => matches(`${x.title} ${x.team} ${x.description ?? ''}`));
+  if (!own.length && !shared.length) {
+    return (
+      <div className="empty">
+        <h2>{t('home.empty.templates.title')}</h2>
+        <p className="muted">{t('home.empty.templates.body')}</p>
+      </div>
+    );
+  }
+  return (
+    <div className="lib-groups">
+      {own.length > 0 && (
+        <section className="lib-section" aria-labelledby="lib-templates">
+          <h2 id="lib-templates" className="lib-heading">
+            {t('wizard.template.gallery')} · {own.length}
+          </h2>
+          <ul className="lib-gallery">
+            {own.map((x) => (
+              <li key={x.name}>
+                <Link className="lib-card tpl-card" href={`/new?from=${encodeURIComponent(x.name)}`} aria-label={t('tpl.use', { title: x.title })}>
+                  <Wireframe blocks={x.layout} />
+                  <span className="lib-card-title">{x.title}</span>
+                  {x.note && <span className="small">{x.note}</span>}
+                  <span className="muted small">{[x.area?.name, x.by ? t('tpl.by', { name: x.by }) : null].filter(Boolean).join(' · ')}</span>
+                </Link>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+      {shared.length > 0 && (
+        <section className="lib-section" aria-labelledby="lib-templates-shared">
+          <h2 id="lib-templates-shared" className="lib-heading">
+            {t('wizard.template.shared')} · {shared.length}
+          </h2>
+          <ul className="lib-gallery">
+            {shared.map((x) => (
+              <li key={x.id}>
+                <Link className="lib-card tpl-card" href={`/new?template=${encodeURIComponent(x.id)}`} aria-label={t('tpl.use', { title: x.title })}>
+                  <Wireframe blocks={x.layout} />
+                  <span className="lib-card-title">{x.title}</span>
+                  {x.description && <span className="small">{x.description}</span>}
+                  <span className="muted small">{t('wizard.template.from', { team: x.team })}</span>
+                </Link>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+    </div>
   );
 }
 

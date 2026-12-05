@@ -18,6 +18,7 @@ import {
 } from '../access.js';
 import { Dashboards, type FilterValues, type VersionRef, type Visibility } from '../dashboards/service.js';
 import { TeamShares } from '../dashboards/team-shares.js';
+import { layoutOf } from '../dashboards/layout.js';
 import { bundleOf, TeamComponents } from '../team-components.js';
 import { teamDesignChoices } from '../design-systems.js';
 import type { Principal } from '../auth.js';
@@ -548,6 +549,41 @@ export function apiRoutes(root: Hono, services: McpServices, options: ApiOptions
   housekeeping('/api/dashboards/:name/archive', 'post', 'dashboard.archive', (ctx, name) => ctx.dashboards.archive(name), (r) => ({ title: r['title'] }));
   housekeeping('/api/dashboards/:name/restore', 'post', 'dashboard.restore', (ctx, name) => ctx.dashboards.restore(name), (r) => ({ title: r['title'] }));
   housekeeping('/api/dashboards/:name', 'delete', 'dashboard.delete', (ctx, name) => ctx.dashboards.remove(name), (r) => ({ title: r['title'] }));
+  // Offered as a template of the team, with what it is good for; or no longer.
+  housekeeping(
+    '/api/dashboards/:name/template',
+    'put',
+    'dashboard.template',
+    (ctx, name, b) => ctx.dashboards.setTemplate(name, typeof b['note'] === 'string' ? b['note'] : ''),
+    (r) => ({ title: r['title'], note: r['note'] }),
+  );
+  housekeeping('/api/dashboards/:name/template', 'delete', 'dashboard.untemplate', (ctx, name) => ctx.dashboards.setTemplate(name, null), (r) => ({ title: r['title'] }));
+
+  /** The template gallery: the team's own and those other teams share with it, each with the shape of its page. */
+  app.get('/api/templates', async (c) => {
+    const ctx = withTeam(c);
+    if (ctx.error) return ctx.error;
+    try {
+      const shares = new TeamShares(services, ctx.session.principal!);
+      const shared = [];
+      for (const r of (await shares.received()).filter((s) => s.mode === 'template')) {
+        const tpl = await shares.template(r.id).catch(() => null);
+        if (!tpl) continue;
+        shared.push({
+          id: r.id,
+          title: tpl.title,
+          team: r.team,
+          shared_by: r.shared_by,
+          shared_at: r.shared_at,
+          description: tpl.doc.description ?? null,
+          layout: layoutOf(tpl.doc.html, tpl.doc.tabs),
+        });
+      }
+      return c.json({ team: await ctx.dashboards.templates(), shared });
+    } catch (err) {
+      return fail(c, err);
+    }
+  });
   housekeeping(
     '/api/dashboards/:name/duplicate',
     'post',

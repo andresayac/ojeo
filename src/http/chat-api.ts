@@ -186,7 +186,8 @@ export function chatRoutes(app: ApiApp, services: McpServices, options: ChatApiO
     else if (t && typeof t['dashboard'] === 'string') {
       // Only a dashboard this person can see.
       const d = await new Dashboards(services, who).get(t['dashboard']).catch(() => null);
-      if (d) wizard.template = { dashboard: d.name, title: d.doc.title };
+      // A template of the team says what it is good for.
+      if (d) wizard.template = { dashboard: d.name, title: d.doc.title, ...(d.template?.note ? { note: d.template.note } : {}) };
     } else if (t && typeof t['shared'] === 'string') {
       // Only a template another team shares with this one now.
       const shared = await new TeamShares(services, who).template(t['shared']).catch(() => null);

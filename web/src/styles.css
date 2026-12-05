@@ -934,6 +934,28 @@ svg.lucide.md-link-ico { width: 12px; height: 12px; }
 .choice.compact { padding: 10px 12px; }
 .choice.static { cursor: default; }
 .choice.static:hover { border-color: var(--line); }
+
+/* A template's page in a thumbnail: its blocks with their widths and what each one shows, no data. */
+.wireframe { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 4px; align-content: start; width: 100%; max-height: 128px; overflow: hidden; padding: 8px; border-radius: 6px; background: var(--sunken); }
+.wf-block { display: flex; gap: 3px; min-width: 0; padding: 5px; border: 1px solid var(--line); border-radius: 4px; background: var(--surface); }
+.wf-block i { display: block; }
+.wf-figures { height: 24px; }
+.wf-figures i { flex: 1; background: var(--accent-soft); }
+.wf-chart { height: 46px; align-items: flex-end; }
+.wf-chart i { flex: 1; background: color-mix(in srgb, var(--accent) 55%, var(--surface)); }
+.wf-chart i:nth-child(1) { height: 40%; }
+.wf-chart i:nth-child(2) { height: 75%; }
+.wf-chart i:nth-child(3) { height: 55%; }
+.wf-chart i:nth-child(4) { height: 90%; }
+.wf-chart i:nth-child(5) { height: 65%; }
+.wf-table { height: 46px; flex-direction: column; justify-content: center; }
+.wf-table i { height: 3px; background: var(--line); }
+.wf-text { height: 20px; flex-direction: column; justify-content: center; }
+.wf-text i { height: 3px; width: 80%; background: var(--line); }
+.wf-text i + i { width: 55%; }
+.tpl-choice { gap: 6px; }
+.tpl-card { gap: 8px; }
+.tpl-others > summary { cursor: pointer; color: var(--muted); font-size: 13px; margin-bottom: var(--space-2); }
 @media (max-width: 900px) {
   .wizard-layout { grid-template-columns: minmax(0, 1fr); gap: var(--space-4); }
   .wizard-steps { position: static; flex-direction: row; overflow-x: auto; gap: 4px; }
