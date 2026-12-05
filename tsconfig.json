@@ -11,5 +11,7 @@
     "skipLibCheck": true,
     "noEmit": true
   },
-  "include": ["src", "test", "scripts", "vitest.config.ts"]
+  "include": ["src", "test", "scripts", "vitest.config.ts"],
+  // The web app's tests run in a browser-like document and are checked with the web app (web/tsconfig.json).
+  "exclude": ["test/web"]
 }

@@ -13,5 +13,5 @@
     "noEmit": true,
     "allowImportingTsExtensions": false
   },
-  "include": ["src", "frame", "../src/shared"]
+  "include": ["src", "frame", "../src/shared", "../test/web"]
 }

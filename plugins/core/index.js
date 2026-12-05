@@ -1168,7 +1168,9 @@
           fill.className = 'pt-tree-fill';
           fill.style.width = Math.max(0, (node.value / max) * 100) + '%';
           fill.style.background = colorOf(node);
-          if (depth > branchDepth) fill.style.opacity = '0.65';
+          // Below its branch a bar is lighter. By the node's level, as its color is: the rows' indent
+          // starts one level later when there is no root row.
+          if (node.depth > branchDepth) fill.style.opacity = '0.65';
           track.appendChild(fill);
           // Bars of amounts in different currencies cannot share a scale.
           if (!isMixed(root)) barCell.appendChild(track);
