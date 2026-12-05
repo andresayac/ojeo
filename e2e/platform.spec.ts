@@ -158,6 +158,8 @@ test('a share link with a password is created', async () => {
 test('the link opens signed out: a wrong password is refused, the right one draws the page', async ({ browser }) => {
   expect(shareLink).not.toBe('');
   const outsider = await newContext(browser);
+  const outsiderScripts: string[] = [];
+  outsider.on('request', (r) => r.resourceType() === 'script' && outsiderScripts.push(r.url()));
   try {
     const shared = await outsider.newPage();
     await shared.goto(shareLink);
@@ -173,6 +175,8 @@ test('the link opens signed out: a wrong password is refused, the right one draw
     await expectSampleDrawn(shared);
     // Nobody is signed in there: the app's own pages are not reachable from it.
     expect((await shared.request.get('/api/me')).status()).toBe(401);
+    // A shared page downloads what draws it, not the dashboard editor nor the assistant.
+    expect(downloaded(outsiderScripts, EDITOR)).toBe(false);
   } finally {
     await outsider.close();
   }
