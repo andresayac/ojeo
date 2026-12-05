@@ -1,5 +1,5 @@
 import { memo, useEffect, useRef, useState } from 'react';
-import { CircleAlert, CircleCheck, CircleHelp, type LucideIcon } from 'lucide-react';
+import { CircleAlert, CircleCheck, CircleHelp, TriangleAlert, type LucideIcon } from 'lucide-react';
 import { api, chat, errorText, type AnalysisAnswer as Answer, type ChatChange, type DashboardSummary, type Evidence } from '../api';
 import { useNavigate } from '../router';
 import { useTabActive } from '../tabs';
@@ -424,6 +424,13 @@ export const AnalysisAnswer = memo(function AnalysisAnswer({
     );
   return (
     <article className="ana-answer">
+      {/* A scheduled question's condition: whether it held (with the warning sign: its email went) and why. */}
+      {answer.alert && (
+        <p className={`ana-alert small${answer.alert.holds ? ' holds' : ''}`}>
+          {answer.alert.holds && <Icon icon={TriangleAlert} />}
+          <span>{t(answer.alert.holds ? 'ana.alert.holds' : 'ana.alert.not', { why: answer.alert.why })}</span>
+        </p>
+      )}
       <p className="ana-conclusion">{answer.conclusion}</p>
       {answer.visuals.map((v, i) => (
         <figure key={i} className="ana-visual">

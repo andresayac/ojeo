@@ -872,6 +872,8 @@ export const en = {
   'audit.action.investigation.delete': 'Scheduled question deleted',
   'audit.action.investigation.unsubscribe': 'Someone stopped receiving a scheduled question',
   'inv.button': 'Scheduled',
+  'ana.alert.holds': 'It holds, so it was sent: {why}',
+  'ana.alert.not': 'It does not hold, so it was not sent: {why}',
   'inv.title': 'Scheduled questions',
   'inv.close': 'Close the scheduled questions',
   'inv.intro': 'The assistant asks them again on their schedule, with your permissions, and emails its answer to the people you choose. Each run is a conversation of yours, and uses the team’s assistant budget: up to about {usd}.',

@@ -1442,6 +1442,10 @@ svg.lucide.md-link-ico { width: 12px; height: 12px; }
 .schedule-alert > svg, .alert-live > svg { flex: none; margin-top: 2px; }
 .alert-live { display: flex; align-items: flex-start; gap: 6px; margin: 0; }
 .alert-live.warn { color: var(--warn); }
+/* A scheduled question's verdict above its answer: orange with its sign when it held. */
+.ana-alert { display: flex; align-items: flex-start; gap: 6px; margin: 0 0 8px; padding: 8px 10px; border-radius: var(--radius-md); border: 1px solid var(--line); color: var(--muted); }
+.ana-alert.holds { color: var(--warn); border-color: currentColor; }
+.ana-alert > svg { flex: none; margin-top: 2px; }
 .schedule-form fieldset { border: 0; margin: 0; padding: 0; }
 .schedule-form legend { padding: 0; margin-bottom: 6px; font-size: 12px; font-weight: 500; color: var(--muted); }
 /* Files removed from a guide that its next import leaves out. */

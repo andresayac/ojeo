@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, render, screen, waitFor } from '@testing-library/react';
 import type { AnalysisAnswer as Answer, Evidence } from '../../web/src/api';
+import { t } from '../../web/src/i18n';
 import { AnalysisAnswer, shape } from '../../web/src/pages/AnalysisAnswer';
 import { Fail, fakeServer } from './fake-server';
 
@@ -134,5 +135,19 @@ describe('AnalysisAnswer', () => {
     render(<AnalysisAnswer answer={answer([visual()])} conversation="c3" onEvidence={() => undefined} />);
     await waitFor(() => expect(server.to('GET /api/chat/c3/evidence/E1')).toHaveLength(2));
     expect(screen.queryByText('This evidence is gone.')).toBeNull();
+  });
+
+  it('says first whether a scheduled question’s condition held, with the warning sign when it did', () => {
+    const held = render(<AnalysisAnswer answer={{ ...answer([]), alert: { holds: true, why: 'Returns were 6.1 %.' } }} conversation="c4" onEvidence={() => undefined} />);
+    const box = held.container.querySelector('.ana-alert.holds')!;
+    expect(box.textContent).toBe(t('ana.alert.holds', { why: 'Returns were 6.1 %.' }));
+    expect(box.querySelector('svg')).toBeTruthy();
+    held.unmount();
+    const quiet = render(<AnalysisAnswer answer={{ ...answer([]), alert: { holds: false, why: 'Returns were 4.2 %.' } }} conversation="c5" onEvidence={() => undefined} />);
+    expect(quiet.container.querySelector('.ana-alert:not(.holds)')?.textContent).toBe(t('ana.alert.not', { why: 'Returns were 4.2 %.' }));
+    quiet.unmount();
+    // Any other answer says nothing of the kind.
+    render(<AnalysisAnswer answer={answer([])} conversation="c6" onEvidence={() => undefined} />);
+    expect(document.querySelector('.ana-alert')).toBeNull();
   });
 });

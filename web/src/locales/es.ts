@@ -874,6 +874,8 @@ export const es: Record<MessageKey, string> = {
   'audit.action.investigation.delete': 'Pregunta programada borrada',
   'audit.action.investigation.unsubscribe': 'Alguien dejó de recibir una pregunta programada',
   'inv.button': 'Programadas',
+  'ana.alert.holds': 'Se cumple, así que se envió: {why}',
+  'ana.alert.not': 'No se cumple, así que no se envió: {why}',
   'inv.title': 'Preguntas programadas',
   'inv.close': 'Cerrar las preguntas programadas',
   'inv.intro': 'El asistente las vuelve a hacer según su programación, con tus permisos, y envía su respuesta por correo a quienes elijas. Cada vez es una conversación tuya y usa el presupuesto del asistente del equipo: hasta unos {usd}.',

@@ -677,6 +677,8 @@ export interface AnalysisAnswer {
     order?: 'desc' | 'asc';
     limit?: number;
   }[];
+  /** A scheduled question's condition: whether it held, and why. Its email went only when it did. */
+  alert?: { holds: boolean; why: string };
 }
 
 /** A query result an analysis cites (E1, E2…). */
