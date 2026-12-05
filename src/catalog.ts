@@ -80,9 +80,10 @@ export async function teamDatasets(db: Db, teamId: string) {
     certified_at: Date | string | null;
     certified_by: string | null;
     cache_seconds: number | null;
+    bases: string[];
   }>(
     `SELECT d.name, d.description, c.name AS connection, d.parameters, d.columns, d.version, d.updated_at,
-            u.name AS updated_by, d.certified_at, cu.name AS certified_by, d.cache_seconds
+            u.name AS updated_by, d.certified_at, cu.name AS certified_by, d.cache_seconds, d.bases
        FROM datasets d
        JOIN connections c ON c.id = d.connection_id
        LEFT JOIN users u ON u.id = d.updated_by
@@ -107,6 +108,9 @@ export async function teamDatasets(db: Db, teamId: string) {
     certified_by: r.certified_by,
     // How long dashboards are served its results; null: the platform's default.
     cache_seconds: r.cache_seconds,
+    // The datasets its query selects from ({{dataset:name}}), and those that select from it.
+    based_on: r.bases,
+    base_of: rows.filter((x) => x.bases.includes(r.name)).map((x) => x.name),
   }));
 }
 
@@ -129,6 +133,17 @@ export async function teamDataset(db: Db, teamId: string, name: string) {
 async function assertUnused(db: Db, teamId: string, name: string, doing: 'delete' | 'rename') {
   const exists = await db.query('SELECT 1 FROM datasets WHERE team_id = $1 AND name = $2', [teamId, name]);
   if (!exists.length) throw new UserError(`There is no dataset "${name}" in this team.`, 'not_found', 'dataset.not_found', { p1: name });
+  // Datasets built on it would break: their latest query selects from it.
+  const built = await db.query<{ name: string }>('SELECT name FROM datasets WHERE team_id = $1 AND $2 = ANY(bases) ORDER BY name', [teamId, name]);
+  if (built.length) {
+    const list = built.map((b) => b.name).join(', ');
+    throw new UserError(
+      `The datasets ${list} are built on "${name}". Change them first so they no longer select from it, or delete them.`,
+      'invalid',
+      doing === 'delete' ? 'dataset.is_base' : 'dataset.is_base_rename',
+      { p1: name, p2: list },
+    );
+  }
   const users = (await usage(db, teamId)).get(name) ?? [];
   if (users.length) {
     const list = users.map((u) => u.title).join(', ');

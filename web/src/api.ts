@@ -740,6 +740,8 @@ export interface SourceInfo {
   sql: string | null;
   /** How long its results are kept, in seconds: 0 not at all, null the default (five minutes). */
   cache_seconds: number | null;
+  /** The datasets its query is built on, and whether a team lead certified them. */
+  based_on: { name: string; certified: boolean }[];
 }
 
 export interface DrillRows {
@@ -857,6 +859,9 @@ export interface TeamDataset {
   certified_by: string | null;
   /** How long its results are kept for dashboards, in seconds: 0 not at all, null the default (five minutes). */
   cache_seconds: number | null;
+  /** The datasets its query selects from ({{dataset:name}}), and those that select from it. */
+  based_on: string[];
+  base_of: string[];
 }
 
 /** The lengths a lead can choose to keep a dataset's results for, in seconds. */

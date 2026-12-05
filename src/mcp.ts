@@ -180,6 +180,7 @@ A guide may come with files (references, rules, examples, SQL): reading the guid
       description: `Run one read-only SQL statement on a team connection, in its dialect (sql_dialect in get_workspace: ClickHouse, PostgreSQL, MySQL, or DuckDB for imported files), and get the rows as {columns, rows}.
 Bind values with parameters: write {name:Type} in the SQL, e.g. WHERE day >= {from:Date}, and pass params {"from": "2026-11-01"}.
 ClickHouse: only SELECT, WITH, SHOW, DESCRIBE and EXPLAIN; no SETTINGS clause, no table functions that read outside the connection, only the team's databases. PostgreSQL: only SELECT, WITH or VALUES over the team's schemas (its "databases"), lists as = ANY({x:Array(String)}). MySQL: only SELECT or WITH over the team's databases, lists as IN ({x:Array(String)}). Imported files: only SELECT, WITH or FROM over the team's file tables.
+To use a saved dataset's rules, select from it with {{dataset:name}} (e.g. FROM {{dataset:valid_orders}} AS o): its query runs as a subquery, its parameters at their defaults unless params name them. The connection can be left out: it is the dataset's.
 Results are capped; "truncated" means there were more rows: aggregate or filter instead of paging.`,
       inputSchema: z.object({ connection, sql, params, max_rows: maxRows }),
       annotations: read,
@@ -192,7 +193,7 @@ Results are capped; "truncated" means there were more rows: aggregate or filter 
     {
       title: 'List datasets',
       description:
-        "The team's saved datasets, certified ones first, in short: name, whether a team lead certified it, the start of its description, connection and parameter names. Give a name to get one dataset in full: description, parameters (types and defaults), output columns and SQL. Dashboards read data only through datasets. Prefer certified datasets: their rules were checked.",
+        "The team's saved datasets, certified ones first, in short: name, whether a team lead certified it, the start of its description, connection and parameter names. Give a name to get one dataset in full: description, parameters (types and defaults), output columns and SQL. built_on names the datasets its SQL selects from. Dashboards read data only through datasets. Prefer certified datasets: their rules were checked.",
       inputSchema: z.object({ name: z.string().optional().describe('A dataset name, to get it in full.') }),
       annotations: read,
     },
@@ -207,6 +208,7 @@ Results are capped; "truncated" means there were more rows: aggregate or filter 
 Every draft that reads the dataset uses the new version at once. Published dashboards, and their share links, keep the version they were published with: a new query reaches them only when a person publishes them again. The answer names the published dashboards still on an earlier version: tell the person.
 The SQL runs once with the default parameter values to check it and to learn its output columns; if it fails, nothing is saved.
 Parameters: write {name:Type} placeholders in the SQL (ClickHouse types, e.g. {from:Date}) and declare each one with a neutral type (${PARAM_TYPES.join(', ')}), a default and a description. For an optional filter use a Nullable placeholder, e.g. {campaign:Nullable(String)}, with default null.
+Build on another dataset instead of copying its SQL, above all a certified one: select from it with {{dataset:name}}, e.g. SELECT o.campaign, count() AS orders FROM {{dataset:valid_orders}} AS o GROUP BY o.campaign. It runs as a subquery of the same connection (give it an alias: PostgreSQL and MySQL need one), always its latest version, so a change to its rules reaches every dataset built on it; a published dashboard keeps the versions it was published with. Its parameters keep their defaults unless this dataset declares one with the same name and type: then that value goes to it too.
 Give every output column a plain name with AS: dashboards refer to columns by name. Requires the editor or lead role.
 Changing the query of a certified dataset removes its certification until a team lead checks it again: prefer a new dataset unless the person asks to change that one.`,
       inputSchema: z.object({

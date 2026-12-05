@@ -374,7 +374,7 @@ describe('migration 19 on an existing installation', () => {
       ALTER TABLE datasets DROP COLUMN version CASCADE;
       ALTER TABLE dashboard_versions DROP COLUMN dataset_pins CASCADE;
       ALTER TABLE dashboard_versions DROP COLUMN changes CASCADE;
-      DELETE FROM schema_migrations WHERE version = 19;
+      DELETE FROM schema_migrations WHERE version IN (19, 39);
     `);
     await migrate(world.db);
 

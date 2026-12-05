@@ -953,6 +953,15 @@ ALTER TABLE analysis_schedules ADD COLUMN share boolean NOT NULL DEFAULT false;
 ALTER TABLE datasets ADD COLUMN cache_seconds integer CHECK (cache_seconds BETWEEN 0 AND 86400);
 `,
   },
+  {
+    version: 39,
+    sql: `
+-- The datasets a dataset is built on ({{dataset:name}} in its SQL), by name:
+-- those of its latest version on the dataset, and each version's own.
+ALTER TABLE datasets ADD COLUMN IF NOT EXISTS bases text[] NOT NULL DEFAULT '{}';
+ALTER TABLE dataset_versions ADD COLUMN IF NOT EXISTS bases text[] NOT NULL DEFAULT '{}';
+`,
+  },
 ];
 
 /**

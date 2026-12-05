@@ -11,7 +11,7 @@ import { listGuides } from './guides.js';
 import { checkParamDefs, resolveParams, type ParamDef } from './params.js';
 import type { DatasetInfo } from './dashboards/validate.js';
 import { cached, MemoryResults, RESULT_TTL_MS, type CachedResult, type ResultCache } from './results.js';
-import { checkFileSql, checkMysqlSql, checkPostgresSql, checkReadOnlySql, type SqlDialect } from './sql-guard.js';
+import { checkFileSql, checkMysqlSql, checkPostgresSql, checkReadOnlySql, findDatasetRefs, type SqlDialect } from './sql-guard.js';
 
 /** The SQL dialect of a kind of connection: imported files are read with DuckDB. */
 export function dialectOf(kind: string): SqlDialect {
@@ -186,6 +186,7 @@ interface DatasetRow {
   updated_at: Date | string;
   certified_at: Date | string | null;
   certified_by_name: string | null;
+  bases: string[];
 }
 
 /** One saved version of a dataset, as it runs. */
@@ -196,6 +197,7 @@ interface DatasetVersionRow {
   sql: string;
   parameters: ParamDef[];
   /** Null when the connection was deleted (only possible for a version no published dashboard reads). */
+  connection_id: string | null;
   connection_name: string | null;
   connection_at: Date | string | null;
   /** How long its results are served, as a team lead chose it; null: the platform's default. */
@@ -218,6 +220,47 @@ export function pinOf(pins: DatasetPins | null | undefined, name: string): Datas
   if (!pins || typeof pins !== 'object' || !Object.hasOwn(pins, name)) return undefined;
   const pin = pins[name];
   return pin && typeof pin.id === 'string' && UUID.test(pin.id) && Number.isInteger(pin.version) ? { id: pin.id, version: pin.version } : undefined;
+}
+
+/** How many datasets deep one can be built on others ({{dataset:name}} in its SQL). */
+export const MAX_BASE_DEPTH = 5;
+
+/** A version of a dataset another is built on, as it runs: what a cache key and a published dashboard's pins name. */
+interface BaseVersion {
+  id: string;
+  name: string;
+  version: number;
+}
+
+/** A query with the datasets it is built on written in, as it runs. */
+interface Built {
+  sql: string;
+  /** Its bases' parameters, each with its base's default: bound at that default unless the query declares one of the same name. */
+  inherited: ParamDef[];
+  /** Every dataset version it is built on, however far down. */
+  bases: BaseVersion[];
+}
+
+/** A dataset version ready to run: its connection, and its query with its bases written in. */
+interface Prepared {
+  ds: DatasetVersionRow;
+  conn: ConnectionRow;
+  built: Built;
+}
+
+/**
+ * Values to bind for a dataset: its own parameters from what was given, and
+ * its bases' parameters that it does not declare at their defaults. A
+ * parameter it declares with a base's name sends its value to the base too.
+ */
+function bindValues(own: readonly ParamDef[], inherited: readonly ParamDef[], given: Record<string, unknown>): Record<string, unknown> {
+  const names = new Set(own.map((p) => p.name));
+  return { ...resolveParams(inherited.filter((p) => !names.has(p.name)), {}), ...resolveParams(own, given) };
+}
+
+/** A query as it is stored when it is built on others: as written, without a final ";". */
+function asWritten(sql: string): string {
+  return sql.trim().replace(/;\s*$/, '').trim();
 }
 
 /** In a dataset upsert: the stored row has the same query, parameters and connection as the one being saved. */
@@ -417,17 +460,21 @@ export class Workspace {
     input: { connection?: string; sql: string; params?: Record<string, unknown>; max_rows?: number },
     signal?: AbortSignal,
   ): Promise<QueryOutput> {
-    const conn = await this.#connection(input.connection);
-    const sql = checkSqlFor(conn, input.sql);
+    const conn = await this.#connection(input.connection ?? (await this.#baseConnection(input.sql)));
+    // A saved dataset it selects from ({{dataset:name}}) runs inside it, its parameters at their defaults unless params name them.
+    const built = await this.#expand(input.sql, dialectOf(conn.kind), conn.id, null, []);
+    const sql = checkSqlFor(conn, built.sql);
+    const given = input.params ?? {};
+    const params = built.inherited.length ? { ...resolveParams(built.inherited.filter((p) => !Object.hasOwn(given, p.name)), {}), ...given } : input.params;
     const maxRows = clampRows(input.max_rows, conn.settings.maxRows);
     const result = await this.#logged(
-      { connectionId: conn.id, source: 'run_query', sql, ...(input.params ? { params: input.params } : {}) },
+      { connectionId: conn.id, source: 'run_query', sql, ...(params ? { params } : {}) },
       () =>
         this.#s.pool.get(conn).query(sql, {
           maxRows,
           maxBytes: RESULT_BYTES.tool,
           timeoutMs: conn.settings.timeoutMs,
-          ...(input.params ? { params: input.params } : {}),
+          ...(params ? { params } : {}),
           ...(signal ? { signal } : {}),
         }),
     );
@@ -445,8 +492,8 @@ export class Workspace {
    */
   async listDatasets(input: { name?: string | undefined } = {}) {
     if (input.name) return { datasets: [await this.datasetDetail(input.name)] };
-    const rows = await this.#s.db.query<{ name: string; description: string; parameters: ParamDef[]; connection_name: string; certified: boolean }>(
-      `SELECT d.name, d.description, d.parameters, c.name AS connection_name, d.certified_at IS NOT NULL AS certified
+    const rows = await this.#s.db.query<{ name: string; description: string; parameters: ParamDef[]; connection_name: string; certified: boolean; bases: string[] }>(
+      `SELECT d.name, d.description, d.parameters, c.name AS connection_name, d.certified_at IS NOT NULL AS certified, d.bases
          FROM datasets d JOIN connections c ON c.id = d.connection_id
         WHERE d.team_id = $1 ORDER BY (d.certified_at IS NULL), d.name`,
       [this.who.teamId],
@@ -458,6 +505,7 @@ export class Workspace {
         description: briefDescription(d.description),
         connection: d.connection_name,
         parameters: d.parameters.map((p) => p.name),
+        ...(d.bases.length ? { built_on: d.bases } : {}),
       })),
       note: 'In short. Give a name to get one dataset in full: its description, parameters (types and defaults), output columns and SQL.',
     };
@@ -467,7 +515,7 @@ export class Workspace {
   async datasetDetail(name: string) {
     const rows = await this.#s.db.query<DatasetRow>(
       `SELECT d.id, d.name, d.description, d.sql, d.parameters, d.columns, d.connection_id,
-              c.name AS connection_name, d.version, d.updated_at, d.certified_at, u.name AS certified_by_name
+              c.name AS connection_name, d.version, d.updated_at, d.certified_at, u.name AS certified_by_name, d.bases
          FROM datasets d JOIN connections c ON c.id = d.connection_id LEFT JOIN users u ON u.id = d.certified_by
         WHERE d.team_id = $1 AND d.name = $2`,
       [this.who.teamId, name],
@@ -485,6 +533,8 @@ export class Workspace {
       parameters: d.parameters,
       columns: d.columns,
       sql: d.sql,
+      // The datasets its SQL selects from, as {{dataset:name}}: their latest versions run inside it.
+      ...(d.bases.length ? { built_on: d.bases } : {}),
       version: d.version,
       updated_at: new Date(d.updated_at).toISOString(),
     };
@@ -504,10 +554,28 @@ export class Workspace {
         `Invalid dataset name "${input.name}". Use lowercase letters, digits and underscores, starting with a letter (e.g. sales_by_campaign).`,
       );
     }
-    const conn = await this.#connection(input.connection);
-    const sql = checkSqlFor(conn, input.sql);
+    const conn = await this.#connection(input.connection ?? (await this.#baseConnection(input.sql)));
+    const dialect = dialectOf(conn.kind);
+    // The datasets it is built on run inside it, as they are now: the whole query is what is checked and tried.
+    const built = await this.#expand(input.sql, dialect, conn.id, null, [input.name]);
+    const runSql = checkSqlFor(conn, built.sql);
+    const bases = [...new Set(findDatasetRefs(input.sql, dialect).map((r) => r.name))];
+    // Stored as written, so a change to a base's rules reaches it.
+    const sql = bases.length ? asWritten(input.sql) : runSql;
     const parameters = input.parameters ?? [];
-    checkParamDefs(sql, parameters, dialectOf(conn.kind));
+    for (const p of parameters) {
+      const base = built.inherited.find((b) => b.name === p.name);
+      if (base && base.type !== p.type) {
+        throw new UserError(
+          `Parameter "${p.name}" is ${base.type} in the dataset this one is built on. Declare it as ${base.type} too: its value goes to both.`,
+          'invalid',
+          'dataset.base_param_type',
+          { p1: p.name, p2: base.type },
+        );
+      }
+    }
+    const own = new Set(parameters.map((p) => p.name));
+    checkParamDefs(runSql, [...parameters, ...built.inherited.filter((p) => !own.has(p.name))], dialect);
     for (const p of parameters) {
       if (p.default === undefined && p.required !== false) {
         throw new UserError(
@@ -515,16 +583,16 @@ export class Workspace {
         );
       }
     }
-    const values = resolveParams(parameters, {});
+    const values = bindValues(parameters, built.inherited, {});
     const before = await this.#s.db.query<{ version: number; certified: boolean }>(
       'SELECT version, certified_at IS NOT NULL AS certified FROM datasets WHERE team_id = $1 AND name = $2',
       [this.who.teamId, input.name],
     );
     const old = before[0];
     const trial = await this.#logged(
-      { connectionId: conn.id, source: 'save_dataset', sql, params: values },
+      { connectionId: conn.id, source: 'save_dataset', sql: runSql, params: values },
       () =>
-        this.#s.pool.get(conn).query(sql, {
+        this.#s.pool.get(conn).query(runSql, {
           params: values,
           maxRows: 5,
           timeoutMs: conn.settings.timeoutMs,
@@ -537,10 +605,11 @@ export class Workspace {
     // locked row, as the database stores it (jsonb ignores the order of keys).
     const saved = await this.#s.db.transaction(async (tx) => {
       const rows = await tx.query<{ id: string; version: number; created: boolean; certified: boolean }>(
-        `INSERT INTO datasets (id, team_id, connection_id, name, description, sql, parameters, columns, created_by, updated_by)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9)
+        `INSERT INTO datasets (id, team_id, connection_id, name, description, sql, parameters, columns, created_by, updated_by, bases)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9, $10::text[])
          ON CONFLICT (team_id, name) DO UPDATE SET
            connection_id = EXCLUDED.connection_id,
+           bases = EXCLUDED.bases,
            description = EXCLUDED.description,
            sql = EXCLUDED.sql,
            parameters = EXCLUDED.parameters,
@@ -561,14 +630,15 @@ export class Workspace {
           JSON.stringify(parameters),
           JSON.stringify(columns),
           this.who.userId,
+          bases,
         ],
       );
       const row = rows[0]!;
       await tx.query(
-        `INSERT INTO dataset_versions (dataset_id, version, sql, parameters, columns, connection_id, created_by)
-         VALUES ($1, $2, $3, $4, $5, $6, $7)
+        `INSERT INTO dataset_versions (dataset_id, version, sql, parameters, columns, connection_id, created_by, bases)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8::text[])
          ON CONFLICT (dataset_id, version) DO UPDATE SET columns = EXCLUDED.columns`,
-        [row.id, row.version, sql, JSON.stringify(parameters), JSON.stringify(columns), conn.id, this.who.userId],
+        [row.id, row.version, sql, JSON.stringify(parameters), JSON.stringify(columns), conn.id, this.who.userId, bases],
       );
       return row;
     });
@@ -588,6 +658,7 @@ export class Workspace {
       status: saved.created ? 'created' : 'updated',
       version: saved.version,
       certified: saved.certified,
+      ...(bases.length ? { built_on: bases } : {}),
       ...(notes.length ? { note: notes.join(' ') } : {}),
       connection: conn.name,
       columns,
@@ -622,7 +693,7 @@ export class Workspace {
   /** A dataset as it runs: its latest version, or the version a published dashboard was published with. */
   async #datasetVersion(name: string, pin?: DatasetPin): Promise<DatasetVersionRow> {
     const rows = await this.#version<DatasetVersionRow>(
-      `SELECT d.id, d.name, v.version, v.sql, v.parameters, c.name AS connection_name, c.updated_at AS connection_at, d.cache_seconds
+      `SELECT d.id, d.name, v.version, v.sql, v.parameters, c.id AS connection_id, c.name AS connection_name, c.updated_at AS connection_at, d.cache_seconds
          FROM datasets d
          JOIN dataset_versions v ON v.dataset_id = d.id
          LEFT JOIN connections c ON c.id = v.connection_id AND c.team_id = d.team_id`,
@@ -651,8 +722,9 @@ export class Workspace {
       certified_at: Date | string | null;
       certified_by_name: string | null;
       cache_seconds: number | null;
+      bases: string[];
     }>(
-      `SELECT d.description, d.version AS latest, v.version, v.sql, v.columns, d.certified_at, u.name AS certified_by_name, d.cache_seconds
+      `SELECT d.description, d.version AS latest, v.version, v.sql, v.columns, d.certified_at, u.name AS certified_by_name, d.cache_seconds, v.bases
          FROM datasets d
          JOIN dataset_versions v ON v.dataset_id = d.id
          LEFT JOIN users u ON u.id = d.certified_by`,
@@ -662,6 +734,12 @@ export class Workspace {
     const r = rows[0];
     if (!r) return null;
     const certified = r.certified_at !== null && r.version === r.latest;
+    const bases = r.bases.length
+      ? await this.#s.db.query<{ name: string; certified: boolean }>(
+          'SELECT name, certified_at IS NOT NULL AS certified FROM datasets WHERE team_id = $1 AND name = ANY($2::text[])',
+          [this.who.teamId, r.bases],
+        )
+      : [];
     return {
       description: r.description,
       version: r.version,
@@ -671,23 +749,93 @@ export class Workspace {
       columns: r.columns,
       sql: r.sql,
       cache_seconds: r.cache_seconds,
+      // The datasets its query is built on, and whether a lead certified them.
+      based_on: r.bases.map((name) => ({ name, certified: bases.find((b) => b.name === name)?.certified ?? false })),
     };
   }
 
+  /** The connection of the first dataset a query is built on: where it reads when it names none. */
+  async #baseConnection(sql: string): Promise<string | undefined> {
+    const name = /\{\{\s*dataset\s*:\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}/i.exec(sql)?.[1];
+    if (!name) return undefined;
+    const rows = await this.#s.db.query<{ name: string }>(
+      'SELECT c.name FROM datasets d JOIN connections c ON c.id = d.connection_id WHERE d.team_id = $1 AND d.name = $2',
+      [this.who.teamId, name],
+    );
+    return rows[0]?.name;
+  }
+
+  /**
+   * The query with each {{dataset:name}} replaced by that dataset's query, built
+   * the same way, as a subquery. A published dashboard's bases run the version
+   * it was published with (pins); otherwise their latest. A base reads the same
+   * connection, and no dataset is built on itself, however far down.
+   */
+  async #expand(sql: string, dialect: SqlDialect, connectionId: string, pins: DatasetPins | null | undefined, chain: readonly string[]): Promise<Built> {
+    const refs = findDatasetRefs(sql, dialect);
+    if (!refs.length) return { sql, inherited: [], bases: [] };
+    const found = new Map<string, Built & { own: ParamDef[]; base: BaseVersion }>();
+    for (const name of new Set(refs.map((r) => r.name))) {
+      const path = [...chain, name].join(' → ');
+      if (chain.includes(name)) throw new UserError(`A dataset cannot be built on itself: ${path}.`, 'invalid', 'dataset.base_cycle', { p1: path });
+      if (chain.length > MAX_BASE_DEPTH) {
+        throw new UserError(`Datasets can be built on others at most ${MAX_BASE_DEPTH} deep: ${path}.`, 'invalid', 'dataset.base_depth', { p1: String(MAX_BASE_DEPTH), p2: path });
+      }
+      const rows = await this.#version<{ id: string; version: number; sql: string; parameters: ParamDef[]; connection_id: string | null; connection_name: string | null }>(
+        `SELECT d.id, v.version, v.sql, v.parameters, v.connection_id, c.name AS connection_name
+           FROM datasets d
+           JOIN dataset_versions v ON v.dataset_id = d.id
+           LEFT JOIN connections c ON c.id = v.connection_id AND c.team_id = d.team_id`,
+        name,
+        pinOf(pins, name),
+      );
+      const base = rows[0];
+      if (!base) {
+        throw new UserError(`There is no dataset "${name}" to build on in this team. Call list_datasets to see them.`, 'not_found', 'dataset.base_missing', { p1: name });
+      }
+      if (base.connection_id !== connectionId) {
+        throw new UserError(
+          `"${name}" reads the connection "${base.connection_name ?? '–'}": a dataset can only be built on datasets of its own connection.`,
+          'invalid',
+          'dataset.base_connection',
+          { p1: name, p2: base.connection_name ?? '–' },
+        );
+      }
+      const inner = await this.#expand(base.sql, dialect, connectionId, pins, [...chain, name]);
+      found.set(name, { ...inner, own: base.parameters, base: { id: base.id, name, version: base.version } });
+    }
+    // From the end, so the positions of the earlier references hold. A new line before ")" ends a comment the base ends with.
+    let out = sql;
+    for (const r of [...refs].reverse()) out = `${out.slice(0, r.start)}(\n${found.get(r.name)!.sql}\n)${out.slice(r.end)}`;
+    const inherited = new Map<string, ParamDef>();
+    const bases = new Map<string, BaseVersion>();
+    for (const b of found.values()) {
+      // A base's own parameter first: it overrides one of the same name further down.
+      for (const p of [...b.own, ...b.inherited]) if (!inherited.has(p.name)) inherited.set(p.name, p);
+      for (const x of [b.base, ...b.bases]) if (!bases.has(x.name)) bases.set(x.name, x);
+    }
+    return { sql: out, inherited: [...inherited.values()], bases: [...bases.values()] };
+  }
+
+  /** A dataset version ready to run: its connection, and its query with the datasets it is built on written in. */
+  async #prepare(ds: DatasetVersionRow, pins?: DatasetPins | null): Promise<Prepared> {
+    if (ds.connection_name === null || ds.connection_id === null) {
+      throw new UserError(`The connection that version ${ds.version} of dataset "${ds.name}" read no longer exists.`);
+    }
+    const conn = await this.#connection(ds.connection_name);
+    return { ds, conn, built: await this.#expand(ds.sql, dialectOf(conn.kind), conn.id, pins, [ds.name]) };
+  }
+
   async #run(
-    ds: DatasetVersionRow,
+    { ds, conn, built }: Prepared,
     params: Record<string, unknown>,
     rowLimit: (connectionMax: number) => number,
     source: string,
     signal?: AbortSignal,
   ): Promise<{ values: Record<string, unknown>; result: QueryResult }> {
-    if (ds.connection_name === null) {
-      throw new UserError(`The connection that version ${ds.version} of dataset "${ds.name}" read no longer exists.`);
-    }
-    const conn = await this.#connection(ds.connection_name);
-    // Checked every time against the team's databases now, whichever version runs.
-    const sql = checkSqlFor(conn, ds.sql);
-    const values = resolveParams(ds.parameters, params);
+    // Checked every time against the team's databases now, whichever version runs, with its bases written in.
+    const sql = checkSqlFor(conn, built.sql);
+    const values = bindValues(ds.parameters, built.inherited, params);
     const result = await this.#logged({ connectionId: conn.id, datasetId: ds.id, source, sql, params: values }, () =>
       this.#s.pool.get(conn).query(sql, {
         params: values,
@@ -703,7 +851,7 @@ export class Workspace {
 
   async runDataset(input: { name: string; params?: Record<string, unknown>; max_rows?: number }, signal?: AbortSignal) {
     const { values, result } = await this.#run(
-      await this.#datasetVersion(input.name),
+      await this.#prepare(await this.#datasetVersion(input.name)),
       input.params ?? {},
       (max) => clampRows(input.max_rows, max),
       'run_dataset',
@@ -724,16 +872,19 @@ export class Workspace {
     name: string,
     params: Record<string, unknown>,
     signal?: AbortSignal,
-    options: { fresh?: boolean; limit?: number; pin?: DatasetPin | undefined } = {},
+    options: { fresh?: boolean; limit?: number; pin?: DatasetPin | undefined; pins?: DatasetPins | null | undefined } = {},
   ): Promise<CachedResult> {
     const limit = Math.min(options.limit ?? RENDER_ROW_LIMIT, RENDER_ROW_LIMIT);
     // The version read here is the one that runs and the one in the key, so one version's rows never
     // stand for another's. A connection whose data was replaced (an imported file) is not served from the cache.
     const ds = await this.#datasetVersion(name, options.pin);
+    // The versions of the datasets it is built on are in the key too: a change to a base's rules is not served from before.
+    const prepared = await this.#prepare(ds, options.pins);
+    const bases = prepared.built.bases.map((b) => `${b.id}:${b.version}`).join(',');
     const at = (v: Date | string | null) => (v === null ? '' : new Date(v).toISOString());
     // How long the dataset's results are kept is part of the key: a new choice applies at once.
     const ttlMs = ds.cache_seconds === null ? RESULT_TTL_MS : ds.cache_seconds * 1000;
-    const key = `${this.who.teamId}|${ds.id}|${ds.version}|${at(ds.connection_at)}|${limit}|${ttlMs}|${JSON.stringify(params)}`;
+    const key = `${this.who.teamId}|${ds.id}|${ds.version}|${bases}|${at(ds.connection_at)}|${limit}|${ttlMs}|${JSON.stringify(params)}`;
     const results = this.#s.results ?? processResults;
     if (!options.fresh) {
       const hit = ttlMs > 0 ? await results.get(key) : undefined;
@@ -745,7 +896,7 @@ export class Workspace {
     }
     // The result is kept as soon as it arrives, also when the person who started the query has gone.
     const shared: SharedRun<CachedResult> = new SharedRun(async () => {
-      const { result } = await this.#run(ds, params, (max) => Math.min(limit, max), 'dashboard', shared.signal);
+      const { result } = await this.#run(prepared, params, (max) => Math.min(limit, max), 'dashboard', shared.signal);
       // A dataset that keeps nothing: the rows go to whoever asked, and every view runs its query.
       return ttlMs > 0 ? results.set(key, this.who.teamId, result, ttlMs) : cached(result, new Date());
     });

@@ -123,6 +123,13 @@ export function Datasets({ team, data, reload }: { team: string; data: TeamAdmin
                   when: relativeTime(d.updated_at),
                 })}
               </span>
+              {(d.based_on.length > 0 || d.base_of.length > 0) && (
+                <span className="muted small">
+                  {d.based_on.length > 0 && t('team.datasets.basedOn', { names: d.based_on.join(', ') })}
+                  {d.based_on.length > 0 && d.base_of.length > 0 && ' · '}
+                  {d.base_of.length > 0 && t('team.datasets.baseOf', { names: d.base_of.join(', ') })}
+                </span>
+              )}
               <span className="muted small">
                 {d.used_by.length === 0
                   ? t('team.datasets.unused')
@@ -158,7 +165,7 @@ export function Datasets({ team, data, reload }: { team: string; data: TeamAdmin
               <button type="button" className={`btn btn-small${d.certified ? ' btn-ghost' : ''}`} disabled={action.busy} onClick={() => void certify(d.name, !d.certified)}>
                 {d.certified ? t('team.datasets.uncertify') : t('team.datasets.certify')}
               </button>
-              {d.used_by.length === 0 && (
+              {d.used_by.length === 0 && d.base_of.length === 0 && (
                 <>
                   <button type="button" className="btn btn-small btn-ghost" disabled={action.busy} onClick={() => setRenaming({ name: d.name, next: d.name })}>
                     {t('team.datasets.rename')}

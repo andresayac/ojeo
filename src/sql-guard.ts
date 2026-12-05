@@ -489,6 +489,30 @@ function collapseParams(sql: string, tokens: Token[], strict: boolean): Token[] 
   return out;
 }
 
+/** A saved dataset a query selects from, written {{dataset:name}}: where it is in the SQL. */
+export interface DatasetRef {
+  name: string;
+  start: number;
+  end: number;
+}
+
+/**
+ * The saved datasets a query is built on, written {{dataset:name}} outside
+ * strings and comments, read with the dialect's rules. The name is as written:
+ * whoever expands it says when there is no such dataset.
+ */
+export function findDatasetRefs(sql: string, dialect: SqlDialect = 'clickhouse'): DatasetRef[] {
+  const tokens = lex(sql, dialect);
+  const out: DatasetRef[] = [];
+  for (let i = 0; i + 6 < tokens.length; i++) {
+    const [a, b, word, colon, name, c, d] = tokens.slice(i, i + 7);
+    if (!isSymbol(a, '{') || !isSymbol(b, '{') || upper(word) !== 'DATASET' || !isSymbol(colon, ':') || !isName(name) || !isSymbol(c, '}') || !isSymbol(d, '}')) continue;
+    out.push({ name: name.kind === 'word' ? name.text : name.value, start: a!.start, end: d!.end });
+    i += 6;
+  }
+  return out;
+}
+
 /**
  * Query parameters written as {name:Type} that carry a value, outside strings
  * and comments, read with the dialect's rules. A struct literal such as

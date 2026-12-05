@@ -133,6 +133,18 @@ function Source({ dashboard, version, source, loadedAt }: { dashboard: Dashboard
             </p>
           )}
           {info?.description && <p className="small">{info.description}</p>}
+          {info && info.based_on.length > 0 && (
+            <p className="small">
+              {t('sel.basedOn')}{' '}
+              {info.based_on.map((b, i) => (
+                <span key={b.name}>
+                  {i > 0 ? ', ' : ''}
+                  <code>{b.name}</code>
+                  {b.certified && <> <span className="tag good">{t('team.datasets.certified')}</span></>}
+                </span>
+              ))}
+            </p>
+          )}
           {info && <p className="muted small">{info.cache_seconds === 0 ? t('sel.live') : t('sel.kept', { time: keptFor(info.cache_seconds ?? 300) })}</p>}
           {info && Object.keys(info.params).length > 0 && (
             <p className="muted small">

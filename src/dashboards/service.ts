@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { Role } from '../admin.js';
 import type { Principal } from '../auth.js';
+import type { Db } from '../db.js';
 import { resolveDesign, type ResolvedDesign } from '../design-systems.js';
 import { UserError } from '../errors.js';
 import type { ComponentSpec, PluginRegistry } from '../plugins.js';
@@ -68,6 +69,40 @@ UPDATE dashboard_versions v
    ), '{}'::jsonb)
   FROM dashboards d
  WHERE d.id = $1 AND v.dashboard_id = d.id AND v.version = $2`;
+
+/**
+ * Adds to a published version's pins the datasets its datasets are built on,
+ * however far down, at their latest versions: a change to a base's rules
+ * reaches it, like any other change, when it is published again.
+ */
+async function pinBases(db: Db, dashboardId: string, version: number) {
+  const [row] = await db.query<{ pins: DatasetPins | null; team_id: string }>(
+    'SELECT v.dataset_pins AS pins, d.team_id FROM dashboard_versions v JOIN dashboards d ON d.id = v.dashboard_id WHERE v.dashboard_id = $1 AND v.version = $2',
+    [dashboardId, version],
+  );
+  if (!row?.pins) return;
+  const pins: DatasetPins = { ...row.pins };
+  let todo = Object.values(pins);
+  let added = false;
+  while (todo.length) {
+    const found = await db.query<{ name: string; id: string; version: number }>(
+      `SELECT DISTINCT b.name, b.id, b.version
+         FROM dataset_versions dv
+         CROSS JOIN LATERAL unnest(dv.bases) AS base(name)
+         JOIN datasets b ON b.team_id = $1 AND b.name = base.name
+        WHERE (dv.dataset_id::text || ':' || dv.version) = ANY($2::text[])`,
+      [row.team_id, todo.map((p) => `${p.id}:${p.version}`)],
+    );
+    todo = [];
+    for (const f of found) {
+      if (Object.hasOwn(pins, f.name)) continue;
+      pins[f.name] = { id: f.id, version: f.version };
+      todo.push(pins[f.name]!);
+      added = true;
+    }
+  }
+  if (added) await db.query('UPDATE dashboard_versions SET dataset_pins = $3 WHERE dashboard_id = $1 AND version = $2', [dashboardId, version, JSON.stringify(pins)]);
+}
 
 /**
  * Dashboards of the active team: listing, drafts and versions, block edits,
@@ -717,6 +752,7 @@ export class Dashboards {
       columns: dataset?.columns ?? [],
       sql: dataset?.sql ?? null,
       cache_seconds: dataset?.cache_seconds ?? null,
+      based_on: dataset?.based_on ?? [],
     };
   }
 
@@ -937,7 +973,10 @@ export class Dashboards {
       );
       // It reads the datasets as they are now, as the draft did, until it is published again,
       // whatever their queries become. Publishing the same version again moves it to their latest.
-      if (published[0]) await tx.query(PIN_DATASETS, [d.id, published[0].published_version]);
+      if (published[0]) {
+        await tx.query(PIN_DATASETS, [d.id, published[0].published_version]);
+        await pinBases(tx, d.id, published[0].published_version);
+      }
       return published;
     });
     if (!rows[0]) {
@@ -1206,7 +1245,7 @@ export class Dashboards {
       const key = `${source}\n${JSON.stringify(params)}`;
       let pending = runs.get(key);
       if (!pending) {
-        pending = this.#ws.datasetRows(entry.dataset, params, signal, { fresh, pin: pinOf(pins, entry.dataset) });
+        pending = this.#ws.datasetRows(entry.dataset, params, signal, { fresh, pin: pinOf(pins, entry.dataset), pins });
         // A failure is reported by whoever awaits it; this copy only keeps it from going unhandled.
         pending.catch(() => undefined);
         runs.set(key, pending);
@@ -1237,7 +1276,7 @@ export class Dashboards {
     const entry = ownEntry(dashboard.doc.data, source);
     if (!entry) throw new UserError(`This dashboard has no data source "${source}".`, 'not_found', 'dashboard.no_source', { p1: source });
     const { filters } = await this.#filtersOf(dashboard.doc, pins, values, signal, false, fixed);
-    const result = await this.#ws.datasetRows(entry.dataset, this.#bind(entry.params, filters), signal, { pin: pinOf(pins, entry.dataset) });
+    const result = await this.#ws.datasetRows(entry.dataset, this.#bind(entry.params, filters), signal, { pin: pinOf(pins, entry.dataset), pins });
     return { label: entry.label ?? source, ...result };
   }
 
@@ -1277,7 +1316,7 @@ export class Dashboards {
     }
     const { filters } = await this.#filtersOf(dashboard.doc, pins, values, signal, false, fixed);
     const params = { ...this.#bind(entry.params, filters), ...inputs };
-    const result = await this.#ws.datasetRows(entry.dataset, params, signal, { limit: options.limit ?? DRILL_ROW_LIMIT, pin: pinOf(pins, entry.dataset) });
+    const result = await this.#ws.datasetRows(entry.dataset, params, signal, { limit: options.limit ?? DRILL_ROW_LIMIT, pin: pinOf(pins, entry.dataset), pins });
     return { label: entry.label ?? drillName, headers: entry.headers ?? {}, ...result };
   }
 }

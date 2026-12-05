@@ -27,6 +27,8 @@ const dataset = (over: Partial<TeamDataset> = {}): TeamDataset => ({
   certified_at: null,
   certified_by: null,
   cache_seconds: null,
+  based_on: [],
+  base_of: [],
   ...over,
 });
 
@@ -88,6 +90,7 @@ describe('where an element’s data comes from', () => {
     columns: [],
     sql: 'SELECT 1',
     cache_seconds,
+    based_on: [],
   });
   const card = () => (
     <SelectionCard selection={selection} dashboard={board} data={null} canAsk={false} onAsk={() => undefined} onClear={() => undefined} onPath={() => undefined} onSelectAnother={() => undefined} />
