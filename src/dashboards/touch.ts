@@ -2,14 +2,16 @@ import { parseDocument } from 'htmlparser2';
 import { isTag, isText, type Element } from 'domhandler';
 import { z } from 'zod';
 import { UserError } from '../errors.js';
+import { DESIGN_SLUG } from '../shared/design.js';
 import { ACCENT_NAMES, DENSITIES, PAGE_FORMATS, WIDTHS, type Look } from '../shared/template.js';
-import { nodeInfo } from './nodes.js';
+import { elementAt, nodeInfo } from './nodes.js';
 import { splitBlocks } from './validate.js';
 
 /**
  * Edits a person makes by touching the dashboard, without AI: type over a
- * text, move, widen, duplicate or remove a block. Each one is a small change
- * to the page's source, so everything else stays exactly as written.
+ * text, move, widen, duplicate or remove a block, or set a component's
+ * attributes with the controls its manifest describes. Each one is a small
+ * change to the page's source, so everything else stays exactly as written.
  */
 
 const WIDTH_NAMES = Object.keys(WIDTHS) as [keyof typeof WIDTHS, ...(keyof typeof WIDTHS)[]];
@@ -20,27 +22,45 @@ export const TouchEditSchema = z.discriminatedUnion('op', [
   z.object({ op: z.literal('width'), block: z.string().min(1).max(60), width: z.enum(WIDTH_NAMES) }),
   z.object({ op: z.literal('duplicate'), block: z.string().min(1).max(60) }),
   z.object({ op: z.literal('remove'), block: z.string().min(1).max(60) }),
-  // The page's format, accent and density; the content stays as it is.
+  // The page's format, accent, density and design system; the content stays as it is.
   z.object({
     op: z.literal('look'),
-    look: z.object({ format: z.enum(PAGE_FORMATS).optional(), accent: z.enum(ACCENT_NAMES).optional(), density: z.enum(DENSITIES).optional() }),
+    look: z.object({
+      format: z.enum(PAGE_FORMATS).optional(),
+      accent: z.enum(ACCENT_NAMES).optional(),
+      density: z.enum(DENSITIES).optional(),
+      design: z.string().regex(DESIGN_SLUG).optional(),
+    }),
   }),
   // The assumptions still to check: a person removes the ones they checked, never adds.
   z.object({ op: z.literal('assumptions'), keep: z.array(z.string().max(300)).max(12) }),
+  // A component's attributes set by hand: each one to a value, or taken out (null). Saving checks them against its manifest.
+  z.object({
+    op: z.literal('attrs'),
+    node: z.number().int().min(0),
+    attrs: z
+      .record(z.string().regex(/^[a-z][a-z0-9-]{0,39}$/), z.string().max(4_000).nullable())
+      .refine((r) => Object.keys(r).length >= 1 && Object.keys(r).length <= 40, 'Set 1 to 40 attributes.'),
+  }),
 ]);
 export type TouchEdit = z.infer<typeof TouchEditSchema>;
 /** The edits that change the page's html. */
 export type HtmlTouchEdit = Exclude<TouchEdit, { op: 'look' | 'assumptions' }>;
 
-const LOOK_DEFAULTS: Required<Look> = { format: 'panel', accent: 'emerald', density: 'comfortable' };
+const LOOK_DEFAULTS: Required<Omit<Look, 'design'>> = { format: 'panel', accent: 'emerald', density: 'comfortable' };
 
-/** A look without its default values, so choosing the default leaves the document as it was. */
-export function lookWithoutDefaults(look: Look): Look | undefined {
+/**
+ * A look without its default values, so choosing the default leaves the
+ * document as it was. Under a design system, emerald is a choice like any
+ * other accent (the system's own is the default), so it stays.
+ */
+export function lookWithoutDefaults(look: Look, underDesign = false): Look | undefined {
   const out: Look = {};
   for (const key of ['format', 'accent', 'density'] as const) {
     const value = look[key];
-    if (value && value !== LOOK_DEFAULTS[key]) (out as Record<string, string>)[key] = value;
+    if (value && (value !== LOOK_DEFAULTS[key] || (key === 'accent' && underDesign))) (out as Record<string, string>)[key] = value;
   }
+  if (look.design) out.design = look.design;
   return Object.keys(out).length ? out : undefined;
 }
 
@@ -74,9 +94,18 @@ function startTagEnd(html: string, start: number): number {
 
 /** The element's start tag again, with one attribute set; the rest of the tag keeps its attributes and order. */
 function withAttribute(html: string, element: Element, name: string, value: string): string {
+  return withAttributes(html, element, { [name]: value });
+}
+
+/** The element's start tag again, with attributes set (a value) or taken out (null); the others keep their order. */
+function withAttributes(html: string, element: Element, changes: Record<string, string | null>): string {
   const start = element.startIndex!;
   const end = startTagEnd(html, start);
-  const attrs = { ...element.attribs, [name]: value };
+  const attrs: Record<string, string> = { ...element.attribs };
+  for (const [name, value] of Object.entries(changes)) {
+    if (value === null) delete attrs[name];
+    else attrs[name] = value;
+  }
   const tag = `<${element.name}${Object.entries(attrs)
     .map(([k, v]) => (v === '' ? ` ${k}` : ` ${k}="${escapeAttr(v)}"`))
     .join('')}>`;
@@ -155,6 +184,13 @@ export function applyTouchEdit(html: string, edit: HtmlTouchEdit, copyLabel: str
       const copy = parse(source).children.find(isTag)!;
       const renamed = withAttribute(source, copy, 'data-block', copyName(html, edit.block, copyLabel));
       return html.slice(0, block.endIndex! + 1) + '\n' + renamed + html.slice(block.endIndex! + 1);
+    }
+    case 'attrs': {
+      const element = elementAt(html, edit.node);
+      if (!element || !element.name.startsWith('pt-')) {
+        throw new UserError('Only a component of the page is set this way.', 'invalid', 'dashboard.not_component');
+      }
+      return withAttributes(html, element, edit.attrs);
     }
     case 'move': {
       if (edit.block === edit.target) return html;

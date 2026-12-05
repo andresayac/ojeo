@@ -1,14 +1,53 @@
-import type { CSSProperties } from 'react';
+import { useEffect, useState, type CSSProperties } from 'react';
+import { PLATFORM_SYSTEM, themeColors } from '../../../src/shared/design';
 import { ACCENT_NAMES, ACCENTS, DENSITIES, PAGE_FORMATS, type Look } from '../../../src/shared/template';
+import { api, type DesignChoices, type DesignSystemInfo } from '../api';
 import { t, type MessageKey } from '../i18n';
 
-/** Format, accent and density of a dashboard, with a small preview drawn in the chosen look. */
-export function LookPicker(props: { look: Look; onChange: (look: Look) => void; theme: 'light' | 'dark'; preview?: boolean; disabled?: boolean }) {
+/** The design systems a team's dashboards can pick, loaded once while active; null until they come (or if they cannot). */
+export function useDesignChoices(active: boolean): DesignChoices | null {
+  const [choices, setChoices] = useState<DesignChoices | null>(null);
+  useEffect(() => {
+    if (!active || choices) return;
+    let live = true;
+    api.designSystems().then(
+      (r) => live && setChoices(r),
+      () => undefined,
+    );
+    return () => {
+      live = false;
+    };
+  }, [active, choices]);
+  return choices;
+}
+
+/** The design system a look is drawn with: the one it names, else the team's; null for the platform's look. */
+export function designOf(look: Look, choices: DesignChoices | null): DesignSystemInfo | null {
+  if (!choices || look.design === PLATFORM_SYSTEM) return null;
+  const find = (id: string | null | undefined) => (id ? (choices.systems.find((s) => s.id === id) ?? null) : null);
+  return find(look.design) ?? find(choices.default);
+}
+
+/** Format, design system, accent and density of a dashboard, with a small preview drawn in the chosen look. */
+export function LookPicker(props: {
+  look: Look;
+  onChange: (look: Look) => void;
+  theme: 'light' | 'dark';
+  /** The organization's design systems; without any, there is nothing to pick. */
+  designs?: DesignChoices | null;
+  preview?: boolean;
+  disabled?: boolean;
+}) {
   const { look, onChange, theme } = props;
+  const designs = props.designs ?? null;
   const format = look.format ?? 'panel';
-  const accent = look.accent ?? 'emerald';
   const density = look.density ?? 'comfortable';
-  const [accentColor, accentSoft] = ACCENTS[accent][theme];
+  const system = designOf(look, designs);
+  const systemColors = system ? themeColors(system.tokens, theme) : null;
+  // Under a design system, its own accent is the default; else emerald.
+  const accent = look.accent ?? (system ? null : 'emerald');
+  const [accentColor, accentSoft] = look.accent ? ACCENTS[look.accent][theme] : systemColors ? [systemColors.accent, systemColors.accentSoft] : ACCENTS.emerald[theme];
+  const teamDefault = designs?.default ? designs.systems.find((s) => s.id === designs.default) : undefined;
 
   return (
     <div className="look-picker">
@@ -29,9 +68,50 @@ export function LookPicker(props: { look: Look; onChange: (look: Look) => void; 
         </div>
       </fieldset>
 
+      {designs && designs.systems.length > 0 && (
+        <fieldset className="look-group" disabled={props.disabled}>
+          <legend>{t('look.design')}</legend>
+          <label className="field">
+            <span className="sr-only">{t('look.design')}</span>
+            <select
+              value={look.design ?? ''}
+              onChange={(e) => {
+                const { design: _old, ...rest } = look;
+                onChange(e.target.value ? { ...rest, design: e.target.value } : rest);
+              }}
+            >
+              <option value="">{teamDefault ? t('look.design.team', { name: teamDefault.name }) : t('look.design.teamNone')}</option>
+              {designs.systems.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.name}
+                </option>
+              ))}
+              <option value={PLATFORM_SYSTEM}>{t('look.design.platform')}</option>
+            </select>
+          </label>
+          <p className="muted small">{t('look.design.hint')}</p>
+        </fieldset>
+      )}
+
       <fieldset className="look-group" disabled={props.disabled}>
         <legend>{t('look.accent')}</legend>
         <div className="swatches" role="radiogroup" aria-label={t('look.accent')}>
+          {system && systemColors && (
+            <button
+              type="button"
+              role="radio"
+              aria-checked={accent === null}
+              className="swatch-choice"
+              title={t('look.accent.system', { name: system.name })}
+              onClick={() => {
+                const { accent: _old, ...rest } = look;
+                onChange(rest);
+              }}
+            >
+              <span className="swatch-dot" style={{ background: systemColors.accent }} aria-hidden="true" />
+              <span>{t('look.accent.system', { name: system.name })}</span>
+            </button>
+          )}
           {ACCENT_NAMES.map((a) => (
             <button
               key={a}
@@ -61,7 +141,19 @@ export function LookPicker(props: { look: Look; onChange: (look: Look) => void; 
       </fieldset>
 
       {props.preview !== false && (
-        <figure className="look-preview" data-format={format} data-density={density} style={{ '--pv-accent': accentColor, '--pv-soft': accentSoft } as CSSProperties}>
+        <figure
+          className="look-preview"
+          data-format={format}
+          data-density={density}
+          data-cards={system?.tokens.cards ?? 'border'}
+          style={
+            {
+              '--pv-accent': accentColor,
+              '--pv-soft': accentSoft,
+              '--pv-radius': `${system?.tokens.radius ?? 8}px`,
+            } as CSSProperties
+          }
+        >
           <div className="pv-page" aria-hidden="true">
             {format === 'panel' ? (
               <>

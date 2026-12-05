@@ -22,7 +22,7 @@ import { AppWindow, Check, TriangleAlert } from 'lucide-react';
 import { FilesPanel } from './FilesPanel';
 import { ErrorText, formatUsd, Icon, Notice } from '../ui';
 import { StepMark, toolLabel } from './ChatPanel';
-import { LookPicker } from './LookPicker';
+import { LookPicker, useDesignChoices } from './LookPicker';
 import { PlanCard, ProposalList } from './PlanCard';
 
 /**
@@ -126,6 +126,8 @@ export function CreateWizard({
   const startTemplate = useRef(restored ? null : (template ?? null));
   const [s, setS] = useState<Saved>(() => restored ?? { ...fresh(), text: (initial ?? '').slice(0, 4000) });
   const set = (patch: Partial<Saved>) => setS((cur) => ({ ...cur, ...patch }));
+  // The organization's design systems, offered with the look.
+  const designChoices = useDesignChoices(s.step === 'look');
   const [file, setFile] = useState<File | null>(null);
   const [fileError, setFileError] = useState('');
   const [options, setOptions] = useState<CreateOptions | null>(null);
@@ -720,7 +722,7 @@ export function CreateWizard({
             {t('wizard.look.question')}
           </h2>
           <div className="panel">
-            <LookPicker look={s.look} onChange={(look) => set({ look })} theme={theme} />
+            <LookPicker look={s.look} onChange={(look) => set({ look })} theme={theme} designs={designChoices} />
           </div>
           <div className="row spread wizard-foot">
             <button type="button" className="btn btn-ghost" onClick={() => set({ step: 'data' })}>

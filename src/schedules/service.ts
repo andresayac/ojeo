@@ -198,6 +198,7 @@ async function compose(
         locale: region.locale,
         currency: region.currency,
         look: page.doc.look,
+        design: (await dashboards.designOf(page.doc))?.tokens ?? null,
         ...words,
         paper: paperFor(region.locale),
       });

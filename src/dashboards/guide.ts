@@ -1,5 +1,6 @@
 import { ACCENT_NAMES, AGGREGATES, COMPARISON_HELP, COMPARISONS, DATE_PRESETS, FORMAT_HELP, WIDTHS } from '../shared/template.js';
 import { ALLOWED_TAG_LIST, MAX_DEPTH, MAX_SOURCES } from './validate.js';
+import { PLATFORM_SYSTEM } from '../shared/design.js';
 
 /** The manual the AI reads before writing a dashboard (get_dashboard_guide). */
 export function dashboardGuide(): string {
@@ -98,6 +99,7 @@ Classes:
 - format: panel (default) draws the blocks on the 12-column grid. report is a visual analysis: a narrated document read top to bottom in one column (block widths are ignored). Write it as a story: a first block with the main conclusion in one or two sentences; then sections, each with a heading, a sentence or two that read the figures (put the figures in bindings) and the chart or table that shows them; a last block with conclusions and what to watch. Sentences must stay true when the filters change: words like "rose" or "fell" go in elements shown with data-if.
 - accent: ${ACCENT_NAMES.join(', ')} (default emerald). It sets var(--accent) and var(--accent-soft): use them for highlights, never fixed colors.
 - density: comfortable (default) or compact (less space between and inside blocks).
+- design: the organization's design system, by id ("${PLATFORM_SYSTEM}" for the platform's own look). Leave it out: the page uses the team's default. A design system sets the accent (unless the page picks one), the chart colors, the fonts, the corners, how cards and tables look. So never write fixed colors, fonts or corner sizes: use var(--accent), var(--accent-soft), var(--s1) to var(--s8) for series, and the classes card, kpi and table; the page is then drawn well in any system.
 
 ## Assumptions
 

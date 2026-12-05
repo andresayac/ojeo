@@ -30,6 +30,8 @@ export interface PdfPage {
   locale: string;
   currency: string;
   look?: unknown;
+  /** Tokens of the design system it is drawn with; null or left out: the platform's look. */
+  design?: unknown;
   /** Written above the page: its title, and lines such as the period and when the data is from. */
   heading: { title: string; lines: string[] };
   /** Small print at the foot of every sheet, before the page number. */
@@ -294,6 +296,7 @@ export function createPdfRenderer(plugins: PluginRegistry, options: { executable
       currency: input.currency,
       ...(input.tab ? { tab: input.tab } : {}),
       ...(input.look ? { look: input.look } : {}),
+      ...(input.design ? { design: input.design } : {}),
     });
     const drawn = await (await page.waitForFunction(() => window.__ptDrawn)).jsonValue();
     if (drawn && drawn.type === 'error') throw new Error(`The page could not be drawn: ${String(drawn.message ?? '')}`);

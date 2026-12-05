@@ -3,6 +3,7 @@ import { isComment, isTag, isText, type ChildNode, type Element } from 'domhandl
 import { z } from 'zod';
 import { ParamValue, coerceValue, type ParamDef } from '../params.js';
 import { GENERIC_COMPONENT_ATTRIBUTES, type ComponentSpec } from '../plugins.js';
+import { PLATFORM_SYSTEM } from '../shared/design.js';
 import {
   ACCENT_NAMES,
   BINDING,
@@ -103,6 +104,11 @@ export const DashboardDocSchema = z.object({
       format: z.enum(PAGE_FORMATS).optional().describe('panel (default): figures and charts in a grid. report: a visual analysis, a narrated document in one column.'),
       accent: z.enum(ACCENT_NAMES).optional().describe(`Accent color. Default: emerald.`),
       density: z.enum(DENSITIES).optional().describe('comfortable (default) or compact: less space between and inside blocks.'),
+      design: z
+        .string()
+        .regex(/^[a-z0-9][a-z0-9-]{0,39}$/, 'A design system id: lowercase letters, digits and hyphens.')
+        .optional()
+        .describe(`Design system of the organization, by id ("${PLATFORM_SYSTEM}": the platform's own look). Leave it out: the team's default. Set it only when the person asks.`),
     })
     .optional()
     .describe('How the page looks. Changing it never changes the content.'),

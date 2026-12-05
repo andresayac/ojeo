@@ -120,6 +120,46 @@ function TeamRegionForm({ team, data, reload }: { team: string; data: TeamAdmin;
   );
 }
 
+/** The design system the team's dashboards are drawn with, one of its organization's; saved as soon as it is picked. */
+export function TeamDesignForm({ team, data, reload }: { team: string; data: TeamAdmin; reload: () => Promise<void> | void }) {
+  const action = useAction();
+  const [saved, setSaved] = useState(false);
+  const { systems } = data.design;
+  return (
+    <div className="team-region" role="group" aria-label={t('team.design.title')}>
+      {systems.length ? (
+        <label className="field inline">
+          <span>{t('team.design.title')}</span>
+          <select
+            value={data.design.default ?? ''}
+            disabled={action.busy}
+            onChange={(e) => {
+              const design = e.target.value || null;
+              setSaved(false);
+              void action.run(async () => {
+                await admin.setTeamDesignSystem(team, design);
+                await reload();
+                setSaved(true);
+              });
+            }}
+          >
+            <option value="">{t('team.design.platform')}</option>
+            {systems.map((s) => (
+              <option key={s.id} value={s.id}>
+                {s.name}
+              </option>
+            ))}
+          </select>
+        </label>
+      ) : null}
+      <p className="muted small" role="status">
+        {saved ? t('team.design.saved') : systems.length ? t('team.design.intro') : t('team.design.none')}
+      </p>
+      <ErrorText>{action.error}</ErrorText>
+    </div>
+  );
+}
+
 const TABS = ['members', 'areas', 'connections', 'datasets', 'plugins', 'guides', 'activity'] as const;
 type Tab = (typeof TABS)[number];
 
@@ -201,6 +241,7 @@ export function AdminTeam({ team, me, onChanged }: { team: string; me: Me; onCha
           <p className="muted">{t('team.subtitle', { organization: data.organization.name })}</p>
           <AssistantUsage usage={data.ai} />
           <TeamRegionForm team={team} data={data} reload={reload} />
+          <TeamDesignForm team={team} data={data} reload={reload} />
         </div>
       </div>
       <div className="settings-layout">

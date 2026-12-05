@@ -30,6 +30,7 @@ export function dashboard(over: Partial<Omit<Dashboard, 'version' | 'doc'>> & { 
     frame_plugins: ['core'],
     locale: 'en-US',
     currency: 'USD',
+    design: null,
     ...rest,
     version: { kind: 'draft', number: 2, author: 'Ana', saved_at: '2026-12-04T10:00:00Z', ...version },
     doc: { title: 'Sales', html: '<section data-block="totals"><h2>Totals</h2></section>', data: { totals: { dataset: 'totals' } }, ...doc },

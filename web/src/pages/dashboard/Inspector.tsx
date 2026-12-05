@@ -127,6 +127,8 @@ export function BlockProperties(props: {
   canAsk: boolean;
   onEdit: (edit: TouchEdit) => void;
   onAsk: () => void;
+  /** The settings of its components, when it has any. */
+  children?: ReactNode;
 }) {
   const { block, index, blocks, busy } = props;
   const before = blocks[index - 1];
@@ -191,6 +193,7 @@ export function BlockProperties(props: {
           </button>
         </div>
       </div>
+      {props.children}
       {props.canAsk && (
         <button type="button" className="btn btn-ai" onClick={props.onAsk}>
           <Icon icon={Sparkles} />

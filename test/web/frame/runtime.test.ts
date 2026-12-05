@@ -92,6 +92,31 @@ describe('messages from the parent', () => {
     expect(root.style.getPropertyValue('--accent')).toBe('');
   });
 
+  it("draws the page in its design system: colors, type, corners, cards and tables, and the charts in its palette", () => {
+    const design = { accent: '#1d4ed8', palette: ['#1d4ed8', '#ea580c', '#0d9488'], font: 'serif', display: 'body', radius: 12, cards: 'shadow', tables: 'stripes' };
+    const root = document.documentElement;
+    draw('<section data-block="a"><pt-probe></pt-probe></section>', { design });
+    expect(root.style.getPropertyValue('--accent')).toBe('#1d4ed8');
+    expect(root.style.getPropertyValue('--radius')).toBe('12px');
+    expect(root.style.getPropertyValue('--font')).toContain('Georgia');
+    expect(root.style.getPropertyValue('--display')).toBe(root.style.getPropertyValue('--font'));
+    expect([root.style.getPropertyValue('--s1'), root.style.getPropertyValue('--s4')]).toEqual(['#1d4ed8', '#1d4ed8']);
+    expect([root.dataset['cards'], root.dataset['tables']]).toEqual(['shadow', 'stripes']);
+    expect(last().theme.series).toEqual(['#1d4ed8', '#ea580c', '#0d9488']);
+
+    // The page's own accent goes over the system's, emerald too; the dark theme gets the system's dark shades.
+    draw('<section data-block="a"><pt-probe></pt-probe></section>', { design, look: { accent: 'emerald' }, theme: 'dark' });
+    expect(root.style.getPropertyValue('--accent')).toBe('#34d399');
+    expect(last().theme.series[0]).not.toBe('#1d4ed8');
+
+    // Without a design system: the style sheet's own, and the platform's palette.
+    draw('<section data-block="a"><pt-probe></pt-probe></section>', {});
+    expect(root.style.getPropertyValue('--radius')).toBe('');
+    expect(root.style.getPropertyValue('--s1')).toBe('');
+    expect([root.dataset['cards'], root.dataset['tables']]).toEqual(['border', 'lines']);
+    expect(last().theme.series[0]).toBe('#257de0');
+  });
+
   it('marks the blocks the assistant changed and asks the parent to bring the first into view', () => {
     draw('<section data-block="a"></section><section data-block="b"></section>', { highlight: ['b'] });
     const [a, b] = Array.from(page()!.children) as HTMLElement[];

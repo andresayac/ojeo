@@ -34,7 +34,7 @@ What this draft does:
 - Gives each requirement a scope and its status in the code today (section 4). The earlier priorities (D1, Initial, Next, Complementary) described a delivery order that is now history.
 - Keeps every identifier, so commits and the README still point at the same thing. New ones are marked "new".
 - Raises to core: sharing by link and exporting (SHR-1, SHR-2), housekeeping (VIS-8, CON-7), a first report in minutes (INS-3, INS-4), files as data (FUE-14) and the open source basics (OSS-1).
-- Moves to later: application connectors over MCP (MCP-2 to MCP-10), design systems (TAB-16), custom components and the plugin kit (CMP-7, CMP-8).
+- Moves to later: application connectors over MCP (MCP-2 to MCP-10), design systems (TAB-16, since built), custom components and the plugin kit (CMP-7, CMP-8).
 - Drops the links to the early sketches and the editor demo: the product now does what they showed.
 
 These moves are proposals. Section 13 lists the ones the owner should confirm.
@@ -124,7 +124,7 @@ Datasets (the named, reusable queries behind every figure):
 | CRE-1 | Creating a dashboard is a step-by-step wizard that ends in a draft made by the AI: how to start, where the data comes from, look and format. | Core | Done |
 | CRE-2 | Four starting points: describe it in words, attach a report you already receive (Excel, CSV, PDF or image) for the AI to rebuild, start from a template, or explore the team's data with proposals from the AI. | Core | Done |
 | CRE-3 | Data step: you choose a team connection or import a file (FUE-14). The AI explains in plain language where the data will come from, what it will count, which filters it will add and what it did not find. The person corrects it before creating. The query is only shown if requested. | Core | Done. The data step can import a file |
-| CRE-4 | Look and format step: a design system (TAB-16) and a format (TAB-17); then, if needed, accent color and density. | Core | Partial. Format, accent and density; design systems are later |
+| CRE-4 | Look and format step: a design system (TAB-16) and a format (TAB-17); then, if needed, accent color and density. | Core | Done. The step offers the organization's design systems (the team's is the default) next to format, accent and density |
 | CRE-5 | The AI delivers a quick draft and leaves the assumptions it made in view. | Core | Done |
 | IA-1 | Operations for the AI: explore the schema, run read queries with a limit, create and edit datasets, create the dashboard page and edit it by fragments, and validate without saving. | Core | Done |
 | IA-2 | The AI works with the person's permissions and within their active team. | Core | Done |
@@ -165,14 +165,14 @@ Datasets (the named, reusable queries behind every figure):
 | TAB-13 | Dependent filters, comparison with an earlier period, row detail. | Core | Done. Comparison (each date filter chooses how: same weekday, the days before, a month or a year earlier), row detail, and lists whose choices follow other filters (a choice no longer among them is cleared and left out of the queries); also a search filter |
 | TAB-17 | Formats: besides the panel, the visual analysis (a narrated document with charts and conclusions). | Core | Done |
 | TAB-19 (new) | The look of a page (format, accent color, density) changes without touching its content, when creating it and afterwards. | Core | Done |
-| CMP-1 | Public component contract: name, description for the AI, properties, expected data, code that renders it and controls to edit it. The platform's components use the same contract as a plugin's. | Core | Partial. Everything but controls to edit a component by hand |
+| CMP-1 | Public component contract: name, description for the AI, properties, expected data, code that renders it and controls to edit it. The platform's components use the same contract as a plugin's. | Core | Done. The controls to edit a component by hand are made from its manifest: each attribute gets the control its type asks for |
 | CMP-2 | Basic components: key figure, lines, bars, table and text. | Core | Done |
 | CMP-3 | The AI queries which components the team has, with their description, properties and an example, and uses only those. | Core | Done |
 | CMP-5 | A component's code runs inside the isolated page: it receives its properties and its data, and nothing else. | Core | Done |
 | CMP-6 | Broad catalog by family (table below): whatever is needed to rebuild real reports. | Core | Done. See the table; the map is the opt-in maps plugin |
 | TAB-8 | "How to read this dashboard" note and a description per block. | Later | Partial. A description of the dashboard and notes the assistant writes into the page; no description per block |
 | TAB-14 | Templates and dashboard gallery. | Later | Partial. The wizard starts from a team dashboard or from four common layouts; there is no gallery |
-| TAB-16 | Design systems: the organization defines its own (colors, fonts and component styles) and each team chooses the default one. A dashboard can switch design system without being rebuilt. | Later | Not started. TAB-19 covers accent and density |
+| TAB-16 | Design systems: the organization defines its own (colors, fonts and component styles) and each team chooses the default one. A dashboard can switch design system without being rebuilt. | Later | Done. Accent, chart colors, text and title fonts, corners, cards and table rows; the accent must read at 4.5:1 and the dark theme's shades are worked out from it |
 | TAB-18 | More formats: scrolling story and short animated summary. | Later | Not started |
 | TAB-15 | Publish a ready-made page from outside the platform, with its own code, that runs isolated. | Later | Not started |
 
@@ -295,25 +295,25 @@ Core requirements, by step of the loop:
 |---|---|---|---|
 | Start | 3 | 1 | 0 |
 | Connect | 10 | 0 | 0 |
-| Create | 12 | 1 | 0 |
+| Create | 13 | 0 | 0 |
 | Adjust | 6 | 0 | 0 |
-| The page | 13 | 1 | 0 |
+| The page | 14 | 0 | 0 |
 | Trust | 6 | 0 | 0 |
 | Share | 6 | 0 | 0 |
 | Sign-in and tokens | 2 | 0 | 0 |
-| **Core, total (61)** | **58** | **3** | **0** |
+| **Core, total (61)** | **60** | **1** | **0** |
 
-Around the core: the 33 support requirements are done. Of the 38 later requirements, 3 are done (FUE-9, IA-10, SHR-3), 4 are partly covered and the rest are not started.
+Around the core: the 33 support requirements are done. Of the 38 later requirements, 4 are done (FUE-9, IA-10, SHR-3, TAB-16), 4 are partly covered and the rest are not started.
 
-So the loop from creating a report to delivering it is built, and a first report no longer needs a database: a file or the sample data is enough. What is left in the core is the product's name, design systems for the look step (CRE-4) and controls to edit a component by hand (CMP-1).
+So the loop from creating a report to delivering it is built, and a first report no longer needs a database: a file or the sample data is enough. What is left in the core is the product's name (OSS-1).
 
 The gaps in the core, by step:
 
 - **Start**: the open source basics (OSS-1).
 - **Connect**: complete.
-- **Create**: built. Its partial row waits for design systems.
+- **Create**: complete.
 - **Adjust**: complete.
-- **The page**: controls to edit a component by hand (CMP-1).
+- **The page**: complete.
 - **Trust**: complete.
 - **Share**: complete.
 
@@ -328,9 +328,9 @@ In this order. Each item closes a gap in the core.
 5. **Open source basics** (OSS-1): license, contribution guide and public repository are done; the name is still the owner's decision.
 6. **Components from real reports** (CMP-6): done, with dependent and search filters (TAB-13).
 
-After the core, in the order they are most likely to matter: the dashboard screenshot for the assistant (IA-9), design systems (TAB-16), SSO (AUT-3), custom components and the plugin kit (CMP-7, CMP-8), and application connectors over MCP (MCP-2 to MCP-10).
+After the core, in the order they are most likely to matter: the dashboard screenshot for the assistant (IA-9), SSO (AUT-3), custom components and the plugin kit (CMP-7, CMP-8), and application connectors over MCP (MCP-2 to MCP-10).
 
-What has been delivered so far is described in the README: the MCP server and the data layer, the page format with its components and plugins, administration, the Docker installation, the assistant next to the dashboard, the creation wizard, editing by selecting and touching, version history, the analysis assistant, guides, certified datasets, the audit log, and the regional and currency settings.
+What has been delivered so far is described in the README: the MCP server and the data layer, the page format with its components and plugins, administration, the Docker installation, the assistant next to the dashboard, the creation wizard, editing by selecting and touching, version history, the analysis assistant, guides, certified datasets, the audit log, the regional and currency settings, the controls to edit a component by hand and the design systems.
 
 ## 8. The model
 

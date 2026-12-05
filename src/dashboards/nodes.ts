@@ -67,6 +67,13 @@ export interface NodeInfo {
   attributes: Record<string, string>;
 }
 
+/** Element number n, when it is inside a block; null otherwise. */
+export function elementAt(html: string, n: number): Element | null {
+  if (!Number.isInteger(n) || n < 0) return null;
+  const found = numbered(html)[n];
+  return found?.block ? found.element : null;
+}
+
 /** What element number n is, or null when the page has no such element in a block. */
 export function nodeInfo(html: string, n: number): NodeInfo | null {
   if (!Number.isInteger(n) || n < 0) return null;

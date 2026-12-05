@@ -1,5 +1,5 @@
 import { useMemo, useRef } from 'react';
-import type { DashboardData, Look } from '../../api';
+import type { DashboardData, DesignSystemInfo, DesignTokens, Look } from '../../api';
 
 export interface FramePayload {
   html: string;
@@ -12,6 +12,8 @@ export interface FramePayload {
   highlight?: string[];
   /** Format, accent and density of the page. */
   look?: Look;
+  /** Tokens of the design system it is drawn with; left out: the platform's look. */
+  design?: DesignTokens;
   /** Currency of the money formats. */
   currency?: string;
   /** The data is on its way: the frame draws the blocks with placeholders. */
@@ -26,6 +28,8 @@ export interface FramePage {
   locale: string;
   currency: string;
   doc: { look?: Look };
+  /** The design system it is drawn with; null or left out: the platform's look. */
+  design?: DesignSystemInfo | null;
 }
 
 /** Data for the page, with the tab and the version it was read for. */
@@ -41,6 +45,7 @@ export function skeletonPayload(dash: FramePage, theme: 'light' | 'dark', tab?: 
     locale: dash.locale,
     ...(tab ? { tab } : {}),
     ...(dash.doc.look ? { look: dash.doc.look } : {}),
+    ...(dash.design ? { design: dash.design.tokens } : {}),
     currency: dash.currency,
     skeleton: true,
   };
@@ -65,6 +70,7 @@ export function useFramePayload(
   const locale = page?.locale ?? '';
   const currency = page?.currency ?? '';
   const lookKey = page?.doc.look ? JSON.stringify(page.doc.look) : '';
+  const designKey = page?.design ? JSON.stringify(page.design.tokens) : '';
   const current = data && (o.version === undefined || data.version === o.version) ? data : null;
   const highlightKey = (o.highlight ?? []).join('\n');
   const { theme, tab, rev } = o;
@@ -81,16 +87,18 @@ export function useFramePayload(
       ...(current.tab ? { tab: current.tab } : {}),
       ...(highlight.length ? { highlight } : {}),
       ...(look ? { look } : {}),
+      ...(designKey ? { design: JSON.parse(designKey) as DesignTokens } : {}),
       currency,
       ...(rev !== undefined ? { rev } : {}),
     };
-  }, [hasPage, html, locale, currency, lookKey, current, theme, highlightKey, rev]);
+  }, [hasPage, html, locale, currency, lookKey, designKey, current, theme, highlightKey, rev]);
   const waiting = !data && o.loading;
   const skeleton = useMemo<FramePayload | null>(() => {
     if (!hasPage || !waiting) return null;
     const look = lookKey ? (JSON.parse(lookKey) as Look) : undefined;
-    return skeletonPayload({ frame_html: html, locale, currency, doc: look ? { look } : {} }, theme, tab);
-  }, [hasPage, html, locale, currency, lookKey, theme, tab, waiting]);
+    const design = designKey ? { id: '', name: '', tokens: JSON.parse(designKey) as DesignTokens } : null;
+    return skeletonPayload({ frame_html: html, locale, currency, doc: look ? { look } : {}, design }, theme, tab);
+  }, [hasPage, html, locale, currency, lookKey, designKey, theme, tab, waiting]);
   const last = useRef<FramePayload | null>(null);
   if (drawn) last.current = drawn;
   return drawn ?? (data ? last.current : skeleton);

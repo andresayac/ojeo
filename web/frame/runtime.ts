@@ -34,6 +34,7 @@ import {
   type FormatSpec,
   type Look,
 } from '../../src/shared/template.js';
+import { cleanDesign, DEFAULT_PALETTE, designVariables, MAX_PALETTE, themeColors, type DesignTokens } from '../../src/shared/design.js';
 
 type Column = { name: string; type: string };
 
@@ -55,6 +56,8 @@ interface RenderMessage {
   highlight?: string[];
   /** Format, accent and density of the page. */
   look?: unknown;
+  /** Tokens of the design system it is drawn with: colors, type, corners, cards and tables. Left out: the platform's look. */
+  design?: unknown;
   /** Currency of the money formats (ISO 4217). */
   currency?: string;
   /** The data is still on its way: draw the page's blocks with placeholders where the data goes. */
@@ -150,11 +153,6 @@ declare global {
     echarts?: unknown;
   }
 }
-
-const PALETTE = {
-  light: ['#257de0', '#f47230', '#00b894', '#f2a600', '#ee7fac', '#008a17', '#6a4ce2', '#ec4647'],
-  dark: ['#338ced', '#e76624', '#00a888', '#d28e05', '#e24d8b', '#0aac23', '#9887ef', '#eb6263'],
-};
 
 const ALLOWED_TAGS = new Set([
   'section', 'div', 'span', 'p', 'h2', 'h3', 'h4', 'strong', 'em', 'b', 'i', 'small', 'br', 'hr', 'ul', 'ol', 'li',
@@ -798,8 +796,8 @@ function readTheme(mode: 'light' | 'dark'): Theme {
       bad: v('--bad'),
       warn: v('--warn'),
     },
-    series: PALETTE[mode],
-    // A single series is drawn in the page's accent (emerald unless the page chose another).
+    series: shownSeries,
+    // A single series is drawn in the page's accent (emerald unless the page or its design system chose another).
     single: v('--accent'),
     font: v('--font'),
   };
@@ -1510,25 +1508,37 @@ window.addEventListener('resize', () => {
   if (el && selectBox && !selectBox.hidden) place(selectBox, pointSelected && chainPoint ? chainPoint.part : el);
 });
 
-/** The page's format and density as attributes for the style sheet; the accent as the theme's own colors. */
-function applyLook(look: Look, mode: 'light' | 'dark') {
+/** Variables a design system may set on the page; the style sheet has the platform's. */
+const DESIGN_VARIABLES = ['--font', '--display', '--radius', '--accent', '--accent-soft', ...Array.from({ length: MAX_PALETTE }, (_, i) => `--s${i + 1}`)];
+
+/**
+ * The page's look and design system for the style sheet: format, density,
+ * cards and tables as attributes; type, corners and colors as variables. An
+ * accent the page picks itself goes over the system's.
+ */
+function applyLook(look: Look, design: DesignTokens | null, mode: 'light' | 'dark') {
   const root = document.documentElement;
   root.dataset['theme'] = mode;
   root.dataset['format'] = look.format ?? 'panel';
   root.dataset['density'] = look.density ?? 'comfortable';
-  if (look.accent && look.accent !== 'emerald') {
+  root.dataset['cards'] = design?.cards ?? 'border';
+  root.dataset['tables'] = design?.tables ?? 'lines';
+  for (const name of DESIGN_VARIABLES) root.style.removeProperty(name);
+  if (design) for (const [name, value] of Object.entries(designVariables(design, mode, !look.accent))) root.style.setProperty(name, value);
+  if (look.accent && (look.accent !== 'emerald' || design)) {
     const [accent, soft] = ACCENTS[look.accent][mode];
     root.style.setProperty('--accent', accent);
     root.style.setProperty('--accent-soft', soft);
-  } else {
-    root.style.removeProperty('--accent');
-    root.style.removeProperty('--accent-soft');
   }
+  shownSeries = design ? themeColors(design, mode).series : [...DEFAULT_PALETTE[mode]];
 }
 
-/** The theme and look the page is drawn in. */
+/** The theme, look and design system the page is drawn in. */
 let shownMode: 'light' | 'dark' = 'light';
 let shownLook: Look = {};
+let shownDesign: DesignTokens | null = null;
+/** Colors of chart series, in order. */
+let shownSeries: string[] = [...DEFAULT_PALETTE.light];
 /** A print turned the dark page light; it goes back afterwards. */
 let printing = false;
 /** The components of the drawing on screen. */
@@ -1548,7 +1558,7 @@ function redraw(el: HTMLElement, theme: Theme) {
  * again in the light theme and back in the dark one after printing.
  */
 function drawIn(mode: 'light' | 'dark') {
-  applyLook(shownLook, mode);
+  applyLook(shownLook, shownDesign, mode);
   const theme = readTheme(mode);
   for (const el of drawn) if (el.isConnected && el.querySelector('svg, canvas')) redraw(el, theme);
 }
@@ -1604,7 +1614,8 @@ function render(msg: RenderMessage) {
   const mode = msg.theme === 'dark' ? 'dark' : 'light';
   shownMode = mode;
   shownLook = cleanLook(msg.look);
-  applyLook(shownLook, mode);
+  shownDesign = cleanDesign(msg.design);
+  applyLook(shownLook, shownDesign, mode);
 
   const template = new DOMParser().parseFromString(`<body>${msg.html}</body>`, 'text/html').body;
   const page = document.createElement('main');

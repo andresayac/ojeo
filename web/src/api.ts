@@ -1,7 +1,29 @@
 import { t, translateError } from './i18n';
 import type { Look } from '../../src/shared/template';
+import type { DesignTokens } from '../../src/shared/design';
 import type { GuideFileProblem, GuideReadMode } from '../../src/shared/skill';
-export type { Look };
+export type { Look, DesignTokens };
+
+/** A design system of the organization: its id (what a dashboard's look names), its name and its tokens. */
+export interface DesignSystemInfo {
+  id: string;
+  name: string;
+  tokens: DesignTokens;
+}
+
+/** A design system as its organization's admins see it. */
+export interface DesignSystem extends DesignSystemInfo {
+  updated_at: string;
+  updated_by: string | null;
+  /** Teams that have it as their default. */
+  teams: string[];
+}
+
+/** The design systems a team's dashboards can pick, and the team's default (null: the platform's look). */
+export interface DesignChoices {
+  default: string | null;
+  systems: DesignSystemInfo[];
+}
 
 /** Calls to the platform API. Session cookies travel automatically. */
 
@@ -177,6 +199,8 @@ export interface SharedDashboard {
   filter_deps?: Record<string, string[]>;
   locale: string;
   currency: string;
+  /** The design system it is drawn with, as its own team draws it; null: the platform's look. */
+  design: DesignSystemInfo | null;
 }
 
 /** What is left before a team can make its first dashboard. */
@@ -448,6 +472,8 @@ export interface Dashboard extends DashboardSummary {
   locale: string;
   /** Currency of the page's money figures: its own, the team's or the installation's. */
   currency: string;
+  /** The design system it is drawn with: the one its look names, else the team's; null: the platform's look. */
+  design: DesignSystemInfo | null;
 }
 
 /** What the person clicked in the drawn dashboard, as the frame reports it. */
@@ -508,7 +534,30 @@ export type TouchEdit =
   | { op: 'duplicate'; block: string }
   | { op: 'remove'; block: string }
   | { op: 'look'; look: Look }
-  | { op: 'assumptions'; keep: string[] };
+  | { op: 'assumptions'; keep: string[] }
+  /** A component's attributes set by hand: a value each, or null to take one out. */
+  | { op: 'attrs'; node: number; attrs: Record<string, string | null> };
+
+/** An attribute of a component, as its plugin's manifest describes it. */
+export interface ComponentAttribute {
+  type: 'string' | 'number' | 'boolean' | 'enum' | 'data' | 'column' | 'columns' | 'format' | 'condition' | 'drill';
+  description: string;
+  required?: boolean;
+  values?: string[];
+  /** For a column, columns or condition: the attribute naming the data source it reads. */
+  of?: string;
+  min?: number;
+  max?: number;
+  default?: string | number | boolean;
+}
+
+/** A component the team's dashboards can use. */
+export interface ComponentSpec {
+  tag: string;
+  title: string;
+  description: string;
+  attributes: Record<string, ComponentAttribute>;
+}
 
 /** Where a data source of a dashboard comes from. */
 export interface SourceInfo {
@@ -586,6 +635,8 @@ export interface TeamAdmin {
   /** Where the team works; each null field takes the installation's (region_defaults). */
   region: TeamRegion;
   region_defaults: { currency: string; time_zone: string; locale: string };
+  /** The organization's design systems, and the team's default. */
+  design: DesignChoices;
   guides: TeamGuideSummary[];
   datasets: TeamDataset[];
 }
@@ -851,6 +902,7 @@ export interface OrganizationAdmin {
   /** Email domains scheduled deliveries may go to outside the teams, and how many addresses get them. */
   delivery_domains: string[];
   outside_recipients: number;
+  design_systems: DesignSystem[];
 }
 
 export interface InstallationAdmin {
@@ -924,6 +976,14 @@ export const admin = {
   setShareLinks: (org: string, enabled: boolean) => request<{ enabled: boolean }>('PUT', `/api/admin/orgs/${enc(org)}/share-links`, { enabled }),
   /** Domains as typed (separated by commas or spaces); the answer has them as saved. */
   setDeliveryDomains: (org: string, domains: string) => request<{ domains: string[] }>('PUT', `/api/admin/orgs/${enc(org)}/delivery-domains`, { domains }),
+  /** A new design system of the organization (no id) or a change to one; the answer has it as saved. */
+  saveDesignSystem: (org: string, id: string | null, input: { name: string; tokens: DesignTokens }) =>
+    id === null
+      ? request<DesignSystem>('POST', `/api/admin/orgs/${enc(org)}/design-systems`, input)
+      : request<DesignSystem>('PUT', `/api/admin/orgs/${enc(org)}/design-systems/${enc(id)}`, input),
+  deleteDesignSystem: (org: string, id: string) => request<{ ok: true }>('DELETE', `/api/admin/orgs/${enc(org)}/design-systems/${enc(id)}`),
+  /** The design system the team's dashboards use unless they pick another; null: the platform's look. */
+  setTeamDesignSystem: (team: string, design: string | null) => request<{ design: string | null }>('PUT', `${teamPath(team)}/design-system`, { design }),
   /** Deletes or renames a dataset no dashboard uses. */
   deleteDataset: (team: string, name: string) => request<{ ok: true }>('DELETE', `${teamPath(team)}/datasets/${enc(name)}`),
   renameDataset: (team: string, name: string, next: string) => request<{ ok: true }>('PATCH', `${teamPath(team)}/datasets/${enc(name)}`, { name: next }),
@@ -1069,6 +1129,10 @@ export const api = {
   /** A change made by touching the draft; base is the draft version it was made on. */
   edit: (name: string, edit: TouchEdit, base: number, copyLabel: string) =>
     request<{ version: number }>('POST', `/api/dashboards/${encodeURIComponent(name)}/edit`, { edit, base_version: base, copy_label: copyLabel }),
+  /** The design systems the team's dashboards can be drawn with, and the team's default. */
+  designSystems: () => request<DesignChoices>('GET', '/api/design-systems'),
+  /** The components the team's dashboards can use, with their attributes: the controls to set them by hand. */
+  components: () => request<{ components: ComponentSpec[] }>('GET', '/api/components'),
   /** Saves an earlier version as the new draft (undo and redo). */
   revert: (name: string, version: number, base: number) =>
     request<{ version: number }>('POST', `/api/dashboards/${encodeURIComponent(name)}/revert`, { version, base_version: base }),

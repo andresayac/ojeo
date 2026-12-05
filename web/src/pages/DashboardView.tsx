@@ -4,10 +4,11 @@ import { api, chat, downloadFile, errorText, type AiUsage, type ChatChange, type
 import { ChatPanel } from './ChatPanel';
 import { SharePanel } from './SharePanel';
 import { AccessPanel } from './dashboard/AccessPanel';
+import { ComponentControls, contextOf, useComponentSpecs } from './dashboard/ComponentControls';
 import { SchedulePanel } from './dashboard/SchedulePanel';
 import { TeamSharePanel } from './dashboard/TeamSharePanel';
 import { downloadDataUrl, exportName } from './exportPage';
-import { LookPicker } from './LookPicker';
+import { LookPicker, useDesignChoices } from './LookPicker';
 import { SelectionCard, selectionLabel } from './SelectionCard';
 import { HistoryPanel } from './HistoryPanel';
 import { t } from '../i18n';
@@ -70,6 +71,10 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
       reloadDraft();
     },
   });
+  // The team's components and their attributes, for the controls of the studio; loaded the first time it opens.
+  const componentSpecs = useComponentSpecs(editing && page?.version.kind === 'draft');
+  // The organization's design systems, for the look panel; loaded the first time the studio opens.
+  const designChoices = useDesignChoices(editing && page?.version.kind === 'draft');
 
   const [notice, setNotice] = useState('');
   const [drill, setDrill] = useState<Extract<FrameRequest, { type: 'drill' }> | null>(null);
@@ -379,7 +384,17 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
         canAsk={Boolean(aiUsage?.enabled)}
         onEdit={drafts.applyEdit}
         onAsk={() => prepare(t('studio.askPrefix', { block: pickedBlock.label }))}
-      />
+      >
+        <ComponentControls
+          block={pickedBlock.name}
+          frameHtml={dash.frame_html}
+          specs={componentSpecs.specs}
+          failed={componentSpecs.failed}
+          context={contextOf(dash.doc, data)}
+          busy={drafts.busy}
+          onEdit={(edit) => drafts.applyEdit(edit, dash.version.number)}
+        />
+      </BlockProperties>
     ) : (
       <InspectorEmpty>
         <p>{t('studio.none')}</p>
@@ -390,7 +405,14 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
     body = (
       <>
         <p className="muted small">{t('look.title')}</p>
-        <LookPicker look={dash.doc.look ?? {}} onChange={(look) => drafts.applyEdit({ op: 'look', look })} theme={theme} preview={false} disabled={drafts.busy} />
+        <LookPicker
+          look={dash.doc.look ?? {}}
+          onChange={(look) => drafts.applyEdit({ op: 'look', look })}
+          theme={theme}
+          designs={designChoices}
+          preview={false}
+          disabled={drafts.busy}
+        />
       </>
     );
   } else if (shown === 'assumptions') {

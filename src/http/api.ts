@@ -18,6 +18,7 @@ import {
 } from '../access.js';
 import { Dashboards, type VersionRef, type Visibility } from '../dashboards/service.js';
 import { TeamShares } from '../dashboards/team-shares.js';
+import { teamDesignChoices } from '../design-systems.js';
 import type { Principal } from '../auth.js';
 import { Schedules } from '../schedules/service.js';
 import { resetMail, trySend, type Mailer } from '../mail.js';
@@ -410,6 +411,8 @@ export function apiRoutes(root: Hono, services: McpServices, options: ApiOptions
         // Numbers, dates and money as the team reads them.
         locale: region.locale,
         currency: region.currency,
+        // Colors, type and styles: the design system its look names, else the team's; null for the platform's look.
+        design: await ctx.dashboards.designOf(dashboard.doc),
       });
     } catch (err) {
       return fail(c, err);
@@ -653,6 +656,8 @@ export function apiRoutes(root: Hono, services: McpServices, options: ApiOptions
           filter_deps: followedFilters(doc),
           locale: region.locale,
           currency: region.currency,
+          // Drawn as its own team draws it.
+          design: await s.dashboards.designOf(doc),
         });
       } catch (err) {
         return sharedFail(c, err);
@@ -811,7 +816,31 @@ export function apiRoutes(root: Hono, services: McpServices, options: ApiOptions
     }
   });
 
-  /** A change made by touching the draft: a text, a block's place or width, a copy, a removal. */
+  /** The design systems this team's dashboards can be drawn with, and the team's default. */
+  app.get('/api/design-systems', async (c) => {
+    const ctx = withTeam(c);
+    if (ctx.error) return ctx.error;
+    try {
+      return c.json(await teamDesignChoices(services.db, ctx.session.principal!.teamId));
+    } catch (err) {
+      return fail(c, err);
+    }
+  });
+
+  /** The components this team's dashboards can use, with their attributes: the controls to set them by hand. */
+  app.get('/api/components', async (c) => {
+    const ctx = withTeam(c);
+    if (ctx.error) return ctx.error;
+    try {
+      return c.json({
+        components: (await ctx.dashboards.components()).map((spec) => ({ tag: spec.tag, title: spec.title, description: spec.description, attributes: spec.attributes })),
+      });
+    } catch (err) {
+      return fail(c, err);
+    }
+  });
+
+  /** A change made by touching the draft: a text, a block's place or width, a copy, a removal, a component's attributes. */
   app.post('/api/dashboards/:name/edit', async (c) => {
     const ctx = withTeam(c);
     if (ctx.error) return ctx.error;

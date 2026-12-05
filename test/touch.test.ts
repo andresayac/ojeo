@@ -58,7 +58,26 @@ describe('editing the page source', () => {
     expect(() => applyTouchEdit(single, { op: 'remove', block: 'Only' }, 'copy')).toThrow(/at least one block/);
     expect(() => applyTouchEdit(PAGE, { op: 'width', block: 'Nope', width: 'full' }, 'copy')).toThrow(/no block "Nope"/);
   });
+
+  it("sets and takes out a component's attributes, keeping the rest of its tag", () => {
+    const node = kpiNode(PAGE);
+    const next = applyTouchEdit(PAGE, { op: 'attrs', node, attrs: { format: 'money', aggregate: null, note: 'Sales "net" & <taxes>' } }, 'copy');
+    expect(next).toBe(
+      PAGE.replace(
+        '<pt-kpi label="Sales" data="sales" value="sales" aggregate="sum" format="num"></pt-kpi>',
+        '<pt-kpi label="Sales" data="sales" value="sales" format="money" note="Sales &quot;net&quot; &amp; &lt;taxes>"></pt-kpi>',
+      ),
+    );
+    // Only a component: the title is not one, and a number past the page is nothing.
+    expect(() => applyTouchEdit(PAGE, { op: 'attrs', node: titleNode(PAGE), attrs: { class: 'x' } }, 'copy')).toThrow(/Only a component/);
+    expect(() => applyTouchEdit(PAGE, { op: 'attrs', node: 99_999, attrs: { format: 'num' } }, 'copy')).toThrow(/Only a component/);
+  });
 });
+
+/** The number the frame gives the key figure of the Summary block. */
+function kpiNode(html: string) {
+  return Number(/<pt-kpi data-pt-node="(\d+)"/.exec(numberNodes(html))![1]);
+}
 
 describe('editing in the web app', () => {
   const ORIGIN = 'http://localhost';
@@ -171,5 +190,36 @@ describe('editing in the web app', () => {
     expect(refused.status).toBe(404);
     expect((await req('POST', '/api/dashboards/sales/edit', { edit: { op: 'explode' }, base_version: 1 })).status).toBe(400);
     expect((await req('POST', '/api/dashboards/sales/edit', { edit: { op: 'width', block: 'Detail', width: 'huge' }, base_version: 1 })).status).toBe(400);
+  });
+
+  it('lists the components with their attributes, for the controls', async () => {
+    const r = await req('GET', '/api/components');
+    expect(r.status).toBe(200);
+    const kpi = r.json.components.find((c: { tag: string }) => c.tag === 'pt-kpi');
+    expect(kpi.attributes.data).toMatchObject({ type: 'data', required: true });
+    expect(kpi.attributes.format.type).toBe('format');
+    // Only what the controls need: the examples stay with the assistant.
+    expect(kpi.example).toBeUndefined();
+    expect((await req('GET', '/api/components', undefined, '')).status).toBe(401);
+  });
+
+  it("sets a component's attributes from the controls, checked against its manifest", async () => {
+    const d = await draft();
+    const node = Number(/<pt-bar-chart data-pt-node="(\d+)"/.exec(d.frame_html)![1]);
+    const set = await req('POST', '/api/dashboards/sales/edit', { edit: { op: 'attrs', node, attrs: { orientation: 'vertical', sort: null, limit: '5' } }, base_version: d.version.number });
+    expect(set.json).toEqual({ version: d.version.number + 1 });
+    expect((await draft()).doc.html).toContain('<pt-bar-chart data="sales" x="campaign" y="sales" orientation="vertical" limit="5"></pt-bar-chart>');
+    // A value the manifest does not allow is not saved, with the reason.
+    const now = (await draft()).version.number;
+    const wrong = await req('POST', '/api/dashboards/sales/edit', { edit: { op: 'attrs', node, attrs: { orientation: 'diagonal' } }, base_version: now });
+    expect(wrong.status).toBe(400);
+    expect(wrong.json.error).toMatch(/orientation="diagonal" must be one of/);
+    const required = await req('POST', '/api/dashboards/sales/edit', { edit: { op: 'attrs', node, attrs: { data: null } }, base_version: now });
+    expect(required.status).toBe(400);
+    expect(required.json.error).toMatch(/needs the attribute data/);
+    expect((await draft()).version.number).toBe(now);
+    // Malformed: an attribute name that is not one, or nothing to set.
+    expect((await req('POST', '/api/dashboards/sales/edit', { edit: { op: 'attrs', node, attrs: { 'on click': 'x' } }, base_version: now })).status).toBe(400);
+    expect((await req('POST', '/api/dashboards/sales/edit', { edit: { op: 'attrs', node, attrs: {} }, base_version: now })).status).toBe(400);
   });
 });

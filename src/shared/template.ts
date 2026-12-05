@@ -518,8 +518,11 @@ export const ACCENT_NAMES = Object.keys(ACCENTS) as [Accent, ...Accent[]];
 
 export interface Look {
   format?: PageFormat | undefined;
+  /** An accent of its own, over the design system's. */
   accent?: Accent | undefined;
   density?: Density | undefined;
+  /** The organization's design system it is drawn with, by id; "platform" for the platform's own look. Left out: the team's. */
+  design?: string | undefined;
 }
 
 /** A look as a page or a request sends it: only known values are kept. */
@@ -530,5 +533,6 @@ export function cleanLook(value: unknown): Look {
   if ((PAGE_FORMATS as readonly unknown[]).includes(v['format'])) look.format = v['format'] as PageFormat;
   if (typeof v['accent'] === 'string' && Object.hasOwn(ACCENTS, v['accent'])) look.accent = v['accent'] as Accent;
   if ((DENSITIES as readonly unknown[]).includes(v['density'])) look.density = v['density'] as Density;
+  if (typeof v['design'] === 'string' && /^[a-z0-9][a-z0-9-]{0,39}$/.test(v['design'])) look.design = v['design'];
   return look;
 }

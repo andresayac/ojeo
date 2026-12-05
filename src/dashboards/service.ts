@@ -1,8 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import type { Role } from '../admin.js';
 import type { Principal } from '../auth.js';
+import { resolveDesign, type ResolvedDesign } from '../design-systems.js';
 import { UserError } from '../errors.js';
 import type { PluginRegistry } from '../plugins.js';
+import { PLATFORM_SYSTEM } from '../shared/design.js';
 import { DATE_PRESETS, DATE_RANGE_FIELDS, isIsoDate, resolveDateRange, todayIn, type DatePreset, type DateRange } from '../shared/template.js';
 import { pinOf, teamRegion, Workspace, type DatasetPins, type Region, type Services } from '../workspace.js';
 import { applyTouchEdit, lookWithoutDefaults, type TouchEdit } from './touch.js';
@@ -741,7 +743,13 @@ export class Dashboards {
     this.#checkBase(name, current.version.number, baseVersion);
     if (edit.op === 'look') {
       const { look: _old, ...rest } = current.doc;
-      const look = lookWithoutDefaults(edit.look);
+      const { design } = edit.look;
+      const drawnWith = await resolveDesign(this.#s.db, this.#who.teamId, design);
+      // A system the organization does not have (or no longer has) is not saved.
+      if (design && design !== PLATFORM_SYSTEM && drawnWith?.id !== design) {
+        throw new UserError(`There is no design system "${design}".`, 'not_found', 'design.not_found', { p1: design });
+      }
+      const look = lookWithoutDefaults(edit.look, drawnWith !== null);
       return this.save({ name, doc: look ? { ...rest, look } : rest, source: 'web', baseVersion });
     }
     if (edit.op === 'assumptions') {
@@ -757,6 +765,11 @@ export class Dashboards {
   async regionOf(doc: Pick<DashboardDoc, 'currency'>): Promise<Region> {
     const region = await teamRegion(this.#s, this.#who.teamId);
     return doc.currency ? { ...region, currency: doc.currency } : region;
+  }
+
+  /** The design system the page is drawn with: the one its look names, else the team's; null for the platform's look. */
+  designOf(doc: Pick<DashboardDoc, 'look'>): Promise<ResolvedDesign | null> {
+    return resolveDesign(this.#s.db, this.#who.teamId, doc.look?.design);
   }
 
   // ---- keeping the list tidy -------------------------------------------------------

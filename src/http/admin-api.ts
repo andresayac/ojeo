@@ -71,6 +71,7 @@ import {
 import { deleteDataset, renameDataset, setCertified, teamDataset, teamDatasets } from '../catalog.js';
 import { shareLinksEnabled } from '../shares.js';
 import { parseDomains } from '../schedules/outside.js';
+import { deleteDesignSystem, listDesignSystems, saveDesignSystem, setTeamDesignSystem, teamDesignChoices } from '../design-systems.js';
 import { adminAction, audit, listAudit, redact } from '../audit.js';
 import { invitationMail, trySend, type Mailer } from '../mail.js';
 import { body, fail, str, type ApiApp, type Ctx } from './common.js';
@@ -341,6 +342,7 @@ export function adminRoutes(app: ApiApp, services: PlatformServices, options: Ad
             )
           )[0]?.n ?? 0,
         delivery_domains: await deliveryDomainsOf(org.id),
+        design_systems: await listDesignSystems(db, org.id),
         // Addresses outside the teams that deliveries go to now, in the approved domains or not.
         outside_recipients:
           (
@@ -369,6 +371,34 @@ export function adminRoutes(app: ApiApp, services: PlatformServices, options: Ad
       const domains = parseDomains((await body(c))['domains']);
       await db.query('UPDATE organizations SET delivery_domains = $2 WHERE id = $1', [org.id, domains]);
       return c.json({ domains });
+    }),
+  );
+
+  // Design systems: the organization's colors, type and styles. Its admins define them; each team picks its default.
+  app.post(
+    '/api/admin/orgs/:org/design-systems',
+    guarded(async (c, s) => {
+      const org = await managedOrganization(c, s.userId);
+      const b = await body(c);
+      return c.json(await saveDesignSystem(db, { organizationId: org.id, userId: s.userId, name: b['name'], tokens: b['tokens'] }));
+    }),
+  );
+
+  app.put(
+    '/api/admin/orgs/:org/design-systems/:id',
+    guarded(async (c, s) => {
+      const org = await managedOrganization(c, s.userId);
+      const b = await body(c);
+      return c.json(await saveDesignSystem(db, { organizationId: org.id, userId: s.userId, id: c.req.param('id') ?? '', name: b['name'], tokens: b['tokens'] }));
+    }),
+  );
+
+  app.delete(
+    '/api/admin/orgs/:org/design-systems/:id',
+    guarded(async (c, s) => {
+      const org = await managedOrganization(c, s.userId);
+      await deleteDesignSystem(db, org.id, c.req.param('id') ?? '');
+      return c.json({ ok: true });
     }),
   );
 
@@ -551,7 +581,20 @@ export function adminRoutes(app: ApiApp, services: PlatformServices, options: Ad
           )
         )[0] ?? { currency: null, time_zone: null, locale: null },
         region_defaults: { currency: services.currency ?? DEFAULT_CURRENCY, time_zone: services.timeZone, locale: options.locale },
+        // The organization's design systems, and the one the team's dashboards use unless they pick another.
+        design: await teamDesignChoices(db, team.id),
       });
+    }),
+  );
+
+  // The design system the team's dashboards are drawn with, unless one picks another; null: the platform's look.
+  app.put(
+    '/api/admin/teams/:org/:team/design-system',
+    guarded(async (c, s) => {
+      const team = await managedTeam(c, s.userId);
+      const value = (await body(c))['design'];
+      if (value !== null && typeof value !== 'string') throw new UserError('Send the id of a design system, or null for none.', 'invalid', 'design.invalid');
+      return c.json({ design: await setTeamDesignSystem(db, team, value) });
     }),
   );
 
