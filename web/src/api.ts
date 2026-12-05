@@ -306,6 +306,60 @@ export interface DashboardAccess {
   members: { email: string; name: string; role: Role; owner: boolean; in_area: boolean; grant: 'view' | 'edit' | null; sees: boolean; edits: boolean }[];
 }
 
+/** How often a delivery goes out: every day, Monday to Friday, one day a week or one day a month. */
+export type Frequency = 'daily' | 'weekdays' | 'weekly' | 'monthly';
+
+/** Why a delivery's last run failed. */
+export type ScheduleError = 'owner_left' | 'no_access' | 'unpublished' | 'no_recipients' | 'send_failed' | 'data_failed';
+
+/** A scheduled delivery of a dashboard by email. */
+export interface Schedule {
+  id: string;
+  frequency: Frequency;
+  /** 1 (Monday) to 7 (Sunday), for weekly. */
+  weekday: number | null;
+  /** 1 to 28, for monthly. */
+  month_day: number | null;
+  /** 0 to 23, in the team's time zone. */
+  hour: number;
+  filters: Record<string, string | string[]>;
+  attach_csv: boolean;
+  paused: boolean;
+  recipients: { email: string; name: string }[];
+  created_by: string;
+  mine: boolean;
+  can_change: boolean;
+  next_run_at: string | null;
+  last_run_at: string | null;
+  last_status: 'sent' | 'failed' | null;
+  last_error: ScheduleError | null;
+}
+
+/** A dashboard's deliveries and what scheduling one needs. */
+export interface DashboardSchedules {
+  /** Email is set up in this installation. */
+  mail: boolean;
+  published: boolean;
+  time_zone: string;
+  can_create: boolean;
+  /** Members who see the published version: the people a delivery can go to. */
+  audience: { email: string; name: string }[];
+  filters: ({ name: string; label: string; type: 'date_range'; default: string } | { name: string; label: string; type: 'list' })[];
+  /** The relative periods a delivery may use. */
+  presets: string[];
+  schedules: Schedule[];
+}
+
+export interface ScheduleInput {
+  frequency: Frequency;
+  weekday?: number | null;
+  month_day?: number | null;
+  hour: number;
+  filters: Record<string, string | string[]>;
+  recipients: string[];
+  attach_csv: boolean;
+}
+
 /** A dashboard's versions, newest first, and what each changed. */
 export interface DashboardVersions {
   draft: number;
@@ -975,6 +1029,12 @@ export const api = {
   access: (name: string) => request<DashboardAccess>('GET', `/api/dashboards/${encodeURIComponent(name)}/access`),
   setAccess: (name: string, input: { edit_policy?: 'role' | 'listed'; grants?: { email: string; can_edit: boolean }[] }) =>
     request<DashboardAccess>('PUT', `/api/dashboards/${encodeURIComponent(name)}/access`, input),
+  schedules: (name: string) => request<DashboardSchedules>('GET', `/api/dashboards/${encodeURIComponent(name)}/schedules`),
+  createSchedule: (name: string, input: ScheduleInput) => request<Schedule>('POST', `/api/dashboards/${encodeURIComponent(name)}/schedules`, input),
+  updateSchedule: (id: string, input: Partial<ScheduleInput> & { paused?: boolean }) => request<Schedule>('PUT', `/api/schedules/${encodeURIComponent(id)}`, input),
+  deleteSchedule: (id: string) => request<{ ok: true }>('DELETE', `/api/schedules/${encodeURIComponent(id)}`),
+  /** Sends a delivery now to the person asking only. */
+  testSchedule: (id: string) => request<{ sent: true; to: string }>('POST', `/api/schedules/${encodeURIComponent(id)}/test`),
   tokens: () =>
     request<{ tokens: { prefix: string; name: string; created_at: string; last_used_at: string | null }[] }>('GET', '/api/tokens'),
   createToken: (name: string) => request<{ token: string; prefix: string; mcp_url: string }>('POST', '/api/tokens', { name }),

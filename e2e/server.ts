@@ -1,3 +1,4 @@
+import { appendFileSync } from 'node:fs';
 import { serve } from '@hono/node-server';
 import type { BetaContentBlock, BetaMessage } from '@anthropic-ai/sdk/resources/beta/messages/messages';
 import { createApp } from '../src/app.js';
@@ -7,13 +8,16 @@ import { openRuntime } from '../src/runtime.js';
 import { SAMPLE_DASHBOARD } from '../src/sample.js';
 import type { ModelCall } from '../src/ai/agent.js';
 import { SCRIPTED } from './scripted.js';
+import type { Mailer } from '../src/mail.js';
 
 /**
  * The platform as the end-to-end suite runs it: the same start as src/main.ts
  * (configuration from the environment, the embedded database, the first admin
  * and its one-time link), with one difference: the assistant answers from a
  * script instead of the API, so a turn costs nothing and always goes the same
- * way. Any key is accepted.
+ * way. Any key is accepted. Email (scheduled deliveries) is not sent: each
+ * message is added as a line of JSON to the file E2E_OUTBOX names, for the
+ * tests to read.
  *
  * It stops cleanly when its standard input closes, so the suite can end it the
  * same way on every system.
@@ -47,6 +51,11 @@ const scriptedModel: ModelCall = async (params, on) => {
   } as unknown as BetaMessage;
 };
 
+/** Keeps each email in the outbox file instead of sending it. */
+const outbox = process.env['E2E_OUTBOX'];
+const mailer: Mailer | undefined = outbox ? { send: async (m) => appendFileSync(outbox, `${JSON.stringify(m)}
+`) } : undefined;
+
 const config = loadConfig();
 const runtime = await openRuntime(config);
 const startup = await ensureInstallationAdmin(runtime.db, { admin: config.admin, publicUrl: config.publicUrl, mail: { locale: config.locale, timeZone: config.timeZone } });
@@ -61,7 +70,7 @@ const { app, close } = createApp(
     currency: config.currency,
     locale: config.locale,
   },
-  { host: config.host, locale: config.locale, ai: { model: () => scriptedModel, checkKey: async () => ({ ok: true }) } },
+  { host: config.host, locale: config.locale, mailer, ai: { model: () => scriptedModel, checkKey: async () => ({ ok: true }) } },
 );
 
 const server = serve({ fetch: app.fetch, hostname: config.host, port: config.port }, (info) => {

@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { expect, test, type Browser, type BrowserContext, type FrameLocator, type Page } from '@playwright/test';
 import { SCRIPTED } from './scripted.js';
 
@@ -5,7 +6,8 @@ import { SCRIPTED } from './scripted.js';
  * One installation, from its first start: the admin sets a password with the
  * one-time link and signs in, names the organization and its team, adds the
  * assistant's key, loads the sample data, filters and publishes the sample
- * dashboard, shares it by link with a password, asks the (scripted) assistant,
+ * dashboard, shares it by link with a password, schedules it by email and
+ * reads the test that arrives, asks the (scripted) assistant,
  * selects part of the page, edits it by touching and undoes, switches the
  * language, imports a guide and reads it, and signs out. Each test goes on
  * from the one before.
@@ -14,6 +16,8 @@ import { SCRIPTED } from './scripted.js';
 const BASE_URL = process.env['E2E_BASE_URL'] ?? '';
 const RESET_URL = process.env['E2E_RESET_URL'] ?? '';
 const ADMIN_EMAIL = process.env['E2E_ADMIN_EMAIL'] ?? '';
+/** Where the server leaves the emails it would send, one JSON line each. */
+const OUTBOX = process.env['E2E_OUTBOX'] ?? '';
 const PASSWORD = 'e2e correct horse battery';
 const SHARE_PASSWORD = 'share e2e password';
 const DASHBOARD = 'sample-sales';
@@ -157,6 +161,31 @@ test('a share link with a password is created', async () => {
   await expect(created).toHaveValue(/\/s\/\S+$/);
   shareLink = await created.inputValue();
   await expect(panel.getByText('Copy it now: it is not shown again.')).toBeVisible();
+});
+
+test('a delivery by email is scheduled, and a test of it arrives', async () => {
+  const panel = page.getByRole('tabpanel', { name: 'Share' });
+  await expect(panel.getByRole('heading', { name: 'Send by email' })).toBeVisible();
+  await panel.getByRole('button', { name: 'Schedule a delivery' }).click();
+  // Weekly on Monday at 8:00, for the person scheduling it, to start with.
+  await expect(panel.getByRole('checkbox', { name: /admin/ })).toBeChecked();
+  await panel.getByLabel('Period').selectOption('last_7_days');
+  await panel.getByLabel('Attach the data as CSV').check();
+  await panel.getByRole('button', { name: 'Schedule', exact: true }).click();
+  await expect(panel.getByText('Delivery saved.')).toBeVisible();
+  await expect(panel.getByRole('listitem').filter({ hasText: 'Every Monday at 08:00' })).toContainText('Last 7 days');
+  await panel.getByRole('button', { name: 'Send me a test' }).click();
+  await expect(panel.getByText('Test sent to your email.')).toBeVisible();
+  const sent = readFileSync(OUTBOX, 'utf8')
+    .trim()
+    .split('\n')
+    .map((line) => JSON.parse(line) as { to: string; subject: string; text: string; html: string; attachments: { filename: string }[] });
+  expect(sent).toHaveLength(1);
+  expect(sent[0]).toMatchObject({ to: ADMIN_EMAIL, subject: '[Test] Sample shop sales · Last 7 days' });
+  // Its key figures, worked out on the server as the page shows them.
+  expect(sent[0]!.text).toMatch(/Revenue: \$[\d,.]+/);
+  expect(sent[0]!.html).toContain(`/d/${DASHBOARD}?period=last_7_days`);
+  expect(sent[0]!.attachments.length).toBeGreaterThan(0);
 });
 
 test('the link opens signed out: a wrong password is refused, the right one draws the page', async ({ browser }) => {

@@ -9,7 +9,8 @@ import { createInterface } from 'node:readline';
  * Starts the platform for the end-to-end suite: on a data folder of its own
  * (a fresh embedded database), on a free port, with the built web app and a
  * scripted assistant (e2e/server.ts). The tests read where it listens and the
- * admin's one-time password link from the environment. When the suite ends,
+ * admin's one-time password link from the environment, and the file where
+ * the server leaves the emails it would send (E2E_OUTBOX). When the suite ends,
  * the server stops and its data folder is deleted.
  */
 
@@ -45,6 +46,7 @@ function serverEnv(dataDir: string, port: number): NodeJS.ProcessEnv {
     LOCALE: 'en-US',
     TIMEZONE: 'UTC',
     CURRENCY: 'USD',
+    E2E_OUTBOX: join(dataDir, 'outbox.jsonl'),
   };
 }
 
@@ -96,6 +98,7 @@ export default async function globalSetup() {
     process.env['E2E_BASE_URL'] = started.url;
     process.env['E2E_RESET_URL'] = started.reset;
     process.env['E2E_ADMIN_EMAIL'] = ADMIN_EMAIL;
+    process.env['E2E_OUTBOX'] = join(dataDir, 'outbox.jsonl');
   } catch (err) {
     await stopServer(child);
     rmSync(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });

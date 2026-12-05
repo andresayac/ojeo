@@ -4,6 +4,7 @@ import { api, chat, downloadFile, errorText, type AiUsage, type ChatChange, type
 import { ChatPanel } from './ChatPanel';
 import { SharePanel } from './SharePanel';
 import { AccessPanel } from './dashboard/AccessPanel';
+import { SchedulePanel } from './dashboard/SchedulePanel';
 import { downloadDataUrl, exportName } from './exportPage';
 import { LookPicker } from './LookPicker';
 import { SelectionCard, selectionLabel } from './SelectionCard';
@@ -360,6 +361,7 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
     body = (
       <>
         {dash.can_share && <AccessPanel name={name} onChanged={reloadDoc} />}
+        <SchedulePanel name={name} published={dash.published} me={props.me.user.email} />
         <SharePanel name={name} published={dash.published} created={sharedLink} onCreated={setSharedLink} onDismiss={() => setSharedLink(null)} />
       </>
     );

@@ -135,6 +135,7 @@ code, pre, kbd { font-family: var(--mono); }
 .stack { display: flex; flex-direction: column; gap: var(--space-2); }
 .stack-tight { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .grow { flex: 1 1 220px; }
+.strong { font-weight: 600; }
 .ellipsis { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 
 /* Icons (Lucide): 16 px, stroke 1.75, the colour of the text they go with. */
@@ -1317,6 +1318,18 @@ svg.lucide.md-link-ico { width: 12px; height: 12px; }
 .access-table th, .access-table td { padding: 8px 4px; font-size: 13px; }
 .access-table td:first-child { min-width: 0; overflow-wrap: anywhere; }
 .access-table select { max-width: 116px; font-size: 13px; }
+/* Deliveries by email, between who sees it and the share links. */
+.schedule-panel { padding-bottom: var(--space-3); border-bottom: 1px solid var(--line); }
+.schedule-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.schedule-list li { display: flex; flex-direction: column; gap: 8px; padding: 10px 0; border-top: 1px solid var(--line); font-size: 13px; }
+.schedule-list li.paused .strong { color: var(--muted); }
+.schedule-actions { gap: 6px; }
+.schedule-error { display: inline-flex; align-items: center; gap: 6px; color: var(--warn); }
+.schedule-form fieldset { border: 0; margin: 0; padding: 0; }
+.schedule-form legend { padding: 0; margin-bottom: 6px; font-size: 12px; font-weight: 500; color: var(--muted); }
+.schedule-people { display: flex; flex-direction: column; gap: 6px; max-height: 220px; overflow-y: auto; }
+.schedule-form .row .field { flex: 1 1 120px; }
+.schedule-form .hint { margin-top: -4px; }
 
 /* A short note over the whole app, at the foot of the window: the team changed in another window, a tab could not open. */
 .app-toast { position: fixed; left: 50%; bottom: 24px; z-index: 95; transform: translateX(-50%); display: flex; align-items: center; gap: 10px; width: max-content; max-width: min(560px, calc(100vw - 32px)); padding: 6px 6px 6px 14px; border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--surface-raised); color: var(--ink); font-size: 13px; box-shadow: var(--shadow-lg); }

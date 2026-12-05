@@ -907,6 +907,46 @@ export class Dashboards {
   async access(name: string) {
     const d = await this.#visible(name);
     this.#mustShare(d);
+    return {
+      name: d.slug,
+      visibility: d.visibility,
+      edit_policy: d.edit_policy,
+      area: d.area_slug ? { id: d.area_slug, name: d.area_name } : null,
+      owner: d.owner_name,
+      members: (await this.#members(d)).map(({ user_id: _, ...m }) => m),
+    };
+  }
+
+  /**
+   * The members of the team who see a dashboard's published version (none
+   * while it is unpublished), for those who can see it themselves.
+   */
+  async audience(name: string): Promise<{ user_id: string; email: string; name: string }[]> {
+    const d = await this.#visible(name);
+    if (d.published_version === null || d.archived_at !== null) return [];
+    return (await this.#members(d)).filter((m) => m.sees).map((m) => ({ user_id: m.user_id, email: m.email, name: m.name }));
+  }
+
+  /**
+   * A published dashboard as scheduled deliveries need it: its id, and what
+   * the person asking may do. Scheduling (sending it to people by email) is
+   * for those who edit it with the editor or lead role, as publishing is;
+   * changing anyone's schedule, for its owner and the team's leads.
+   */
+  async forSchedules(name: string) {
+    const d = await this.#visible(name);
+    return {
+      id: d.id,
+      name: d.slug,
+      title: d.title,
+      published: d.published_version !== null && d.archived_at === null,
+      can_schedule: this.canEdit(d) && this.#who.role !== 'viewer',
+      can_manage_all: this.canShare(d),
+    };
+  }
+
+  /** Every member of the team, with what they can do with a dashboard. */
+  async #members(d: DashboardRow) {
     const members = await this.#s.db.query<{ user_id: string; email: string; name: string; role: Role; in_area: boolean; grant: 'view' | 'edit' | null }>(
       `SELECT u.id AS user_id, u.email, u.name, m.role,
               EXISTS (SELECT 1 FROM area_members am JOIN dashboards x ON x.area_id = am.area_id WHERE x.id = $2 AND am.user_id = u.id) AS in_area,
@@ -916,26 +956,20 @@ export class Dashboards {
         ORDER BY lower(u.name), u.email`,
       [this.#who.teamId, d.id],
     );
-    return {
-      name: d.slug,
-      visibility: d.visibility,
-      edit_policy: d.edit_policy,
-      area: d.area_slug ? { id: d.area_slug, name: d.area_name } : null,
-      owner: d.owner_name,
-      members: members.map((m) => {
-        const facts: AccessFacts = { visibility: d.visibility, edit_policy: d.edit_policy, owner: m.user_id === d.owner_id, role: m.role, in_area: m.in_area, grant: m.grant };
-        return {
-          email: m.email,
-          name: m.name,
-          role: m.role,
-          owner: facts.owner,
-          in_area: m.in_area,
-          grant: m.grant,
-          sees: seesPublished(facts),
-          edits: edits(facts),
-        };
-      }),
-    };
+    return members.map((m) => {
+      const facts: AccessFacts = { visibility: d.visibility, edit_policy: d.edit_policy, owner: m.user_id === d.owner_id, role: m.role, in_area: m.in_area, grant: m.grant };
+      return {
+        user_id: m.user_id,
+        email: m.email,
+        name: m.name,
+        role: m.role,
+        owner: facts.owner,
+        in_area: m.in_area,
+        grant: m.grant,
+        sees: seesPublished(facts),
+        edits: edits(facts),
+      };
+    });
   }
 
   /**

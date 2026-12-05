@@ -17,6 +17,8 @@ import {
   resetPassword,
 } from '../access.js';
 import { Dashboards, type VersionRef, type Visibility } from '../dashboards/service.js';
+import type { Principal } from '../auth.js';
+import { Schedules } from '../schedules/service.js';
 import { resetMail, trySend, type Mailer } from '../mail.js';
 import { openSession, readSession, SESSION_COOKIE, signIn, signOut, switchTeam, type Session } from '../sessions.js';
 import { clientAddress } from '../limiter.js';
@@ -804,6 +806,82 @@ export function apiRoutes(root: Hono, services: McpServices, options: ApiOptions
         },
       });
       return c.json(done);
+    } catch (err) {
+      return fail(c, err);
+    }
+  });
+
+  // ---- scheduled delivery by email ----------------------------------------
+
+  const schedulesOf = (who: Principal) => new Schedules(services, who, options.mailer);
+  /** What a delivery says in the activity log: when it goes, to how many, with which filters. */
+  const scheduleDetails = (s: { frequency: string; weekday: number | null; month_day: number | null; hour: number; filters: unknown; recipients: unknown[]; paused: boolean }) => ({
+    frequency: s.frequency,
+    ...(s.weekday ? { weekday: s.weekday } : {}),
+    ...(s.month_day ? { month_day: s.month_day } : {}),
+    hour: s.hour,
+    filters: s.filters,
+    recipients: s.recipients.length,
+    paused: s.paused,
+  });
+  const scheduleAudit = async (who: Principal, action: string, target: string, details: Record<string, unknown>) =>
+    audit(db, { organizationId: who.organizationId, teamId: who.teamId, actorId: who.userId, action, target, details });
+
+  app.get('/api/dashboards/:name/schedules', async (c) => {
+    const ctx = withTeam(c);
+    if (ctx.error) return ctx.error;
+    try {
+      return c.json(await schedulesOf(ctx.session.principal!).forDashboard(c.req.param('name')));
+    } catch (err) {
+      return fail(c, err);
+    }
+  });
+
+  app.post('/api/dashboards/:name/schedules', async (c) => {
+    const ctx = withTeam(c);
+    if (ctx.error) return ctx.error;
+    const who = ctx.session.principal!;
+    try {
+      const created = await schedulesOf(who).create(c.req.param('name'), await body(c));
+      await scheduleAudit(who, 'schedule.create', created.dashboard, scheduleDetails(created));
+      return c.json(created, 201);
+    } catch (err) {
+      return fail(c, err);
+    }
+  });
+
+  app.put('/api/schedules/:id', async (c) => {
+    const ctx = withTeam(c);
+    if (ctx.error) return ctx.error;
+    const who = ctx.session.principal!;
+    try {
+      const changed = await schedulesOf(who).update(c.req.param('id'), await body(c));
+      await scheduleAudit(who, 'schedule.update', changed.dashboard, scheduleDetails(changed));
+      return c.json(changed);
+    } catch (err) {
+      return fail(c, err);
+    }
+  });
+
+  app.delete('/api/schedules/:id', async (c) => {
+    const ctx = withTeam(c);
+    if (ctx.error) return ctx.error;
+    const who = ctx.session.principal!;
+    try {
+      const removed = await schedulesOf(who).remove(c.req.param('id'));
+      await scheduleAudit(who, 'schedule.delete', removed.dashboard, {});
+      return c.json({ ok: true });
+    } catch (err) {
+      return fail(c, err);
+    }
+  });
+
+  /** Sends a delivery now, to the person asking only. */
+  app.post('/api/schedules/:id/test', async (c) => {
+    const ctx = withTeam(c);
+    if (ctx.error) return ctx.error;
+    try {
+      return c.json(await schedulesOf(ctx.session.principal!).test(c.req.param('id')));
     } catch (err) {
       return fail(c, err);
     }

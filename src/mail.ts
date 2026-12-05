@@ -7,6 +7,9 @@ export interface MailMessage {
   to: string;
   subject: string;
   text: string;
+  /** The same message laid out, for clients that show HTML; text stays for the others. */
+  html?: string;
+  attachments?: { filename: string; content: string; contentType: string }[];
 }
 
 export interface Mailer {
@@ -34,7 +37,14 @@ export function createSmtpMailer(options: { smtpUrl: string; from: string }): Ma
   const transport = createTransport(url.toString());
   return {
     async send(message) {
-      await transport.sendMail({ from: options.from, to: message.to, subject: message.subject, text: message.text });
+      await transport.sendMail({
+        from: options.from,
+        to: message.to,
+        subject: message.subject,
+        text: message.text,
+        ...(message.html ? { html: message.html } : {}),
+        ...(message.attachments?.length ? { attachments: message.attachments } : {}),
+      });
     },
   };
 }

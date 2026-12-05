@@ -228,6 +228,17 @@ export async function removeMember(db: Db, input: { team: string; email: string 
     await tx.query('DELETE FROM area_members WHERE user_id = $1 AND area_id IN (SELECT id FROM areas WHERE team_id = $2)', [userId, team.id]);
     // Access granted on the team's dashboards ends with membership: a person who comes back starts afresh.
     await tx.query('DELETE FROM dashboard_access WHERE user_id = $1 AND dashboard_id IN (SELECT id FROM dashboards WHERE team_id = $2)', [userId, team.id]);
+    // So do the team's emails to them; the deliveries they scheduled stop, as they read data as them.
+    await tx.query(
+      `DELETE FROM dashboard_schedule_recipients WHERE user_id = $1
+          AND schedule_id IN (SELECT s.id FROM dashboard_schedules s JOIN dashboards d ON d.id = s.dashboard_id WHERE d.team_id = $2)`,
+      [userId, team.id],
+    );
+    await tx.query(
+      `UPDATE dashboard_schedules SET paused = true, last_status = 'failed', last_error = 'owner_left'
+        WHERE created_by = $1 AND dashboard_id IN (SELECT id FROM dashboards WHERE team_id = $2)`,
+      [userId, team.id],
+    );
     await tx.query('UPDATE api_tokens SET revoked_at = now() WHERE user_id = $1 AND team_id = $2 AND revoked_at IS NULL', [userId, team.id]);
     await tx.query('UPDATE share_links SET revoked_at = now() WHERE created_by = $1 AND team_id = $2 AND revoked_at IS NULL', [userId, team.id]);
     await tx.query(

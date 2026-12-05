@@ -5,6 +5,7 @@ import { openRuntime } from './runtime.js';
 import { createSmtpMailer } from './mail.js';
 import { ensureInstallationAdmin } from './bootstrap.js';
 import { startHousekeeping } from './housekeeping.js';
+import { startSchedules } from './schedules/service.js';
 import { releaseProcessTurns } from './turns.js';
 
 loadDotEnv();
@@ -17,18 +18,19 @@ const startup = await ensureInstallationAdmin(runtime.db, {
   mailer,
   mail: { locale: config.locale, timeZone: config.timeZone },
 });
+const services = {
+  db: runtime.db,
+  pool: runtime.pool,
+  files: runtime.files,
+  results: runtime.results,
+  plugins: runtime.plugins,
+  timeZone: config.timeZone,
+  publicUrl: config.publicUrl,
+  currency: config.currency,
+  locale: config.locale,
+};
 const { app, close } = createApp(
-  {
-    db: runtime.db,
-    pool: runtime.pool,
-    files: runtime.files,
-    results: runtime.results,
-    plugins: runtime.plugins,
-    timeZone: config.timeZone,
-    publicUrl: config.publicUrl,
-    currency: config.currency,
-    locale: config.locale,
-  },
+  services,
   {
     host: config.host,
     locale: config.locale,
@@ -54,19 +56,26 @@ const server = serve({ fetch: app.fetch, hostname: config.host, port: config.por
       ? 'Dashboard results and query limits per connection: shared by every server process on this PostgreSQL'
       : 'Dashboard results and query limits per connection: kept in this process',
   );
-  console.log(config.mail ? `Email: sending through ${new URL(config.mail.smtpUrl).host}` : 'Email: off (invitation and reset links are shown to copy)');
+  console.log(
+    config.mail
+      ? `Email: sending through ${new URL(config.mail.smtpUrl).host}, with scheduled deliveries`
+      : 'Email: off (invitation and reset links are shown to copy; no scheduled deliveries)',
+  );
   for (const line of startup) console.log(line);
 });
 
 // Old sessions, used links, ended brakes, assistant turns a stopped process left
 // behind and old query logs are deleted now and once an hour.
 const sweep = startHousekeeping(runtime.db);
+// Scheduled deliveries whose time came are sent, checked every minute.
+const deliveries = mailer ? startSchedules(services, mailer) : undefined;
 
 let stopping = false;
 async function shutdown() {
   if (stopping) return;
   stopping = true;
   clearInterval(sweep);
+  if (deliveries) clearInterval(deliveries);
   // Whatever happens below, the process ends within 20 seconds.
   setTimeout(() => {
     console.error('Shutdown took too long; stopping now.');

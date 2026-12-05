@@ -215,7 +215,7 @@ The assumptions the assistant made (CRE-5) and the plan it explains before build
 | VIS-8 | Delete, duplicate, move between areas, archive and restore a dashboard. | Core | Done. An archived dashboard leaves the lists and cannot change; only an archived one can be deleted, by its owner or a team lead |
 | SHR-1 (new) | Share by link: a published report opens, read-only and with its filters, for someone outside the team or outside the platform. The link can expire, be revoked and ask for a password; each one is logged, and an organization can turn the feature off. | Core | Done. Queries run as the link's author; the page shows no dataset names, and data errors reach outsiders without server details |
 | SHR-2 (new) | Export a report as PDF and as an image, as it looks with the filters on screen. | Core | Done. The PDF goes through the browser's print dialog; the image uses the system's fonts |
-| SHR-3 (new) | Scheduled delivery: send a report by email on a schedule, as a link or a PDF, with relative filters such as "last week". | Later | Not started |
+| SHR-3 (new) | Scheduled delivery: send a report by email on a schedule, as a link or a PDF, with relative filters such as "last week". | Later | Partial. Every day, Monday to Friday, weekly or monthly at an hour of the team's time zone, with relative periods. The email carries the key figures with their change, a link that opens the dashboard with the same filters and, if chosen, the data as CSV. It goes to members who can see the published version and reads the data as whoever scheduled it. No PDF yet, and nobody outside the team |
 | SHR-4 (new) | Embed a report in another site. | Later | Not started |
 | SHR-5 (new) | Alerts when a figure crosses a threshold, and reconciliation checks. | Later | Not started |
 | VIS-2 | **Area** dashboard (only the area's members). | Support | Done. Published for its area, it is seen by the area's members and the team's leads; the area's editors edit it |
@@ -303,7 +303,7 @@ Core requirements, by step of the loop:
 | Sign-in and tokens | 2 | 0 | 0 |
 | **Core, total (61)** | **56** | **4** | **1** |
 
-Around the core: 31 of the 33 support requirements are done; the two that are not are about sharing between teams (VIS-5, VIS-6). Of the 38 later requirements, 4 are partly covered and the rest are not started.
+Around the core: 31 of the 33 support requirements are done; the two that are not are about sharing between teams (VIS-5, VIS-6). Of the 38 later requirements, 2 are done (FUE-9, IA-10), 5 are partly covered and the rest are not started.
 
 So the loop from creating a report to delivering it is built, and a first report no longer needs a database: a file or the sample data is enough. What is left in the core is the open source basics and a few parts of the page.
 
@@ -328,7 +328,7 @@ In this order. Each item closes a gap in the core.
 5. **Open source basics** (OSS-1): license, contribution guide and public repository are done; the name is still the owner's decision.
 6. **Components from real reports** (CMP-6): add the ones that actual reports ask for, starting with combo charts, sparklines, progress toward a goal and pivot tables.
 
-After the core, in the order they are most likely to matter: scheduled delivery (SHR-3), the dashboard screenshot for the assistant (IA-9), design systems (TAB-16), sharing between teams (VIS-5, VIS-6), SSO (AUT-3), custom components and the plugin kit (CMP-7, CMP-8), and application connectors over MCP (MCP-2 to MCP-10).
+After the core, in the order they are most likely to matter: a PDF in scheduled deliveries (SHR-3), the dashboard screenshot for the assistant (IA-9), design systems (TAB-16), sharing between teams (VIS-5, VIS-6), SSO (AUT-3), custom components and the plugin kit (CMP-7, CMP-8), and application connectors over MCP (MCP-2 to MCP-10).
 
 What has been delivered so far is described in the README: the MCP server and the data layer, the page format with its components and plugins, administration, the Docker installation, the assistant next to the dashboard, the creation wizard, editing by selecting and touching, version history, the analysis assistant, guides, certified datasets, the audit log, and the regional and currency settings.
 
