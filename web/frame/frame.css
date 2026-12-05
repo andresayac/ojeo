@@ -183,6 +183,17 @@ td.pt-loop-more { padding-top: 8px; }
 .swatch { display: inline-block; width: 10px; height: 10px; border-radius: 3px; }
 details > summary { cursor: pointer; font-weight: 600; }
 details[open] > summary { margin-bottom: 8px; }
+/* Accordion: <div class="accordion"><details><summary>…</summary>…</details>…</div>, panels joined by rules. */
+.accordion { border-top: 1px solid var(--line); }
+.accordion > details { border-bottom: 1px solid var(--line); padding: 0 2px; }
+.accordion > details > summary { padding: 10px 0; list-style-position: inside; }
+.accordion > details[open] > summary { margin-bottom: 0; }
+.accordion > details > :not(summary) { margin-top: 0; }
+.accordion > details[open] { padding-bottom: 12px; }
+/* Divider: <hr>, or <div class="divider">A section</div> with its words at the left of the rule. */
+hr { border: 0; border-top: 1px solid var(--line); margin: 16px 0; }
+.divider { display: flex; align-items: center; gap: 12px; margin: 16px 0; color: var(--muted); font-size: 12px; font-weight: 600; letter-spacing: 0.02em; text-transform: uppercase; }
+.divider::after { content: ''; flex: 1; border-top: 1px solid var(--line); }
 .table tr.total td { font-weight: 600; border-top: 2px solid var(--line); }
 .nowrap { white-space: nowrap; }
 
@@ -241,6 +252,34 @@ details[open] > summary { margin-bottom: 8px; }
 .pt-pivot .pt-pivot-total { font-weight: 600; }
 .pt-pivot td.pt-pivot-total, .pt-pivot th.pt-pivot-total { border-left: 1px solid var(--line); }
 .pt-pivot tfoot th, .pt-pivot tfoot td { font-weight: 600; border-top: 1px solid var(--ink); border-bottom: 0; }
+
+/* Bars in table cells: the value with a bar as long as it against the column's largest. */
+.pt-bar-cell { display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
+.pt-cell-bar { flex: 1 1 56px; max-width: 120px; min-width: 40px; height: 8px; border-radius: 2px; background: var(--sunken); overflow: hidden; display: flex; justify-content: flex-start; }
+.pt-cell-bar > span { display: block; height: 100%; border-radius: 2px; background: var(--accent); }
+.pt-cell-bar.neg > span { background: var(--bad); }
+.pt-bar-value { white-space: nowrap; }
+/* Status lights: a shape and a word (its title and label) for each state, not only a colour. */
+.pt-light { display: inline-block; width: 1.1em; margin-right: 4px; font-size: 11px; text-align: center; cursor: help; }
+.pt-light.good { color: var(--good); }
+.pt-light.warn { color: var(--warn); }
+.pt-light.bad { color: var(--bad); }
+/* Subtotals of a pivot table: their own weight, a light ground. */
+.pt-pivot tr.pt-pivot-subtotal th, .pt-pivot tr.pt-pivot-subtotal td { font-weight: 600; background: var(--sunken); }
+
+/* Profile cards: initials in a circle, the name, a line under it, facts with their labels. */
+.pt-profiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 12px; }
+.pt-profile { border: 1px solid var(--line); border-radius: 8px; background: var(--surface); padding: 14px; display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.pt-profile-head { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.pt-avatar { flex: none; width: 38px; height: 38px; border-radius: 50%; display: grid; place-items: center; background: var(--accent-soft); color: var(--accent); font-weight: 600; font-size: 14px; }
+.pt-profile-who { min-width: 0; }
+.pt-profile-name { font-weight: 600; overflow-wrap: anywhere; }
+.pt-profile-sub { color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
+.pt-profile-fields { margin: 0; display: flex; flex-direction: column; gap: 6px; }
+.pt-profile-fields > div { display: flex; justify-content: space-between; gap: 12px; font-size: 13px; border-top: 1px solid var(--line); padding-top: 6px; }
+.pt-profile-fields dt { color: var(--muted); }
+.pt-profile-fields dd { margin: 0; text-align: right; overflow-wrap: anywhere; }
+.pt-profile-fields dd.num { font-variant-numeric: tabular-nums; }
 
 /* Switch between measures, and text buttons */
 .pt-switch { display: inline-flex; gap: 2px; padding: 2px; margin-bottom: 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); }

@@ -1,8 +1,8 @@
 {
   "name": "core",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "title": "Core components",
-  "description": "Key figures and trends, bar, line and combined charts, progress toward goals, tables, pivot tables and hierarchical breakdowns. Built in and available to every team.",
+  "description": "Key figures and trends, bar, line and combined charts, progress toward goals, tables with bars and status lights, pivot tables with subtotals, hierarchical breakdowns, treemaps, flows between stages, scatter charts, histograms, heat maps, calendars, timelines per person and profile cards. Built in and available to every team.",
   "entry": "index.js",
   "components": [
     {
@@ -97,7 +97,7 @@
     {
       "tag": "pt-bar-chart",
       "title": "Bar chart",
-      "description": "Compares values across categories. One bar per row; several y columns make grouped (or stacked) bars. Horizontal bars suit long category names and rankings.",
+      "description": "Compares values across categories. One bar per row; several y columns make grouped (or stacked) bars. Horizontal bars suit long category names and rankings. percent stacks them as shares of each category (100 %).",
       "attributes": {
         "data": {
           "type": "data",
@@ -133,6 +133,11 @@
           "type": "boolean",
           "default": false,
           "description": "Stack the series instead of grouping them."
+        },
+        "percent": {
+          "type": "boolean",
+          "default": false,
+          "description": "With several y columns: each category as 100 %, its bars stacked as shares of it (the tooltip also gives each amount). For how a whole splits, such as channels within each month."
         },
         "sort": {
           "type": "enum",
@@ -278,6 +283,15 @@
           "type": "columns",
           "of": "data",
           "description": "Columns shown as small labels."
+        },
+        "bars": {
+          "type": "columns",
+          "of": "data",
+          "description": "Numeric columns that get a bar next to each value, as long as the value against the largest shown: to compare rows at a glance."
+        },
+        "lights": {
+          "type": "string",
+          "description": "Status lights by thresholds, as column:better:good:warn, comma separated. better is up (higher is better: good from the first number, warn from the second) or down (lower is better: good up to the first, warn up to the second); anything else is bad. Each status has a shape and a word, not only a colour. E.g. \"margin:up:0.3:0.15, cpl:down:20:35\"."
         },
         "highlight": {
           "type": "condition",
@@ -657,6 +671,11 @@
           "default": true,
           "description": "Show a total column and a total row."
         },
+        "subtotals": {
+          "type": "boolean",
+          "default": false,
+          "description": "With two or more row columns: the rows of each value of the first column together, followed by a subtotal row."
+        },
         "heat": {
           "type": "boolean",
           "default": false,
@@ -685,6 +704,454 @@
         }
       },
       "example": "<pt-pivot data=\"revenue_by_month\" rows=\"region\" columns=\"month\" value=\"revenue\" format=\"money0\" sort=\"total\" heat title=\"Revenue by region and month\"></pt-pivot>"
+    },
+    {
+      "tag": "pt-treemap",
+      "title": "Treemap",
+      "description": "How a total splits: one rectangle per group, its area its share. With parent, groups nest in their parent (category > product). For many parts, where bars would be too many; only positive values have an area.",
+      "attributes": {
+        "data": {
+          "type": "data",
+          "required": true,
+          "description": "Data source, one row per group (or per group and parent)."
+        },
+        "group": {
+          "type": "column",
+          "of": "data",
+          "required": true,
+          "description": "Column with the name of each rectangle."
+        },
+        "value": {
+          "type": "column",
+          "of": "data",
+          "required": true,
+          "description": "Column with the amount: the area. Rows of the same group add up."
+        },
+        "parent": {
+          "type": "column",
+          "of": "data",
+          "description": "Column with the larger group each one belongs to: a second level."
+        },
+        "format": {
+          "type": "format",
+          "description": "How to show the amounts."
+        },
+        "limit": {
+          "type": "number",
+          "default": 30,
+          "min": 2,
+          "max": 200,
+          "description": "Rectangles at most (per parent); the smallest go together into \"Other\"."
+        },
+        "title": {
+          "type": "string",
+          "description": "Chart title."
+        },
+        "height": {
+          "type": "number",
+          "default": 280,
+          "min": 160,
+          "max": 800,
+          "description": "Height in pixels."
+        }
+      },
+      "example": "<pt-treemap data=\"sales_by_product\" parent=\"category\" group=\"product\" value=\"revenue\" format=\"money0\" title=\"Revenue by product\"></pt-treemap>"
+    },
+    {
+      "tag": "pt-sankey",
+      "title": "Flow between stages",
+      "description": "How volume flows from one stage to the next (lead source to status to outcome), as bands as wide as each flow. One row per flow: from, to and how much. Stages must not flow back to an earlier one.",
+      "attributes": {
+        "data": {
+          "type": "data",
+          "required": true,
+          "description": "Data source, one row per flow."
+        },
+        "from": {
+          "type": "column",
+          "of": "data",
+          "required": true,
+          "description": "Column with the stage the flow leaves."
+        },
+        "to": {
+          "type": "column",
+          "of": "data",
+          "required": true,
+          "description": "Column with the stage it reaches. Name stages so each appears once (e.g. \"Status: lost\")."
+        },
+        "value": {
+          "type": "column",
+          "of": "data",
+          "required": true,
+          "description": "Column with how much flows."
+        },
+        "format": {
+          "type": "format",
+          "description": "How to show the amounts."
+        },
+        "title": {
+          "type": "string",
+          "description": "Chart title."
+        },
+        "height": {
+          "type": "number",
+          "default": 320,
+          "min": 160,
+          "max": 800,
+          "description": "Height in pixels."
+        }
+      },
+      "example": "<pt-sankey data=\"lead_flows\" from=\"source\" to=\"target\" value=\"leads\" title=\"From source to outcome\" height=\"360\"></pt-sankey>"
+    },
+    {
+      "tag": "pt-scatter",
+      "title": "Scatter chart",
+      "description": "How two measures relate, one point per row (spend against sales per campaign). size makes bubbles; series colours points by group.",
+      "attributes": {
+        "data": {
+          "type": "data",
+          "required": true,
+          "description": "Data source, one row per point."
+        },
+        "x": {
+          "type": "column",
+          "of": "data",
+          "required": true,
+          "description": "Numeric column on the horizontal axis."
+        },
+        "y": {
+          "type": "column",
+          "of": "data",
+          "required": true,
+          "description": "Numeric column on the vertical axis."
+        },
+        "label": {
+          "type": "column",
+          "of": "data",
+          "description": "Column naming each point, shown on hover."
+        },
+        "series": {
+          "type": "column",
+          "of": "data",
+          "description": "Column whose values colour the points, with a legend (eight at most; the rest together)."
+        },
+        "size": {
+          "type": "column",
+          "of": "data",
+          "description": "Numeric column for the size of each point (bubbles)."
+        },
+        "format": {
+          "type": "format",
+          "description": "How to show y."
+        },
+        "x-format": {
+          "type": "format",
+          "description": "How to show x. Default: format."
+        },
+        "size-format": {
+          "type": "format",
+          "description": "How to show size on hover."
+        },
+        "x-label": {
+          "type": "string",
+          "description": "Name of the horizontal axis. Default: the column."
+        },
+        "y-label": {
+          "type": "string",
+          "description": "Name of the vertical axis. Default: the column."
+        },
+        "size-label": {
+          "type": "string",
+          "description": "Name of size on hover."
+        },
+        "title": {
+          "type": "string",
+          "description": "Chart title."
+        },
+        "height": {
+          "type": "number",
+          "default": 320,
+          "min": 160,
+          "max": 800,
+          "description": "Height in pixels."
+        }
+      },
+      "example": "<pt-scatter data=\"campaigns\" x=\"spend\" y=\"sales\" label=\"campaign\" size=\"leads\" x-format=\"money0\" format=\"int\" x-label=\"Spend\" y-label=\"Sales\"></pt-scatter>"
+    },
+    {
+      "tag": "pt-histogram",
+      "title": "Histogram",
+      "description": "How values are spread: rows counted in ranges of equal width (order amounts, days to close, call minutes). One row per item, not aggregated.",
+      "attributes": {
+        "data": {
+          "type": "data",
+          "required": true,
+          "description": "Data source, one row per item."
+        },
+        "value": {
+          "type": "column",
+          "of": "data",
+          "required": true,
+          "description": "Numeric column whose values are counted."
+        },
+        "bins": {
+          "type": "number",
+          "min": 2,
+          "max": 60,
+          "description": "How many ranges, about (they get round widths). Default: by the number of rows, 5 to 30."
+        },
+        "format": {
+          "type": "format",
+          "description": "How to show the ends of each range."
+        },
+        "label": {
+          "type": "string",
+          "description": "Name of what is counted, under the axis. Default: the column."
+        },
+        "title": {
+          "type": "string",
+          "description": "Chart title."
+        },
+        "height": {
+          "type": "number",
+          "default": 280,
+          "min": 160,
+          "max": 800,
+          "description": "Height in pixels."
+        }
+      },
+      "example": "<pt-histogram data=\"orders\" value=\"amount\" format=\"money0\" label=\"Order amount\" title=\"Orders by amount\"></pt-histogram>"
+    },
+    {
+      "tag": "pt-heatmap",
+      "title": "Heat map",
+      "description": "A grid of two categories (weekday by hour, region by month) with each cell shaded by its value; few cells also show their number. Good to find when or where something peaks.",
+      "attributes": {
+        "data": {
+          "type": "data",
+          "required": true,
+          "description": "Data source, one row per cell (rows of the same cell are combined)."
+        },
+        "x": {
+          "type": "column",
+          "of": "data",
+          "required": true,
+          "description": "Column with the columns of the grid. Dates and numbers are put in order."
+        },
+        "y": {
+          "type": "column",
+          "of": "data",
+          "required": true,
+          "description": "Column with the rows of the grid."
+        },
+        "value": {
+          "type": "column",
+          "of": "data",
+          "required": true,
+          "description": "Column with the value of each cell."
+        },
+        "aggregate": {
+          "type": "enum",
+          "values": [
+            "sum",
+            "avg",
+            "min",
+            "max",
+            "count",
+            "first",
+            "last"
+          ],
+          "default": "sum",
+          "description": "How rows of the same cell combine."
+        },
+        "format": {
+          "type": "format",
+          "description": "How to show the values."
+        },
+        "max-x": {
+          "type": "number",
+          "default": 60,
+          "min": 1,
+          "max": 100,
+          "description": "Grid columns at most."
+        },
+        "max-y": {
+          "type": "number",
+          "default": 40,
+          "min": 1,
+          "max": 100,
+          "description": "Grid rows at most."
+        },
+        "title": {
+          "type": "string",
+          "description": "Chart title."
+        },
+        "height": {
+          "type": "number",
+          "min": 160,
+          "max": 1200,
+          "description": "Height in pixels. Default: by the number of rows."
+        }
+      },
+      "example": "<pt-heatmap data=\"calls_by_hour\" x=\"hour\" y=\"weekday\" value=\"calls\" format=\"int\" title=\"Calls by weekday and hour\"></pt-heatmap>"
+    },
+    {
+      "tag": "pt-calendar",
+      "title": "Calendar",
+      "description": "Days of the year as a calendar, each shaded by its value (orders per day, absences): weekly and seasonal rhythms at a glance. Shows up to the last 53 weeks of the data.",
+      "attributes": {
+        "data": {
+          "type": "data",
+          "required": true,
+          "description": "Data source, one row per day (rows of the same day are combined)."
+        },
+        "date": {
+          "type": "column",
+          "of": "data",
+          "required": true,
+          "description": "Column with the date (YYYY-MM-DD) or date and time."
+        },
+        "value": {
+          "type": "column",
+          "of": "data",
+          "required": true,
+          "description": "Column with the value of each day."
+        },
+        "aggregate": {
+          "type": "enum",
+          "values": [
+            "sum",
+            "avg",
+            "min",
+            "max",
+            "count",
+            "first",
+            "last"
+          ],
+          "default": "sum",
+          "description": "How rows of the same day combine."
+        },
+        "format": {
+          "type": "format",
+          "description": "How to show the values."
+        },
+        "title": {
+          "type": "string",
+          "description": "Chart title."
+        },
+        "height": {
+          "type": "number",
+          "min": 140,
+          "max": 600,
+          "description": "Height in pixels. Default: 210."
+        }
+      },
+      "example": "<pt-calendar data=\"orders_by_day\" date=\"day\" value=\"orders\" format=\"int\" title=\"Orders per day\"></pt-calendar>"
+    },
+    {
+      "tag": "pt-timeline",
+      "title": "Timeline per person",
+      "description": "What each person (or team, machine, room) did when: one lane each, a bar from start to end per task, shift or absence, coloured by status. For schedules and workloads.",
+      "attributes": {
+        "data": {
+          "type": "data",
+          "required": true,
+          "description": "Data source, one row per task or shift."
+        },
+        "person": {
+          "type": "column",
+          "of": "data",
+          "required": true,
+          "description": "Column with whose lane it goes in."
+        },
+        "start": {
+          "type": "column",
+          "of": "data",
+          "required": true,
+          "description": "Column with when it starts (date or date and time)."
+        },
+        "end": {
+          "type": "column",
+          "of": "data",
+          "description": "Column with when it ends. Without it, each row is a moment."
+        },
+        "label": {
+          "type": "column",
+          "of": "data",
+          "description": "Column with what it is (task, client), shown on hover."
+        },
+        "status": {
+          "type": "column",
+          "of": "data",
+          "description": "Column whose values colour the bars, with a legend (eight at most)."
+        },
+        "max-people": {
+          "type": "number",
+          "default": 40,
+          "min": 1,
+          "max": 100,
+          "description": "Lanes at most, in the order people first appear."
+        },
+        "title": {
+          "type": "string",
+          "description": "Chart title."
+        },
+        "height": {
+          "type": "number",
+          "min": 160,
+          "max": 1600,
+          "description": "Height in pixels. Default: by the number of lanes."
+        }
+      },
+      "example": "<pt-timeline data=\"visits\" person=\"technician\" start=\"starts_at\" end=\"ends_at\" label=\"client\" status=\"status\" title=\"Visits this week\"></pt-timeline>"
+    },
+    {
+      "tag": "pt-profile",
+      "title": "Profile cards",
+      "description": "One card per row for a person, client or store: its initials in a circle, its name, a line under it and a few facts with their labels. For a team, top clients or a store sheet; keep personal data out (no phones or emails).",
+      "attributes": {
+        "data": {
+          "type": "data",
+          "required": true,
+          "description": "Data source, one row per card."
+        },
+        "name": {
+          "type": "column",
+          "of": "data",
+          "required": true,
+          "description": "Column with the name on each card."
+        },
+        "subtitle": {
+          "type": "column",
+          "of": "data",
+          "description": "Column with the line under the name (role, city, segment)."
+        },
+        "fields": {
+          "type": "columns",
+          "of": "data",
+          "description": "Columns shown as facts on each card, comma separated."
+        },
+        "headers": {
+          "type": "string",
+          "description": "Labels of the fields, in the same order, comma separated. Default: the column names."
+        },
+        "formats": {
+          "type": "string",
+          "description": "Formats of the fields as column:format pairs, e.g. \"revenue:money0, conversion:ratio\"."
+        },
+        "limit": {
+          "type": "number",
+          "default": 12,
+          "min": 1,
+          "max": 60,
+          "description": "Cards at most, in the order of the rows."
+        },
+        "title": {
+          "type": "string",
+          "description": "Title above the cards."
+        }
+      },
+      "example": "<pt-profile data=\"top_agents\" name=\"agent\" subtitle=\"team\" fields=\"sales, conversion\" headers=\"Sales, Conversion\" formats=\"conversion:ratio\" limit=\"6\"></pt-profile>"
     }
   ]
 }

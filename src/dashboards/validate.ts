@@ -52,10 +52,17 @@ export const DashboardDocSchema = z.object({
           label: z.string().max(60).optional(),
           tabs: z.array(NAME).max(8).optional().describe('Tabs that show this filter. Default: all.'),
           options: z.object({
-            data: NAME.describe('Data source whose rows are the choices.'),
+            data: NAME.describe('Data source whose rows are the choices. It may read other filters: its choices then follow them.'),
             column: z.string().max(200).describe('Column with the value of each choice.'),
             count: z.string().max(200).optional().describe('Column with a number shown next to each choice.'),
           }),
+        }),
+        z.object({
+          name: NAME,
+          type: z.literal('search'),
+          label: z.string().max(60).optional(),
+          placeholder: z.string().max(80).optional().describe('Hint inside the empty box, e.g. "Name or order number".'),
+          tabs: z.array(NAME).max(8).optional().describe('Tabs that show this filter. Default: all.'),
         }),
       ]),
     )
@@ -179,7 +186,7 @@ class Checker {
   readonly warnings: string[] = [];
   readonly blocks: string[] = [];
   readonly sources = new Map<string, string[]>();
-  readonly filters = new Map<string, 'date_range' | 'list'>();
+  readonly filters = new Map<string, FilterKind>();
   /** drill name -> the inputs a click may set */
   readonly drills = new Map<string, string[]>();
   readonly tabs = new Set<string>();
@@ -206,8 +213,8 @@ class Checker {
       const [filter, field] = rest;
       if (!filter || !this.filters.has(filter)) {
         this.error(where, `"filters.${q(filter ?? '')}" is not a declared filter. Declared: ${[...this.filters.keys()].join(', ') || 'none'}.`);
-      } else if (this.filters.get(filter) === 'list') {
-        this.error(where, `"filters.${filter}" is a list filter: its selection feeds dataset parameters and cannot be shown with a binding.`);
+      } else if (this.filters.get(filter) === 'list' || this.filters.get(filter) === 'search') {
+        this.error(where, `"filters.${filter}" is a ${this.filters.get(filter)} filter: its value feeds dataset parameters and cannot be shown with a binding.`);
       } else if (!field || !FILTER_FIELDS.has(field) || rest.length !== 2) {
         this.error(where, `Use filters.${filter}.from, .to, .previous_from, .previous_to or .preset.`);
       }
@@ -404,12 +411,14 @@ class Checker {
         const m = PARAM_FILTER_REF.exec(value);
         const filter = q(m?.[1] ?? '');
         const kind = m ? this.filters.get(m[1]!) : undefined;
-        if (!m) this.error(where, `Parameter "${param}": bind a date range as "{{filters.NAME.from}}" / "{{filters.NAME.to}}" (or .previous_from / .previous_to) and a list filter as "{{filters.NAME}}".`);
+        if (!m) this.error(where, `Parameter "${param}": bind a date range as "{{filters.NAME.from}}" / "{{filters.NAME.to}}" (or .previous_from / .previous_to), and a list or search filter as "{{filters.NAME}}".`);
         else if (!kind) this.error(where, `Parameter "${param}" uses filter "${filter}", which is not declared in "filters".`);
         else if (kind === 'date_range' && !m[2]) this.error(where, `Parameter "${param}": "${filter}" is a date range; use {{filters.${filter}.from}} or {{filters.${filter}.to}}.`);
         else if (kind === 'date_range' && def.type !== 'date' && def.type !== 'datetime') this.error(where, `Parameter "${param}" is ${def.type}; a date range filter can only feed date parameters.`);
         else if (kind === 'list' && m[2]) this.error(where, `Parameter "${param}": "${filter}" is a list filter; bind it as {{filters.${filter}}}.`);
         else if (kind === 'list' && def.type !== 'string[]') this.error(where, `Parameter "${param}" is ${def.type}; a list filter feeds string[] parameters (Array(String) in the SQL).`);
+        else if (kind === 'search' && m[2]) this.error(where, `Parameter "${param}": "${filter}" is a search filter; bind it as {{filters.${filter}}}.`);
+        else if (kind === 'search' && def.type !== 'string') this.error(where, `Parameter "${param}" is ${def.type}; a search filter feeds string parameters (String in the SQL), '' when nothing is searched.`);
         continue;
       }
       try {
@@ -707,6 +716,9 @@ export function validateDashboard(input: unknown, ctx: ValidationContext): Valid
       if (!columns.includes(col)) c.error(`filters.${f.name}`, `Column "${q(col)}" is not in data source "${f.options.data}". Columns: ${columns.join(', ')}.`);
     }
   }
+  // Filters whose choices follow each other in a circle have no order to be chosen in.
+  const loop = dependencyLoop(filterDependencies(doc));
+  if (loop) c.error('filters', `The choices of ${loop.map((n) => `"${n}"`).join(' and ')} follow each other in a circle: one of them must not read the other in its options' data source.`);
 
   c.checkPage();
   if (!c.blocks.length && !c.errors.length) c.error('html', 'Add at least one block: <section data-block="Name">…</section>.');
@@ -721,6 +733,87 @@ export function validateDashboard(input: unknown, ctx: ValidationContext): Valid
   }
 
   return { ok: c.errors.length === 0, errors: c.errors, warnings: c.warnings, blocks: c.blocks, doc };
+}
+
+/** What a filter is: a period, a list of choices, or a text to search. */
+export type FilterKind = 'date_range' | 'list' | 'search';
+
+/** The filters a data source's parameters read. */
+function filtersRead(params: Record<string, unknown> | undefined): string[] {
+  const out = new Set<string>();
+  for (const value of Object.values(params ?? {})) {
+    const m = typeof value === 'string' ? PARAM_FILTER_REF.exec(value) : null;
+    if (m) out.add(m[1]!);
+  }
+  return [...out];
+}
+
+/**
+ * Dependent filters: for each list filter whose choices come from a data
+ * source that reads other filters, those filters (any kind). A city filter
+ * whose choices are the cities of the chosen countries follows the country
+ * filter. A source that reads its own filter does not count.
+ */
+export function filterDependencies(doc: Pick<DashboardDoc, 'filters' | 'data'>): Map<string, string[]> {
+  const declared = new Set((doc.filters ?? []).map((f) => f.name));
+  const out = new Map<string, string[]>();
+  for (const f of doc.filters ?? []) {
+    if (f.type !== 'list') continue;
+    const entry = doc.data && Object.hasOwn(doc.data, f.options.data) ? doc.data[f.options.data] : undefined;
+    const read = filtersRead(entry?.params).filter((n) => n !== f.name && declared.has(n));
+    if (read.length) out.set(f.name, read);
+  }
+  return out;
+}
+
+/** Two or more filters that follow each other in a circle, or null. */
+function dependencyLoop(deps: Map<string, string[]>): string[] | null {
+  const state = new Map<string, 'visiting' | 'done'>();
+  const path: string[] = [];
+  const visit = (name: string): string[] | null => {
+    if (state.get(name) === 'done') return null;
+    if (state.get(name) === 'visiting') return path.slice(path.indexOf(name));
+    state.set(name, 'visiting');
+    path.push(name);
+    for (const next of deps.get(name) ?? []) {
+      const found = visit(next);
+      if (found) return found;
+    }
+    path.pop();
+    state.set(name, 'done');
+    return null;
+  };
+  for (const name of deps.keys()) {
+    const found = visit(name);
+    if (found) return found;
+  }
+  return null;
+}
+
+/**
+ * The list filters that follow another list or a search, each after the
+ * filters it follows: the order their choices are read in, so a choice left
+ * over from a country no longer chosen is dropped before the cities of the
+ * next level are read. A list whose choices only follow the period (the
+ * brands with sales in it) keeps what is chosen: a brand without sales in a
+ * period shows no data, not every brand's.
+ */
+export function dependentFilters(doc: Pick<DashboardDoc, 'filters' | 'data'>) {
+  const byName = new Map((doc.filters ?? []).map((f) => [f.name, f]));
+  const structural = (p: string) => byName.get(p)?.type === 'list' || byName.get(p)?.type === 'search';
+  const deps = new Map([...filterDependencies(doc)].filter(([, parents]) => parents.some(structural)));
+  const out: Extract<NonNullable<DashboardDoc['filters']>[number], { type: 'list' }>[] = [];
+  const placed = new Set<string>();
+  const place = (name: string, seen: Set<string>) => {
+    if (placed.has(name) || seen.has(name)) return;
+    seen.add(name);
+    for (const parent of deps.get(name) ?? []) place(parent, seen);
+    const f = byName.get(name);
+    placed.add(name);
+    if (f?.type === 'list' && deps.has(name)) out.push(f);
+  };
+  for (const name of deps.keys()) place(name, new Set());
+  return out;
 }
 
 /** Splits a page into its top-level blocks, keeping the exact source of each. */

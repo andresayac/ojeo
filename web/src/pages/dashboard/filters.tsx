@@ -1,5 +1,5 @@
-import { useMemo, useRef } from 'react';
-import { RefreshCw } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { RefreshCw, Search } from 'lucide-react';
 import type { DashboardData, DashboardFilter, FilterValues } from '../../api';
 import { t, type MessageKey } from '../../i18n';
 import { Icon } from '../../ui';
@@ -10,6 +10,30 @@ const PRESETS = ['today', 'yesterday', 'last_7_days', 'last_30_days', 'this_mont
 
 type DateFilter = Extract<DashboardFilter, { type: 'date_range' }>;
 type ListFilterDef = Extract<DashboardFilter, { type: 'list' }>;
+type SearchFilterDef = Extract<DashboardFilter, { type: 'search' }>;
+
+/** How long a search waits for typing to pause before asking for data. */
+const SEARCH_DELAY = 400;
+
+/**
+ * The filters that follow a changed one, and those that follow them: their
+ * choices were read for the old value, so they are cleared with it.
+ */
+export function followers(changed: string[], deps: Record<string, string[]> | undefined): Set<string> {
+  const out = new Set<string>();
+  if (!deps) return out;
+  const queue = [...changed];
+  while (queue.length) {
+    const name = queue.shift()!;
+    for (const [child, parents] of Object.entries(deps)) {
+      if (parents.includes(name) && !out.has(child)) {
+        out.add(child);
+        queue.push(child);
+      }
+    }
+  }
+  return out;
+}
 
 const one = (v: string | string[] | undefined) => (Array.isArray(v) ? v[0] : v);
 const many = (v: string | string[] | undefined) => (Array.isArray(v) ? v : v ? [v] : []);
@@ -43,9 +67,12 @@ export function ListFilter(props: {
   data: DashboardData | null;
   locale: string;
   onChange: (next: FilterValues) => void;
+  follows?: boolean | undefined;
 }) {
   const { filter, values, data, locale, onChange } = props;
   const selected = many(values[filter.name]);
+  /** Its choices follow other filters: a choice made earlier may no longer be one. */
+  const follows = props.follows ?? false;
   // Choices seen while nothing was selected, so they stay visible after choosing one
   // (the source may be filtered by this same filter, and then shows only what is chosen).
   const remembered = useRef<{ value: string; count?: number }[]>([]);
@@ -63,11 +90,15 @@ export function ListFilter(props: {
       seen.set(key, n === undefined || Number.isNaN(n) ? seen.get(key) : (seen.get(key) ?? 0) + n);
     }
     read = [...seen.entries()].map(([value, count]) => (count === undefined ? { value } : { value, count }));
-    if (selected.length === 0) remembered.current = read;
+    // Choices that follow other filters change with them: what was seen before is not kept.
+    if (selected.length === 0 || follows) remembered.current = read;
   }
   // A page opened with a choice made (from a link, a restored tab) has not seen the whole list yet: it shows what
   // the data has now, and whatever is chosen is always there to be unchosen.
   const known = remembered.current.length ? remembered.current : read;
+  // A choice no longer among them (the country it was in is no longer chosen) is left out by the server.
+  const complete = Boolean(source && !('error' in source) && !source.truncated);
+  const stale = (value: string) => follows && complete && !read.some((o) => o.value === value);
   const choices = [...known, ...selected.filter((v) => !known.some((o) => o.value === v)).map((value) => ({ value }))];
   const fmt = new Intl.NumberFormat(locale);
   const toggle = (value: string) => {
@@ -97,8 +128,9 @@ export function ListFilter(props: {
           <button
             key={o.value}
             type="button"
-            className={`chip-btn${selected.includes(o.value) ? ' on' : ''}`}
+            className={`chip-btn${selected.includes(o.value) ? ' on' : ''}${stale(o.value) ? ' stale' : ''}`}
             aria-pressed={selected.includes(o.value)}
+            title={stale(o.value) ? t('filter.stale') : undefined}
             onClick={() => toggle(o.value)}
           >
             {o.value}
@@ -106,6 +138,47 @@ export function ListFilter(props: {
           </button>
         ))}
       </div>
+    </div>
+  );
+}
+
+/** A box to search the data: what is typed goes to the datasets once typing pauses. */
+export function SearchFilter(props: { filter: SearchFilterDef; values: FilterValues; onChange: (next: FilterValues) => void }) {
+  const { filter, values, onChange } = props;
+  const current = one(values[filter.name]) ?? '';
+  const [text, setText] = useState(current);
+  const latest = useRef({ values, onChange });
+  latest.current = { values, onChange };
+  // Cleared or set from outside (a filter it follows, a link): the box shows it.
+  const sent = useRef(current);
+  useEffect(() => {
+    if (current !== sent.current) {
+      sent.current = current;
+      setText(current);
+    }
+  }, [current]);
+  useEffect(() => {
+    const value = text.trim();
+    if (value === sent.current) return;
+    const timer = setTimeout(() => {
+      sent.current = value;
+      const next = { ...latest.current.values };
+      if (value) next[filter.name] = value;
+      else delete next[filter.name];
+      latest.current.onChange(next);
+    }, SEARCH_DELAY);
+    return () => clearTimeout(timer);
+  }, [text, filter.name]);
+  const label = filter.label ?? filter.name;
+  return (
+    <div className="filter search-filter">
+      <label className="field inline">
+        <span>{label}</span>
+        <span className="search-box">
+          <Icon icon={Search} />
+          <input type="search" value={text} maxLength={200} placeholder={filter.placeholder ?? t('filter.searchPlaceholder')} onChange={(e) => setText(e.target.value)} />
+        </span>
+      </label>
     </div>
   );
 }
@@ -201,21 +274,31 @@ export function FilterBar(props: {
   onCsv: (source: string) => void;
   onImage: () => void;
   imageBusy: boolean;
+  /** List filters whose choices follow other filters, and which (filter_deps of the page). */
+  deps?: Record<string, string[]> | undefined;
 }) {
-  const { data, values, locale, onChange } = props;
+  const { data, values, locale, deps } = props;
+  // A filter that changes clears the choices that follow it, and those that follow them.
+  const onChange = (next: FilterValues) => {
+    const changed = Object.keys({ ...values, ...next }).filter((k) => JSON.stringify(many(values[k])) !== JSON.stringify(many(next[k])));
+    const out = { ...next };
+    for (const name of followers(changed, deps)) if (!changed.includes(name)) delete out[name];
+    props.onChange(out);
+  };
   const loaded = Object.keys(data?.data ?? {}).filter((s) => !('error' in (data?.data[s] ?? {})));
   return (
     <div className="dash-filters">
       <div className="dash-filter-list">
         {props.filters.map((f) => {
-          if (f.type === 'list') return <ListFilter key={f.name} filter={f} values={values} data={data} locale={locale} onChange={onChange} />;
+          if (f.type === 'list') return <ListFilter key={f.name} filter={f} values={values} data={data} locale={locale} onChange={onChange} follows={Boolean(deps?.[f.name])} />;
+          if (f.type === 'search') return <SearchFilter key={f.name} filter={f} values={values} onChange={onChange} />;
           const resolved = data?.filters[f.name];
           return (
             <DateRangeFilter
               key={f.name}
               filter={f}
               values={values}
-              {...(resolved && !Array.isArray(resolved) ? { resolved } : {})}
+              {...(resolved && typeof resolved === 'object' && !Array.isArray(resolved) ? { resolved } : {})}
               locale={locale}
               onChange={onChange}
             />

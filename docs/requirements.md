@@ -162,14 +162,14 @@ Datasets (the named, reusable queries behind every figure):
 | TAB-4 | Responsive grid layout; light and dark theme. | Core | Done |
 | TAB-5 | Date filter with shortcuts. | Core | Done |
 | TAB-7 | List filters whose choices come from the data, with counts; the filter state is kept in the link. | Core | Done. A free-text filter is not built: tables have their own search |
-| TAB-13 | Dependent filters, comparison with an earlier period, row detail. | Core | Partial. Comparison (each date filter chooses how: same weekday, the days before, a month or a year earlier) and row detail are done; dependent filters are not |
+| TAB-13 | Dependent filters, comparison with an earlier period, row detail. | Core | Done. Comparison (each date filter chooses how: same weekday, the days before, a month or a year earlier), row detail, and lists whose choices follow other filters (a choice no longer among them is cleared and left out of the queries); also a search filter |
 | TAB-17 | Formats: besides the panel, the visual analysis (a narrated document with charts and conclusions). | Core | Done |
 | TAB-19 (new) | The look of a page (format, accent color, density) changes without touching its content, when creating it and afterwards. | Core | Done |
 | CMP-1 | Public component contract: name, description for the AI, properties, expected data, code that renders it and controls to edit it. The platform's components use the same contract as a plugin's. | Core | Partial. Everything but controls to edit a component by hand |
 | CMP-2 | Basic components: key figure, lines, bars, table and text. | Core | Done |
 | CMP-3 | The AI queries which components the team has, with their description, properties and an example, and uses only those. | Core | Done |
 | CMP-5 | A component's code runs inside the isolated page: it receives its properties and its data, and nothing else. | Core | Done |
-| CMP-6 | Broad catalog by family (table below): whatever is needed to rebuild real reports. | Core | Partial. See the table |
+| CMP-6 | Broad catalog by family (table below): whatever is needed to rebuild real reports. | Core | Done. See the table; the map is the opt-in maps plugin |
 | TAB-8 | "How to read this dashboard" note and a description per block. | Later | Partial. A description of the dashboard and notes the assistant writes into the page; no description per block |
 | TAB-14 | Templates and dashboard gallery. | Later | Partial. The wizard starts from a team dashboard or from four common layouts; there is no gallery |
 | TAB-16 | Design systems: the organization defines its own (colors, fonts and component styles) and each team chooses the default one. A dashboard can switch design system without being rebuilt. | Later | Not started. TAB-19 covers accent and density |
@@ -182,14 +182,14 @@ Catalog families (CMP-6):
 |---|---|---|
 | Figures | Key figure, figure with comparison, figure with trend (sparkline), progress toward a goal or under a limit (one bar or one per group) | |
 | Trend | Lines, areas, bars, stacked bars; a switch between measures; bars with lines (combo, with a second axis) | |
-| Comparison and breakdown | Horizontal bars, ranking, proportional bar, tree of levels | 100% stacked, treemap |
-| Flow | Funnel (example plugin) | Flow between stages |
-| Relationship and distribution | | Scatter, histogram, heat map |
-| Tables | Sorting, search, totals and ratios, chips, highlighted rows, change against an earlier period, row detail; pivot table with totals and heat shading | Subtotals inside a pivot table, bars and traffic lights inside cells |
-| Time and people | | Calendar, per-person timeline, profile card |
-| Structure | Tabs, card, note, columns | Accordion, divider |
-| Filters | Dates, list | Search |
-| Maps | | Region map |
+| Comparison and breakdown | Horizontal bars, ranking, proportional bar, tree of levels, bars as shares of 100 %, treemap (one or two levels) | |
+| Flow | Funnel (example plugin), flow between stages (sankey) | |
+| Relationship and distribution | Scatter and bubbles, histogram, heat map | |
+| Tables | Sorting, search, totals and ratios, chips, highlighted rows, change against an earlier period, row detail, bars and status lights inside cells; pivot table with totals, subtotals and heat shading | |
+| Time and people | Calendar of days, timeline per person, profile cards | |
+| Structure | Tabs, card, note, columns, accordion, divider | |
+| Filters | Dates, list (also following other filters), search | |
+| Maps | Map by country (maps plugin) | Regions inside a country |
 
 ### 5.6 Trust the numbers
 
@@ -293,19 +293,19 @@ Core requirements, by step of the loop:
 
 | Step | Done | Partial | Not started |
 |---|---|---|---|
-| Start | 3 | 0 | 1 |
+| Start | 3 | 1 | 0 |
 | Connect | 10 | 0 | 0 |
 | Create | 12 | 1 | 0 |
 | Adjust | 6 | 0 | 0 |
-| The page | 11 | 3 | 0 |
+| The page | 13 | 1 | 0 |
 | Trust | 6 | 0 | 0 |
 | Share | 6 | 0 | 0 |
 | Sign-in and tokens | 2 | 0 | 0 |
-| **Core, total (61)** | **56** | **4** | **1** |
+| **Core, total (61)** | **58** | **3** | **0** |
 
 Around the core: the 33 support requirements are done. Of the 38 later requirements, 3 are done (FUE-9, IA-10, SHR-3), 4 are partly covered and the rest are not started.
 
-So the loop from creating a report to delivering it is built, and a first report no longer needs a database: a file or the sample data is enough. What is left in the core is the open source basics and a few parts of the page.
+So the loop from creating a report to delivering it is built, and a first report no longer needs a database: a file or the sample data is enough. What is left in the core is the product's name, design systems for the look step (CRE-4) and controls to edit a component by hand (CMP-1).
 
 The gaps in the core, by step:
 
@@ -313,7 +313,7 @@ The gaps in the core, by step:
 - **Connect**: complete.
 - **Create**: built. Its partial row waits for design systems.
 - **Adjust**: complete.
-- **The page**: more components (CMP-6) and dependent filters (TAB-13).
+- **The page**: controls to edit a component by hand (CMP-1).
 - **Trust**: complete.
 - **Share**: complete.
 
@@ -326,7 +326,7 @@ In this order. Each item closes a gap in the core.
 3. **A first report in minutes** (INS-3): done.
 4. **Data that anyone has** (FUE-8, FUE-14, INS-4): done.
 5. **Open source basics** (OSS-1): license, contribution guide and public repository are done; the name is still the owner's decision.
-6. **Components from real reports** (CMP-6): add the ones that actual reports ask for, starting with combo charts, sparklines, progress toward a goal and pivot tables.
+6. **Components from real reports** (CMP-6): done, with dependent and search filters (TAB-13).
 
 After the core, in the order they are most likely to matter: the dashboard screenshot for the assistant (IA-9), design systems (TAB-16), SSO (AUT-3), custom components and the plugin kit (CMP-7, CMP-8), and application connectors over MCP (MCP-2 to MCP-10).
 

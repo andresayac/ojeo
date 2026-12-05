@@ -4,7 +4,7 @@ An open source platform to create reports and dashboards from your own data by a
 
 ## What it does today
 
-Creating a report with the assistant, adjusting it, trusting its numbers and getting it to people (by link, PDF, image or CSV) is built and works, on a ClickHouse database or on files the team imports (CSV, Excel, JSON); sample data gives a working dashboard without either. What is left in the core is the open source basics and a few components. The requirements list every item with its status (section 5), where the project stands (section 6) and what to build next (section 7).
+Creating a report with the assistant, adjusting it, trusting its numbers and getting it to people (by link, PDF, image or CSV) is built and works, on a ClickHouse database or on files the team imports (CSV, Excel, JSON); sample data gives a working dashboard without either. What is left in the core is the product's name, design systems and controls to edit a component by hand. The requirements list every item with its status (section 5), where the project stands (section 6) and what to build next (section 7).
 
 **Create a report with the assistant**
 
@@ -27,9 +27,9 @@ Creating a report with the assistant, adjusting it, trusting its numbers and get
 
 **What a page can contain**
 
-- Components come from plugins. The built-in `core` plugin has key figures, figures with their trend (`pt-sparkline`), progress toward a goal or under a budget (`pt-progress`), bar, line and combined bar-and-line charts (`pt-combo-chart`, with a second axis for a rate), tables and pivot tables (`pt-pivot`, with totals and heat shading); `funnel` is an example plugin that teams enable.
+- Components come from plugins. The built-in `core` plugin has key figures, figures with their trend (`pt-sparkline`), progress toward a goal or under a budget (`pt-progress`), bar charts (grouped, stacked or as shares of 100 %), line and combined bar-and-line charts (`pt-combo-chart`, with a second axis for a rate), tables (with bars and status lights in cells), pivot tables (`pt-pivot`, with totals, subtotals and heat shading), treemaps (`pt-treemap`), flows between stages (`pt-sankey`), scatter charts (`pt-scatter`), histograms (`pt-histogram`), heat maps (`pt-heatmap`), calendars (`pt-calendar`), timelines per person (`pt-timeline`) and profile cards (`pt-profile`). Two plugins are left for teams to enable: `funnel`, an example of how to write one, and `maps`, a world map shaded by country (`pt-map`), whose shapes (Natural Earth, public domain) weigh about 100 KB. Pages also have accordions and dividers.
 - More components: `pt-tree` (nested levels that expand and collapse, with % of total and % of parent), and in `pt-table` details under a cell, chips, row highlights and a dense layout for many columns.
-- List filters: choices come from a dataset column, with counts, and reach datasets as array parameters.
+- List filters: choices come from a dataset column, with counts, and reach datasets as array parameters. A list's choices may follow other filters (the cities of the chosen countries): choosing another country clears the cities chosen, and a city that is no longer a choice is left out of the queries. Search filters pass what is typed to a text parameter.
 - Conditions in component attributes (for example, highlight rows where `no_leads_with_spend == 1`).
 - Tabs: a dashboard can have several tabs; only the active tab is drawn and only its data is loaded.
 - Detail lists: clicking a figure opens the rows behind it (up to 1,000, most recent first) in a dialog, with a CSV download. Pages declare them in `drill`; components and HTML elements open them.

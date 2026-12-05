@@ -33,6 +33,7 @@ import { filesRoutes } from './files-api.js';
 import { body, fail, setSessionCookie, str, type ApiApp, type Ctx } from './common.js';
 import { csvFileName, toCsv } from './csv.js';
 import { numberNodes } from '../dashboards/nodes.js';
+import { filterDependencies, type DashboardDoc } from '../dashboards/validate.js';
 import {
   countShareUse,
   createShareLink,
@@ -405,6 +406,7 @@ export function apiRoutes(root: Hono, services: McpServices, options: ApiOptions
         // The page as the frame draws it: every element numbered, so a selection can name it.
         frame_html: numberNodes(dashboard.doc.html),
         frame_plugins: await ctx.dashboards.pluginScripts(),
+        filter_deps: followedFilters(dashboard.doc),
         // Numbers, dates and money as the team reads them.
         locale: region.locale,
         currency: region.currency,
@@ -413,6 +415,22 @@ export function apiRoutes(root: Hono, services: McpServices, options: ApiOptions
       return fail(c, err);
     }
   });
+
+  /**
+   * The list filters whose choices follow another list or search filter, and
+   * which ones: changing one of those clears the choices that follow it, in
+   * the page (a period that changes keeps them; the server leaves out any
+   * that are no longer choices).
+   */
+  const followedFilters = (doc: DashboardDoc): Record<string, string[]> => {
+    const kinds = new Map((doc.filters ?? []).map((f) => [f.name, f.type]));
+    const out: Record<string, string[]> = {};
+    for (const [name, parents] of filterDependencies(doc)) {
+      const followed = parents.filter((p) => kinds.get(p) === 'list' || kinds.get(p) === 'search');
+      if (followed.length) out[name] = followed;
+    }
+    return out;
+  };
 
   /** draft, published, or an earlier version by number. */
   const versionOf = (v: string | undefined): VersionRef | undefined =>
@@ -632,6 +650,7 @@ export function apiRoutes(root: Hono, services: McpServices, options: ApiOptions
           },
           frame_html: numberNodes(doc.html),
           frame_plugins: await s.dashboards.pluginScripts(),
+          filter_deps: followedFilters(doc),
           locale: region.locale,
           currency: region.currency,
         });

@@ -1,0 +1,72 @@
+{
+  "name": "maps",
+  "version": "0.1.0",
+  "title": "Maps",
+  "description": "A world map with each country shaded by its value. The country shapes (Natural Earth, public domain, via world-atlas) weigh about 100 KB, so only teams that enable this plugin load them.",
+  "entry": "index.js",
+  "components": [
+    {
+      "tag": "pt-map",
+      "title": "Map by country",
+      "description": "An amount per country on a world map, each country shaded from the lightest to the darkest value, with the scale under it. It frames the countries that have data, unless focus is world. Countries not found are named under the map.",
+      "attributes": {
+        "data": {
+          "type": "data",
+          "required": true,
+          "description": "Data source, one row per country (rows of the same country are combined)."
+        },
+        "region": {
+          "type": "column",
+          "of": "data",
+          "required": true,
+          "description": "Column with the country: its ISO code (ES or ESP) or its name in English, Spanish, Portuguese, French, German, Italian or the page's language."
+        },
+        "value": {
+          "type": "column",
+          "of": "data",
+          "required": true,
+          "description": "Column with the value that shades each country."
+        },
+        "aggregate": {
+          "type": "enum",
+          "values": [
+            "sum",
+            "avg",
+            "min",
+            "max",
+            "count",
+            "first",
+            "last"
+          ],
+          "default": "sum",
+          "description": "How rows of the same country combine."
+        },
+        "format": {
+          "type": "format",
+          "description": "How to show the values."
+        },
+        "focus": {
+          "type": "enum",
+          "values": [
+            "data",
+            "world"
+          ],
+          "default": "data",
+          "description": "data frames the countries with data (Latin America, Europe…); world shows the whole map."
+        },
+        "title": {
+          "type": "string",
+          "description": "Map title."
+        },
+        "height": {
+          "type": "number",
+          "default": 360,
+          "min": 200,
+          "max": 900,
+          "description": "Height in pixels."
+        }
+      },
+      "example": "<pt-map data=\"sales_by_country\" region=\"country\" value=\"revenue\" format=\"money0\" title=\"Revenue by country\"></pt-map>"
+    }
+  ]
+}

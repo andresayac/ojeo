@@ -491,6 +491,7 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
             data={data}
             locale={dash.locale}
             onChange={address.setValues}
+            deps={dash.filter_deps}
             sources={dash.doc.data}
             status={dataStatus}
             loading={loading}

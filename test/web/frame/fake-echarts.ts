@@ -40,7 +40,13 @@ export class FakeChart {
 
 export const charts: FakeChart[] = [];
 
+/** Maps registered with registerMap, by name. */
+export const maps = new Map<string, Option>();
+
 export const fakeEcharts = {
+  registerMap(name: string, geo: Option) {
+    maps.set(name, geo);
+  },
   init(dom: HTMLElement) {
     const chart = new FakeChart(dom);
     charts.push(chart);

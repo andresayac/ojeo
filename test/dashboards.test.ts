@@ -29,12 +29,14 @@ function errorsOf(html: string, extra: Record<string, unknown> = {}, enabled: st
 }
 
 describe('plugins', () => {
-  it('loads the built-in and the example plugin', () => {
+  it('loads the built-in plugin, the example and the maps', () => {
     expect(plugins.list().map((p) => [p.name, p.builtin])).toEqual([
       ['core', true],
       ['funnel', false],
+      ['maps', false],
     ]);
-    expect([...plugins.components([]).keys()]).toEqual(['pt-kpi', 'pt-bar-chart', 'pt-line-chart', 'pt-table', 'pt-tree', 'pt-combo-chart', 'pt-sparkline', 'pt-progress', 'pt-pivot']);
+    expect([...plugins.components(['maps']).keys()]).toContain('pt-map');
+    expect([...plugins.components([]).keys()]).toEqual(['pt-kpi', 'pt-bar-chart', 'pt-line-chart', 'pt-table', 'pt-tree', 'pt-combo-chart', 'pt-sparkline', 'pt-progress', 'pt-pivot', 'pt-treemap', 'pt-sankey', 'pt-scatter', 'pt-histogram', 'pt-heatmap', 'pt-calendar', 'pt-timeline', 'pt-profile']);
     expect([...plugins.components(['funnel']).keys()]).toContain('pt-funnel');
     expect(plugins.scriptsFor(['funnel'])).toEqual(['core', 'funnel']);
   });
@@ -133,6 +135,30 @@ describe('validateDashboard', () => {
     expect(errorsOf(block('<pt-bar-chart data="sales" x="campaign" y="sales" height="5"></pt-bar-chart>'))[0]).toMatch(/between 160 and 800/);
     expect(errorsOf(block('<pt-bar-chart data="sales" x="campaign" y="sales" colour="red"></pt-bar-chart>'))[0]).toMatch(/has no attribute "colour"/);
     expect(errorsOf(block('<pt-kpi label="x" data="sales" value="sales">text</pt-kpi>'))[0]).toMatch(/draws itself/);
+  });
+
+  it('checks the charts of distributions, flows, time and people like any component', () => {
+    const block = (inner: string) => `<section data-block="A">${inner}</section>`;
+    const fine = [
+      '<pt-bar-chart data="sales" x="campaign" y="sales, sales" percent></pt-bar-chart>',
+      '<pt-table data="sales" bars="sales" lights="sales:up:30:10"></pt-table>',
+      '<pt-pivot data="sales" rows="campaign, campaign" columns="campaign" value="sales" subtotals></pt-pivot>',
+      '<pt-treemap data="sales" parent="campaign" group="campaign" value="sales" format="int" limit="10"></pt-treemap>',
+      '<pt-sankey data="sales" from="campaign" to="campaign" value="sales" height="360"></pt-sankey>',
+      '<pt-scatter data="sales" x="sales" y="sales" label="campaign" series="campaign" size="sales" x-format="int" x-label="Sales"></pt-scatter>',
+      '<pt-histogram data="sales" value="sales" bins="10" label="Sales"></pt-histogram>',
+      '<pt-heatmap data="sales" x="campaign" y="campaign" value="sales" aggregate="avg" max-x="12"></pt-heatmap>',
+      '<pt-calendar data="sales" date="campaign" value="sales" aggregate="count"></pt-calendar>',
+      '<pt-timeline data="sales" person="campaign" start="campaign" end="campaign" label="campaign" status="campaign" max-people="10"></pt-timeline>',
+      '<pt-profile data="sales" name="campaign" subtitle="campaign" fields="sales" headers="Sales" formats="sales:int" limit="6"></pt-profile>',
+    ];
+    for (const html of fine) expect(errorsOf(block(html)), html).toEqual([]);
+    expect(errorsOf(block('<pt-treemap data="sales" value="sales"></pt-treemap>'))[0]).toMatch(/needs the attribute group/);
+    expect(errorsOf(block('<pt-sankey data="sales" from="campaign" to="stage" value="sales"></pt-sankey>'))[0]).toMatch(/column "stage" is not in data source "sales"/);
+    expect(errorsOf(block('<pt-histogram data="sales" value="sales" bins="500"></pt-histogram>'))[0]).toMatch(/between 2 and 60/);
+    expect(errorsOf(block('<pt-heatmap data="sales" x="campaign" y="campaign" value="sales" aggregate="median"></pt-heatmap>'))[0]).toMatch(/must be one of/);
+    expect(errorsOf(block('<pt-table data="sales" bars="revenue"></pt-table>'))[0]).toMatch(/column "revenue" is not in data source "sales"/);
+    expect(errorsOf(block('<pt-profile data="sales" name="campaign" fields="phone"></pt-profile>'))[0]).toMatch(/column "phone" is not in data source "sales"/);
   });
 
   it('checks the combined chart, the figure with trend, progress and the pivot table like any component', () => {

@@ -144,9 +144,10 @@ export function chatRoutes(app: ApiApp, services: McpServices, options: ChatApiO
         const choices: Record<string, string[]> = {};
         for (const f of d.doc.filters ?? []) {
           const value = Object.hasOwn(raw, f.name) ? raw[f.name] : undefined;
-          if (f.type === 'list') {
-            const values = Array.isArray(value) ? value : typeof value === 'string' && value ? [value] : [];
-            if (values.length) choices[f.name] = values;
+          if (f.type === 'list' || f.type === 'search') {
+            // What is searched is free text too: it goes as data, cut short.
+            const values = (Array.isArray(value) ? value : typeof value === 'string' && value ? [value] : []).slice(0, f.type === 'search' ? 1 : undefined);
+            if (values.length) choices[f.name] = f.type === 'search' ? values.map((v) => v.slice(0, 200)) : values;
             continue;
           }
           const preset = Array.isArray(value) ? value[0] : value;

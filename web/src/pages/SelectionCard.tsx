@@ -44,6 +44,15 @@ const KINDS: Record<string, MessageKey> = {
   'pt-sparkline': 'sel.kind.sparkline',
   'pt-progress': 'sel.kind.progress',
   'pt-pivot': 'sel.kind.pivot',
+  'pt-treemap': 'sel.kind.treemap',
+  'pt-sankey': 'sel.kind.sankey',
+  'pt-scatter': 'sel.kind.scatter',
+  'pt-histogram': 'sel.kind.histogram',
+  'pt-heatmap': 'sel.kind.heatmap',
+  'pt-calendar': 'sel.kind.calendar',
+  'pt-timeline': 'sel.kind.timeline',
+  'pt-profile': 'sel.kind.profile',
+  'pt-map': 'sel.kind.map',
 };
 
 export function kindOf(tag: string): string {

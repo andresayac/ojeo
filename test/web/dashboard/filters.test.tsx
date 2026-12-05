@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import type { DashboardData, DashboardFilter, FilterValues } from '../../../web/src/api';
 import { t } from '../../../web/src/i18n';
-import { DateRangeFilter, ListFilter } from '../../../web/src/pages/dashboard/filters';
+import { DateRangeFilter, FilterBar, followers, ListFilter, SearchFilter } from '../../../web/src/pages/dashboard/filters';
 import { pageData } from './fixtures';
 
 /** The filters above a dashboard: chips from a data source, and date ranges. */
@@ -115,5 +115,83 @@ describe('DateRangeFilter', () => {
     expect(onChange).toHaveBeenLastCalledWith({ period: 'custom', 'period.to': '2026-10-31' });
     fireEvent.change(screen.getByRole('combobox'), { target: { value: 'yesterday' } });
     expect(onChange).toHaveBeenLastCalledWith({ period: 'yesterday' });
+  });
+});
+
+describe('filters that follow others', () => {
+  const city: ListDef = { name: 'city', type: 'list', label: 'City', options: { data: 'cities', column: 'brand' } };
+  const cities = (rows: unknown[][]): DashboardData =>
+    pageData({ data: { cities: { columns: [{ name: 'brand', type: 'String' }], rows, truncated: false } } });
+
+  it('follow the choices they have now, and mark a choice that no longer is one', () => {
+    const onChange = vi.fn<(next: FilterValues) => void>();
+    const view = render(<ListFilter filter={city} values={{ city: ['Madrid'] }} data={cities([['Madrid'], ['Bilbao']])} locale="en-US" onChange={onChange} follows />);
+    // Another country is chosen: Madrid is not among its cities.
+    view.rerender(<ListFilter filter={city} values={{ city: ['Madrid'] }} data={cities([['Bogotá'], ['Cali']])} locale="en-US" onChange={onChange} follows />);
+    const names = Array.from(view.container.querySelectorAll('button')).map((b) => b.textContent);
+    expect(names).toEqual([t('filter.all'), 'Bogotá', 'Cali', 'Madrid']);
+    const madrid = screen.getByRole('button', { name: 'Madrid' });
+    expect(madrid.classList.contains('stale')).toBe(true);
+    expect(madrid.title).toBe(t('filter.stale'));
+  });
+
+  it('are cleared when a filter they follow changes, and those that follow them too', () => {
+    expect([...followers(['country'], { city: ['country'], district: ['city'], store: ['brand'] })]).toEqual(['city', 'district']);
+    const onChange = vi.fn<(next: FilterValues) => void>();
+    const filters: DashboardFilter[] = [
+      { name: 'country', type: 'list', label: 'Country', options: { data: 'cities', column: 'brand' } },
+      city,
+    ];
+    render(
+      <FilterBar
+        filters={filters}
+        values={{ country: ['ES'], city: ['Madrid'], period: 'this_month' }}
+        data={cities([['ES'], ['CO']])}
+        locale="en-US"
+        onChange={onChange}
+        sources={{}}
+        status=""
+        loading={false}
+        onCsv={() => undefined}
+        onImage={() => undefined}
+        imageBusy={false}
+        deps={{ city: ['country'] }}
+      />,
+    );
+    fireEvent.click(screen.getAllByRole('button', { name: 'CO' })[0]!);
+    expect(onChange).toHaveBeenLastCalledWith({ country: ['ES', 'CO'], period: 'this_month' });
+  });
+});
+
+describe('SearchFilter', () => {
+  const q: Extract<DashboardFilter, { type: 'search' }> = { name: 'q', type: 'search', label: 'Customer', placeholder: 'Name or order' };
+
+  it('sends what is typed once typing pauses, and clears it when emptied', () => {
+    vi.useFakeTimers();
+    try {
+      const onChange = vi.fn<(next: FilterValues) => void>();
+      const view = render(<SearchFilter filter={q} values={{ period: 'this_month' }} onChange={onChange} />);
+      const box = screen.getByRole('searchbox', { name: 'Customer' }) as HTMLInputElement;
+      expect(box.placeholder).toBe('Name or order');
+      fireEvent.change(box, { target: { value: 'fib' } });
+      fireEvent.change(box, { target: { value: 'fiber ' } });
+      expect(onChange).not.toHaveBeenCalled();
+      act(() => {
+        vi.advanceTimersByTime(500);
+      });
+      expect(onChange).toHaveBeenCalledTimes(1);
+      expect(onChange).toHaveBeenLastCalledWith({ period: 'this_month', q: 'fiber' });
+      view.rerender(<SearchFilter filter={q} values={{ period: 'this_month', q: 'fiber' }} onChange={onChange} />);
+      fireEvent.change(box, { target: { value: '' } });
+      act(() => {
+        vi.advanceTimersByTime(500);
+      });
+      expect(onChange).toHaveBeenLastCalledWith({ period: 'this_month' });
+      // Set from outside (a link), the box shows it.
+      view.rerender(<SearchFilter filter={q} values={{ q: 'acme' }} onChange={onChange} />);
+      expect(box.value).toBe('acme');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

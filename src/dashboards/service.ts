@@ -34,6 +34,7 @@ function ownEntry<T>(record: Record<string, T> | undefined, name: string): T | u
   return record && Object.hasOwn(record, name) ? record[name] : undefined;
 }
 import {
+  dependentFilters,
   PARAM_FILTER_REF,
   sourcesForTab,
   splitBlocks,
@@ -79,6 +80,10 @@ export interface PlatformServices extends Services {
 /** Who a published dashboard is for (private, area, team) and who edits it (role, listed): see dashboards/access.ts. */
 export type { EditPolicy, Visibility } from './access.js';
 export type FilterValues = Record<string, string | string[] | undefined>;
+/** A filter's value for a request: a date range's dates, a list's choices, or the text searched ('' for none). */
+export type FilterState = DateRange | string[] | string;
+/** Longest text a search filter passes on. */
+export const MAX_SEARCH = 200;
 export type VersionKind = 'draft' | 'published';
 /** A version to show: the draft, the published one, or an earlier one by number (editors only). */
 export type VersionRef = VersionKind | number;
@@ -1034,11 +1039,11 @@ export class Dashboards {
    * Resolves the filters from query values. Date range: <filter>=<preset>, or
    * custom with <filter>.from / <filter>.to. List: <filter>=<value>, repeated.
    */
-  async resolveFilters(doc: DashboardDoc, values: FilterValues): Promise<Record<string, DateRange | string[]>> {
+  async resolveFilters(doc: DashboardDoc, values: FilterValues): Promise<Record<string, FilterState>> {
     // "Today" where the team works.
     const today = todayIn((await teamRegion(this.#s, this.#who.teamId)).timeZone);
     // Names come from the page and values from the address: only their own entries count, never Object's.
-    const out: Record<string, DateRange | string[]> = Object.create(null);
+    const out: Record<string, FilterState> = Object.create(null);
     const own = (key: string) => (Object.hasOwn(values, key) ? values[key] : undefined);
     const first = (key: string) => {
       const v = own(key);
@@ -1048,6 +1053,12 @@ export class Dashboards {
       if (f.type === 'list') {
         const v = own(f.name);
         out[f.name] = (Array.isArray(v) ? v : typeof v === 'string' && v ? [v] : []).filter((x) => typeof x === 'string' && x !== '').slice(0, 200);
+        continue;
+      }
+      if (f.type === 'search') {
+        // Nothing searched is '': the dataset's SQL reads it as "every row".
+        const v = first(f.name);
+        out[f.name] = typeof v === 'string' ? v.trim().slice(0, MAX_SEARCH) : '';
         continue;
       }
       // A page saved with "custom" as its default (no longer accepted) still opens, on the last 30 days.
@@ -1066,7 +1077,7 @@ export class Dashboards {
 
   /** Runs every data source of a dashboard version with the viewer's permissions. */
   /** Dataset parameters with their filter bindings replaced by the current selection. */
-  #bind(params: Record<string, unknown> | undefined, filters: Record<string, DateRange | string[]>): Record<string, unknown> {
+  #bind(params: Record<string, unknown> | undefined, filters: Record<string, FilterState>): Record<string, unknown> {
     const out: Record<string, unknown> = {};
     for (const [param, value] of Object.entries(params ?? {})) {
       const m = typeof value === 'string' ? PARAM_FILTER_REF.exec(value) : null;
@@ -1075,7 +1086,7 @@ export class Dashboards {
         continue;
       }
       const resolved = Object.hasOwn(filters, m[1]!) ? filters[m[1]!] : undefined;
-      out[param] = Array.isArray(resolved) ? resolved : resolved?.[(m[2] ?? 'from') as (typeof DATE_RANGE_FIELDS)[number]];
+      out[param] = typeof resolved === 'string' || Array.isArray(resolved) ? resolved : resolved?.[(m[2] ?? 'from') as (typeof DATE_RANGE_FIELDS)[number]];
     }
     return out;
   }
@@ -1088,16 +1099,12 @@ export class Dashboards {
     options: { fresh?: boolean; tab?: string | undefined } = {},
   ) {
     const { dashboard, pins } = await this.#load(name, kind);
-    const filters = await this.resolveFilters(dashboard.doc, values);
+    const { filters, run } = await this.#filtersOf(dashboard.doc, pins, values, signal, Boolean(options.fresh));
     // With tabs, only the data the active tab reads is loaded. Every installed component counts:
     // which attributes name a data source does not depend on the team.
     const needed = sourcesForTab(dashboard.doc, options.tab, this.#s.plugins.components(this.#s.plugins.list().map((p) => p.name)));
     const entries = Object.entries(dashboard.doc.data ?? {}).filter(([source]) => !needed || needed.has(source));
-    const results = await Promise.allSettled(
-      entries.map(([, entry]) =>
-        this.#ws.datasetRows(entry.dataset, this.#bind(entry.params, filters), signal, { fresh: Boolean(options.fresh), pin: pinOf(pins, entry.dataset) }),
-      ),
-    );
+    const results = await Promise.allSettled(entries.map(([source, entry]) => run(source, entry)));
     const data: Record<string, { columns: { name: string; type: string }[]; rows: unknown[][]; truncated: boolean } | { error: string }> = Object.create(null);
     // The page shows when its data is from: the oldest fetch among the sources, which may come from the cache.
     let loadedAt = Date.now();
@@ -1121,12 +1128,49 @@ export class Dashboards {
     };
   }
 
+  /**
+   * The filters' values for a request, and a way to run the page's data
+   * sources with them. A list filter whose choices follow other filters (the
+   * cities of the chosen countries) keeps only what is among its choices now,
+   * read in order from the first level down: a city left over from a country
+   * no longer chosen would otherwise empty the page. A source read to check
+   * choices is not read again with the same parameters.
+   */
+  async #filtersOf(doc: DashboardDoc, pins: DatasetPins | null, values: FilterValues, signal: AbortSignal | undefined, fresh: boolean) {
+    const filters = await this.resolveFilters(doc, values);
+    const runs = new Map<string, ReturnType<Workspace['datasetRows']>>();
+    const run = (source: string, entry: NonNullable<DashboardDoc['data']>[string]) => {
+      const params = this.#bind(entry.params, filters);
+      const key = `${source}\n${JSON.stringify(params)}`;
+      let pending = runs.get(key);
+      if (!pending) {
+        pending = this.#ws.datasetRows(entry.dataset, params, signal, { fresh, pin: pinOf(pins, entry.dataset) });
+        // A failure is reported by whoever awaits it; this copy only keeps it from going unhandled.
+        pending.catch(() => undefined);
+        runs.set(key, pending);
+      }
+      return pending;
+    };
+    for (const f of dependentFilters(doc)) {
+      const chosen = filters[f.name];
+      const entry = ownEntry(doc.data, f.options.data);
+      if (!Array.isArray(chosen) || !chosen.length || !entry) continue;
+      const choices = await run(f.options.data, entry).catch(() => null);
+      // Without all its choices (an error, rows cut off) the selection stays as it is.
+      const col = choices ? choices.columns.findIndex((c) => c.name === f.options.column) : -1;
+      if (!choices || choices.truncated || col < 0) continue;
+      const allowed = new Set(choices.rows.map((r) => (r[col] === null || r[col] === undefined ? '' : String(r[col]))));
+      filters[f.name] = chosen.filter((v) => allowed.has(v));
+    }
+    return { filters, run };
+  }
+
   /** The rows of one data source with the current filters, for downloads. */
   async sourceRows(name: string, kind: VersionRef | undefined, values: FilterValues, source: string, signal?: AbortSignal) {
     const { dashboard, pins } = await this.#load(name, kind);
     const entry = ownEntry(dashboard.doc.data, source);
     if (!entry) throw new UserError(`This dashboard has no data source "${source}".`, 'not_found', 'dashboard.no_source', { p1: source });
-    const filters = await this.resolveFilters(dashboard.doc, values);
+    const { filters } = await this.#filtersOf(dashboard.doc, pins, values, signal, false);
     const result = await this.#ws.datasetRows(entry.dataset, this.#bind(entry.params, filters), signal, { pin: pinOf(pins, entry.dataset) });
     return { label: entry.label ?? source, ...result };
   }
@@ -1152,7 +1196,7 @@ export class Dashboards {
         throw new UserError(`The detail list "${drillName}" cannot be filtered by "${key}". Its inputs: ${entry.inputs.join(', ') || 'none'}.`, 'invalid', 'dashboard.drill_input', { p1: drillName, p2: key, p3: entry.inputs.join(', ') || 'none' });
       }
     }
-    const filters = await this.resolveFilters(dashboard.doc, values);
+    const { filters } = await this.#filtersOf(dashboard.doc, pins, values, signal, false);
     const params = { ...this.#bind(entry.params, filters), ...inputs };
     const result = await this.#ws.datasetRows(entry.dataset, params, signal, { limit: options.limit ?? DRILL_ROW_LIMIT, pin: pinOf(pins, entry.dataset) });
     return { label: entry.label ?? drillName, headers: entry.headers ?? {}, ...result };

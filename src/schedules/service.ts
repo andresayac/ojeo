@@ -3,7 +3,7 @@ import { audit } from '../audit.js';
 import { principalFor, type Principal } from '../auth.js';
 import type { Db } from '../db.js';
 import { numberNodes } from '../dashboards/nodes.js';
-import { Dashboards, type FilterValues } from '../dashboards/service.js';
+import { Dashboards, MAX_SEARCH, type FilterState, type FilterValues } from '../dashboards/service.js';
 import type { DashboardDoc } from '../dashboards/validate.js';
 import { UserError } from '../errors.js';
 import { csvFileName, toCsv } from '../http/csv.js';
@@ -132,6 +132,11 @@ function parseFilters(doc: DashboardDoc, input: unknown): FilterValues {
         throw new UserError(`The period of "${name}" must be one of: ${RELATIVE_PRESETS.join(', ')}.`, 'invalid', 'schedule.bad_period', { p1: name });
       }
       out[name] = value;
+    } else if (f.type === 'search') {
+      if (typeof value !== 'string' || value.length > MAX_SEARCH) {
+        throw new UserError(`"${name}" takes a text of at most ${MAX_SEARCH} characters.`, 'invalid', 'schedule.bad_filter', { p1: name });
+      }
+      if (value.trim()) out[name] = value.trim();
     } else {
       const list = typeof value === 'string' ? [value] : value;
       if (!Array.isArray(list) || list.length > 50 || !list.every((v) => typeof v === 'string' && v.length <= 200)) {
@@ -144,11 +149,11 @@ function parseFilters(doc: DashboardDoc, input: unknown): FilterValues {
 }
 
 /** The period each date filter covered: the delivery's preset, or the filter's default, as resolved. */
-function periodsOf(doc: DashboardDoc, resolved: Record<string, DateRange | string[]>) {
+function periodsOf(doc: DashboardDoc, resolved: Record<string, FilterState>) {
   const out: { label: string; preset: DatePreset; range: DateRange }[] = [];
   for (const f of doc.filters ?? []) {
     const range = f.type === 'date_range' ? resolved[f.name] : undefined;
-    if (range && !Array.isArray(range)) out.push({ label: f.label ?? f.name, preset: range.preset, range });
+    if (range && typeof range === 'object' && !Array.isArray(range)) out.push({ label: f.label ?? f.name, preset: range.preset, range });
   }
   return out;
 }

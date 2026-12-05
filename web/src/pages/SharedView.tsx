@@ -277,6 +277,7 @@ export function SharedView({ source, theme }: { source: SharedSource; theme: 'li
             data={data}
             locale={dash.locale}
             onChange={setValues}
+            deps={dash.filter_deps}
             sources={dash.doc.data}
             status={loading ? t('dash.loading') : data ? updatedText(data, dash.locale) : ''}
             loading={loading}

@@ -173,6 +173,8 @@ export interface SharedDashboard {
   doc: Dashboard['doc'];
   frame_html: string;
   frame_plugins: string[];
+  /** List filters whose choices follow other filters: changing those clears them. */
+  filter_deps?: Record<string, string[]>;
   locale: string;
   currency: string;
 }
@@ -412,7 +414,8 @@ export interface DashboardVersions {
 
 export type DashboardFilter =
   | { name: string; type: 'date_range'; label?: string; default?: string; tabs?: string[] }
-  | { name: string; type: 'list'; label?: string; tabs?: string[]; options: { data: string; column: string; count?: string } };
+  | { name: string; type: 'list'; label?: string; tabs?: string[]; options: { data: string; column: string; count?: string } }
+  | { name: string; type: 'search'; label?: string; placeholder?: string; tabs?: string[] };
 
 export type FilterValues = Record<string, string | string[]>;
 
@@ -440,6 +443,8 @@ export interface Dashboard extends DashboardSummary {
   /** The page as the frame draws it: every element numbered, so a selection can name it. */
   frame_html: string;
   frame_plugins: string[];
+  /** List filters whose choices follow other filters: changing those clears them. */
+  filter_deps?: Record<string, string[]>;
   locale: string;
   /** Currency of the page's money figures: its own, the team's or the installation's. */
   currency: string;
@@ -526,7 +531,8 @@ export interface DrillRows {
 }
 
 export interface DashboardData {
-  filters: Record<string, { from: string; to: string; preset: string; previous_from: string; previous_to: string } | string[]>;
+  /** As the server used them: a list keeps only what is among its choices now; a search is its text. */
+  filters: Record<string, { from: string; to: string; preset: string; previous_from: string; previous_to: string } | string[] | string>;
   data: Record<string, SourceData>;
   loaded_at: string;
 }
