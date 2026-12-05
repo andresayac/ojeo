@@ -74,6 +74,13 @@ export const AnalysisAnswerSchema = z.object({
     )
     .max(3)
     .describe('Up to three small tables or charts that make the findings easy to see, each from one query result: pick the columns, filter, sort and limit so it shows only what matters.'),
+  alert: z
+    .object({
+      holds: z.boolean().describe('True only when the data shows what the person wants to be told about.'),
+      why: z.string().min(1).max(600).describe('One sentence: what the data shows about it, with its figures.'),
+    })
+    .optional()
+    .describe('Only for a question that runs on a schedule and says when the person wants an email: whether that holds now. Leave it out otherwise.'),
 });
 export type AnalysisAnswer = z.infer<typeof AnalysisAnswerSchema>;
 

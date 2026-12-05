@@ -10,6 +10,8 @@ import type { ModelCall } from '../src/ai/agent.js';
 import { SCRIPTED } from './scripted.js';
 import type { Mailer, MailMessage } from '../src/mail.js';
 import { createPageRenderer } from '../src/render.js';
+import { startInvestigations } from '../src/investigations/service.js';
+import type { McpServices } from '../src/mcp.js';
 
 /**
  * The platform as the end-to-end suite runs it: the same start as src/main.ts
@@ -28,9 +30,50 @@ import { createPageRenderer } from '../src/render.js';
 
 /**
  * Reads the sample dashboard with a tool, then answers; asked how it looks, it
- * looks at it (view_dashboard) instead. Anything else in the conversation is ignored.
+ * looks at it (view_dashboard) instead. As the analysis assistant, it answers
+ * at once, and says the condition holds when a scheduled question has one.
+ * Anything else in the conversation is ignored.
  */
 const scriptedModel: ModelCall = async (params, on) => {
+  if (params.tools?.some((t) => 'name' in t && t.name === 'submit_analysis')) {
+    const scheduled = JSON.stringify(params.messages).includes('wants an email only when');
+    const answer = {
+      conclusion: SCRIPTED.conclusion,
+      findings: [],
+      ruled_out: [],
+      unverified: [],
+      next_step: '',
+      visuals: [],
+      ...(scheduled ? { alert: { holds: true, why: SCRIPTED.holds } } : {}),
+    };
+    const done = params.messages.at(-1);
+    if (Array.isArray(done?.content) && done.content.some((b) => b.type === 'tool_result')) {
+      on.onBlock('text', {});
+      on.onText('Done.');
+      return {
+        id: `msg_e2e_${Date.now()}`,
+        type: 'message',
+        role: 'assistant',
+        model: params.model,
+        content: [{ type: 'text', text: 'Done.', citations: null }],
+        stop_reason: 'end_turn',
+        stop_sequence: null,
+        usage: { input_tokens: 1000, output_tokens: 10, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+      } as unknown as BetaMessage;
+    }
+    const id = `toolu_e2e_${Date.now()}`;
+    on.onBlock('tool', { id, name: 'submit_analysis' });
+    return {
+      id: `msg_e2e_${Date.now()}`,
+      type: 'message',
+      role: 'assistant',
+      model: params.model,
+      content: [{ type: 'tool_use', id, name: 'submit_analysis', input: answer }],
+      stop_reason: 'tool_use',
+      stop_sequence: null,
+      usage: { input_tokens: 1000, output_tokens: 50, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+    } as unknown as BetaMessage;
+  }
   const last = params.messages.at(-1);
   const answered = Array.isArray(last?.content) && last.content.some((b) => b.type === 'tool_result');
   const asked = params.messages.filter((m) => m.role === 'user' && Array.isArray(m.content) && m.content.some((b) => b.type === 'text')).at(-1);
@@ -75,20 +118,20 @@ const runtime = await openRuntime(config);
 const renderer = config.pdfBrowser ? createPageRenderer(runtime.plugins, config.pdfBrowser) : undefined;
 const pdf = mailer ? renderer : undefined;
 const startup = await ensureInstallationAdmin(runtime.db, { admin: config.admin, publicUrl: config.publicUrl, mail: { locale: config.locale, timeZone: config.timeZone } });
-const { app, close } = createApp(
-  {
-    db: runtime.db,
-    pool: runtime.pool,
-    files: runtime.files,
-    plugins: runtime.plugins,
-    timeZone: config.timeZone,
-    publicUrl: config.publicUrl,
-    currency: config.currency,
-    locale: config.locale,
-    ...(renderer ? { renderer } : {}),
-  },
-  { host: config.host, locale: config.locale, mailer, pdf, ai: { model: () => scriptedModel, checkKey: async () => ({ ok: true }) } },
-);
+const services: McpServices = {
+  db: runtime.db,
+  pool: runtime.pool,
+  files: runtime.files,
+  plugins: runtime.plugins,
+  timeZone: config.timeZone,
+  publicUrl: config.publicUrl,
+  currency: config.currency,
+  locale: config.locale,
+  ...(renderer ? { renderer } : {}),
+};
+const { app, close } = createApp(services, { host: config.host, locale: config.locale, mailer, pdf, ai: { model: () => scriptedModel, checkKey: async () => ({ ok: true }) } });
+// Scheduled investigations, answered by the scripted model: checked every second, so "Run now" answers at once.
+const investigations = mailer ? startInvestigations(services, mailer, { model: () => scriptedModel }, 1_000) : undefined;
 
 const server = serve({ fetch: app.fetch, hostname: config.host, port: config.port }, (info) => {
   for (const line of startup) console.log(line);
@@ -101,6 +144,7 @@ async function stop() {
   stopping = true;
   // A stream left open by the browser must not hold the stop for long.
   setTimeout(() => process.exit(1), 10_000).unref();
+  if (investigations) clearInterval(investigations);
   server.close();
   try {
     await close();

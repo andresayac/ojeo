@@ -405,6 +405,8 @@ export interface TurnInput {
   phase?: WizardPhase | undefined;
   /** Files attached to the message, already stored in the conversation. */
   files?: string[] | undefined;
+  /** An analysis run on a schedule with a condition: its answer must say whether the condition holds (alert). */
+  requireAlert?: boolean | undefined;
 }
 
 const DASHBOARD_TOOLS = new Set(['save_dashboard', 'edit_dashboard_block', 'replace_in_dashboard']);
@@ -985,6 +987,9 @@ export async function runTurn(deps: TurnDeps, input: TurnInput, emit: (e: ChatEv
     const parsed = AnalysisAnswerSchema.safeParse(raw);
     if (!parsed.success) return { text: `The answer does not have the expected shape: ${parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ')}`, isError: true };
     const problems = answerProblems(parsed.data, await conversations.evidenceColumns(conv.id));
+    if (input.requireAlert && !parsed.data.alert) {
+      problems.push('This question runs on a schedule and says when the person wants an email: add alert, with holds (whether the data shows it now) and why.');
+    }
     if (problems.length) return { text: `Fix these and call submit_analysis again:\n- ${problems.join('\n- ')}`, isError: true };
     answered = true;
     emit({ type: 'analysis', answer: parsed.data });

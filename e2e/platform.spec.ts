@@ -449,6 +449,39 @@ test('a skill folder imported as a guide reads in its reader: the tree, a link t
   await expect(page.getByRole('link', { name: 'Open orders-guide' })).toBeVisible();
 });
 
+test('a question scheduled for the analysis assistant runs when asked, and its answer arrives by email because it holds', async () => {
+  await page.goto('/analysis');
+  await page.getByRole('button', { name: 'Scheduled' }).click();
+  const panel = page.getByRole('complementary', { name: 'Scheduled questions' });
+  await panel.getByRole('button', { name: 'Schedule a question' }).click();
+  await panel.getByRole('textbox', { name: 'Question' }).fill('Are returns too high this week?');
+  await panel.getByRole('checkbox', { name: 'Send it only when something holds' }).check();
+  await panel.getByRole('textbox', { name: 'Send it only when' }).fill('returns go above 5 %');
+  await panel.getByRole('button', { name: 'Schedule', exact: true }).click();
+  await expect(panel.getByText('Scheduled question saved.')).toBeVisible();
+  await panel.getByRole('button', { name: 'Run now' }).click();
+  await expect(panel.getByText(/It runs within a minute/)).toBeVisible();
+  // This suite's server checks every second; the scripted assistant finds that it holds.
+  const alerts = () =>
+    readFileSync(OUTBOX, 'utf8')
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line) as { to: string; subject: string; text: string })
+      .filter((m) => m.subject === '⚠ Investigation: Are returns too high this week?');
+  await expect.poll(() => alerts().length, { timeout: 20_000 }).toBe(1);
+  const [mail] = alerts();
+  expect(mail).toMatchObject({ to: ADMIN_EMAIL });
+  expect(mail!.text).toContain(`⚠ ${SCRIPTED.holds}`);
+  expect(mail!.text).toContain(SCRIPTED.conclusion);
+  expect(mail!.text).toContain('It is sent only when: returns go above 5 %');
+  // The answer is one of the person's conversations, linked from the list.
+  await page.reload();
+  await page.getByRole('button', { name: 'Scheduled' }).click();
+  await expect(panel.getByText(/Last answer .*: sent\./)).toBeVisible();
+  await panel.getByRole('link', { name: 'Open it' }).click();
+  await expect(page.getByText(SCRIPTED.conclusion)).toBeVisible();
+});
+
 test('signing out ends the session and shows the sign-in page', async () => {
   await page.locator('button.person').click();
   await page.getByRole('menuitem', { name: 'Sign out' }).click();

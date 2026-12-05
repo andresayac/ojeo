@@ -242,7 +242,7 @@ export function App({ first }: { first?: Promise<FirstMe> | undefined }) {
       }
       if (path === '/assistant') return <AssistantPage key={`${team.id}:${query.get('chat') ?? ''}`} conversation={query.get('chat')} />;
       if (path === '/analysis') {
-        return <AnalysisPage key={`${team.id}:${query.get('chat') ?? ''}:${query.get('q') ?? ''}`} conversation={query.get('chat')} initial={query.get('q')} locale={me.locale} />;
+        return <AnalysisPage key={`${team.id}:${query.get('chat') ?? ''}:${query.get('q') ?? ''}`} conversation={query.get('chat')} initial={query.get('q')} locale={me.locale} me={me.user.email} />;
       }
       return <Home key={team.id} team={team} />;
     },

@@ -7,6 +7,7 @@ import { createPageRenderer } from './render.js';
 import { ensureInstallationAdmin } from './bootstrap.js';
 import { startHousekeeping } from './housekeeping.js';
 import { startSchedules } from './schedules/service.js';
+import { startInvestigations } from './investigations/service.js';
 import { releaseProcessTurns } from './turns.js';
 
 loadDotEnv();
@@ -86,6 +87,8 @@ const server = serve({ fetch: app.fetch, hostname: config.host, port: config.por
 const sweep = startHousekeeping(runtime.db);
 // Scheduled deliveries whose time came are sent, checked every minute.
 const deliveries = mailer ? startSchedules(services, mailer, pdf) : undefined;
+// Scheduled investigations whose time came are asked, checked every minute.
+const investigations = mailer ? startInvestigations(services, mailer) : undefined;
 
 let stopping = false;
 async function shutdown() {
@@ -93,6 +96,7 @@ async function shutdown() {
   stopping = true;
   clearInterval(sweep);
   if (deliveries) clearInterval(deliveries);
+  if (investigations) clearInterval(investigations);
   // Whatever happens below, the process ends within 20 seconds.
   setTimeout(() => {
     console.error('Shutdown took too long; stopping now.');

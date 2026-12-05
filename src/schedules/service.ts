@@ -12,6 +12,7 @@ import type { MailAttachment, Mailer, MailMessage } from '../mail.js';
 import type { McpServices } from '../mcp.js';
 import { paperFor, type PageRenderer } from '../render.js';
 import { DATE_PRESETS, type DatePreset, type DateRange } from '../shared/template.js';
+import { investigationStopLink } from '../investigations/service.js';
 import { teamRegion } from '../workspace.js';
 import { alertEvent, checkCondition, conditionSources, figuresIn, pageFigures, parseCondition, type AlertCondition, type Check } from './alerts.js';
 import { figuresOf } from './figures.js';
@@ -842,24 +843,31 @@ export async function stopLink(services: McpServices, token: string) {
     [token],
   );
   const r = rows[0];
-  if (!r) return null;
+  if (!r) {
+    // A scheduled investigation's answers come with the same kind of link.
+    const found = await investigationStopLink(services, token);
+    return found ? { ...found, kind: 'investigation' as const, outside: false, slug: '', region: await teamRegion(services, found.team_id) } : null;
+  }
   const region = await teamRegion(services, r.team_id);
-  return { ...r, when: whenOf(r as unknown as ScheduleRow), region };
+  return { ...r, kind: 'delivery' as const, when: whenOf(r as unknown as ScheduleRow), region };
 }
 
 /** Stops a delivery for whoever holds the link: they leave its list. Recorded in the team's audit log. */
 export async function stopDelivery(services: McpServices, token: string): Promise<boolean> {
   const found = await stopLink(services, token);
   if (!found) return false;
-  const gone = found.outside
-    ? await services.db.query('DELETE FROM dashboard_schedule_guests WHERE token = $1 RETURNING email', [token])
-    : await services.db.query('DELETE FROM dashboard_schedule_recipients WHERE token = $1 RETURNING user_id', [token]);
+  const gone =
+    found.kind === 'investigation'
+      ? await services.db.query('DELETE FROM analysis_schedule_recipients WHERE token = $1 RETURNING user_id', [token])
+      : found.outside
+        ? await services.db.query('DELETE FROM dashboard_schedule_guests WHERE token = $1 RETURNING email', [token])
+        : await services.db.query('DELETE FROM dashboard_schedule_recipients WHERE token = $1 RETURNING user_id', [token]);
   if (!gone.length) return false;
   await audit(services.db, {
     organizationId: found.organization_id,
     teamId: found.team_id,
-    action: 'schedule.unsubscribe',
-    target: found.slug,
+    action: found.kind === 'investigation' ? 'investigation.unsubscribe' : 'schedule.unsubscribe',
+    target: found.kind === 'investigation' ? found.title : found.slug,
     details: { email: found.email, outside: found.outside },
   });
   return true;

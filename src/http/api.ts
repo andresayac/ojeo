@@ -22,6 +22,7 @@ import { bundleOf, TeamComponents } from '../team-components.js';
 import { teamDesignChoices } from '../design-systems.js';
 import type { Principal } from '../auth.js';
 import { Schedules } from '../schedules/service.js';
+import { Investigations } from '../investigations/service.js';
 import { resetMail, trySend, type Mailer } from '../mail.js';
 import { openSession, readSession, SESSION_COOKIE, signIn, signOut, switchTeam, type Session } from '../sessions.js';
 import { addressKey, clientAddress, Limiter } from '../limiter.js';
@@ -1245,6 +1246,81 @@ export function apiRoutes(root: Hono, services: McpServices, options: ApiOptions
       const removed = await schedulesOf(who).remove(c.req.param('id'));
       await scheduleAudit(who, 'schedule.delete', removed.dashboard, {});
       return c.json({ ok: true });
+    } catch (err) {
+      return fail(c, err);
+    }
+  });
+
+  // ---- scheduled investigations: a question for the analysis assistant, asked again on a schedule ----
+
+  const investigationsOf = (who: Principal) => new Investigations(services, who, options.mailer);
+  /** What an investigation says in the activity log: what it asks, when, to how many, and when it sends. */
+  const investigationDetails = (i: { question: string; alert_when: string | null; frequency: string; weekday: number | null; month_day: number | null; hour: number; recipients: unknown[]; paused: boolean }) => ({
+    question: i.question.slice(0, 200),
+    ...(i.alert_when ? { alert_when: i.alert_when } : {}),
+    frequency: i.frequency,
+    ...(i.weekday ? { weekday: i.weekday } : {}),
+    ...(i.month_day ? { month_day: i.month_day } : {}),
+    hour: i.hour,
+    recipients: i.recipients.length,
+    paused: i.paused,
+  });
+
+  app.get('/api/investigations', async (c) => {
+    const ctx = withTeam(c);
+    if (ctx.error) return ctx.error;
+    try {
+      return c.json(await investigationsOf(ctx.session.principal!).list());
+    } catch (err) {
+      return fail(c, err);
+    }
+  });
+
+  app.post('/api/investigations', async (c) => {
+    const ctx = withTeam(c);
+    if (ctx.error) return ctx.error;
+    const who = ctx.session.principal!;
+    try {
+      const created = await investigationsOf(who).create(await body(c));
+      await scheduleAudit(who, 'investigation.create', created.question.slice(0, 120), investigationDetails(created));
+      return c.json(created, 201);
+    } catch (err) {
+      return fail(c, err);
+    }
+  });
+
+  app.put('/api/investigations/:id', async (c) => {
+    const ctx = withTeam(c);
+    if (ctx.error) return ctx.error;
+    const who = ctx.session.principal!;
+    try {
+      const changed = await investigationsOf(who).update(c.req.param('id'), await body(c));
+      await scheduleAudit(who, 'investigation.update', changed.question.slice(0, 120), investigationDetails(changed));
+      return c.json(changed);
+    } catch (err) {
+      return fail(c, err);
+    }
+  });
+
+  app.delete('/api/investigations/:id', async (c) => {
+    const ctx = withTeam(c);
+    if (ctx.error) return ctx.error;
+    const who = ctx.session.principal!;
+    try {
+      const removed = await investigationsOf(who).remove(c.req.param('id'));
+      await scheduleAudit(who, 'investigation.delete', removed.question.slice(0, 120), {});
+      return c.json({ ok: true });
+    } catch (err) {
+      return fail(c, err);
+    }
+  });
+
+  /** Runs it at the next check, within a minute, as at its time. */
+  app.post('/api/investigations/:id/run', async (c) => {
+    const ctx = withTeam(c);
+    if (ctx.error) return ctx.error;
+    try {
+      return c.json(await investigationsOf(ctx.session.principal!).runNow(c.req.param('id')));
     } catch (err) {
       return fail(c, err);
     }

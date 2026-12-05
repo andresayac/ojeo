@@ -1,12 +1,12 @@
 import { streamSSE } from 'hono/streaming';
-import { anthropicModel, runTurn, type ChatEvent, type ModelCall, type ToolBox } from '../ai/agent.js';
+import { runTurn, type ChatEvent, type ModelCall, type ToolBox } from '../ai/agent.js';
 import { Conversations } from '../ai/conversations.js';
 import { contextMessage, selectionData, type ChatContext, type ChatSelection } from '../ai/prompt.js';
 import { listGuides } from '../guides.js';
 import { nodeInfo } from '../dashboards/nodes.js';
 import { pinVisual, PinSchema } from '../ai/pin.js';
 import { aiCredentials, teamUsage, type AiCredentials } from '../ai/settings.js';
-import { openAiCompatibleModel } from '../ai/openai-compatible.js';
+import { modelFor } from '../ai/models.js';
 import type { Principal } from '../auth.js';
 import { Dashboards } from '../dashboards/service.js';
 import { TeamShares } from '../dashboards/team-shares.js';
@@ -430,11 +430,7 @@ export function chatRoutes(app: ApiApp, services: McpServices, options: ChatApiO
       creds = await aiCredentials(db, services.pool.box, ctx.who.organizationId);
       if (!creds) throw new UserError('The assistant is not set up for this organization.', 'invalid', 'ai.not_configured');
       // Claude through Anthropic's API, or a model behind an OpenAI-compatible API; tests pass their own.
-      model = options.model
-        ? options.model(creds.apiKey)
-        : creds.provider === 'openai'
-          ? openAiCompatibleModel({ baseUrl: creds.baseUrl ?? '', apiKey: creds.apiKey })
-          : anthropicModel(creds.apiKey);
+      model = modelFor(creds, options.model);
       // The wizard's choices only count in a conversation that started in it.
       wizard = conv.mode === 'create' ? await resolveWizard(ctx.who, b['context']) : undefined;
       const resolved = await resolveContext(ctx.who, b['context']);

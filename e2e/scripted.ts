@@ -8,4 +8,8 @@ export const SCRIPTED = {
   lookWords: 'how does it look',
   /** Said before it looks at the page. */
   look: 'Let me look at the dashboard.',
+  /** An analysis's conclusion: the analysis assistant answers at once. */
+  conclusion: 'Scripted analysis: sales held steady.',
+  /** When the question runs on a schedule with a condition: why it holds. */
+  holds: 'Scripted alert: returns are above the threshold.',
 };

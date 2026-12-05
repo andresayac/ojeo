@@ -9,7 +9,7 @@ const pad = (n: number) => String(n).padStart(2, '0');
 const WEEKDAYS = [1, 2, 3, 4, 5, 6, 7];
 
 /** "Monday" in the interface's language (1 January 2024 was a Monday). */
-function weekdayName(day: number): string {
+export function weekdayName(day: number): string {
   return new Intl.DateTimeFormat(currentLanguage(), { weekday: 'long', timeZone: 'UTC' }).format(new Date(Date.UTC(2024, 0, day)));
 }
 
@@ -30,7 +30,7 @@ function names(people: { name: string }[]): string {
   return t('schedule.toMore', { names: people.slice(0, 2).map((p) => p.name).join(', '), n: people.length - 2 });
 }
 
-function nextText(iso: string, timeZone: string): string {
+export function nextText(iso: string, timeZone: string): string {
   return new Intl.DateTimeFormat(currentLanguage(), { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', timeZone }).format(new Date(iso));
 }
 

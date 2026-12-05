@@ -2,13 +2,14 @@ import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRe
 import { chat, errorText, type AiUsage, type ChatChange, type ChatContext, type ChatEvent, type ChatItem, type ConversationMode } from '../api';
 import { AnalysisAnswer, EvidenceBody, EvidenceChip, EvidenceDialog } from './AnalysisAnswer';
 import { PlanCard, ProposalList } from './PlanCard';
+import { InvestigationsPanel } from './InvestigationsPanel';
 import { currentLanguage, plural, relativeTime, t, translateError, type MessageKey } from '../i18n';
 import { noticeText } from '../notices';
 import { Link, useNavigate } from '../router';
 import { hueStyle } from '../shell';
 import { useTabActive, useTabBusy, useTabTitle } from '../tabs';
 import { parseInline, parseMarkdown, webAddress, type MdBlock } from '../markdown';
-import { ArrowUp, Check, ChevronRight, Eye, History, Plus, ScanSearch, Sparkles, Square, TriangleAlert, X } from 'lucide-react';
+import { ArrowUp, CalendarClock, Check, ChevronRight, Eye, History, Plus, ScanSearch, Sparkles, Square, TriangleAlert, X } from 'lucide-react';
 import { ErrorText, formatUsd, Icon, Popover } from '../ui';
 
 /**
@@ -900,17 +901,37 @@ export function AnalysisPage({
   conversation,
   initial,
   locale,
+  me,
 }: {
   conversation: string | null;
   /** A question written elsewhere (the question box on the home page), put in the box to send. */
   initial?: string | null | undefined;
   locale: string;
+  /** The person's email: who a scheduled question goes to, to start with. */
+  me: string;
 }) {
   const navigate = useNavigate();
   const [usage, setUsage] = useState<AiUsage | null>(null);
   const [list, setList] = useState<{ id: string; title: string; updated_at: string }[]>([]);
   const [current, setCurrent] = useState<string | null>(conversation);
   const [evidence, setEvidence] = useState<{ conversation: string; id: string } | null>(null);
+  // The scheduled questions, beside the conversation; and the question on screen, to schedule it.
+  const [scheduled, setScheduled] = useState(false);
+  const [asked, setAsked] = useState('');
+  useEffect(() => {
+    if (!scheduled || !current) return;
+    let live = true;
+    chat.get(current).then(
+      (c) => {
+        const first = c.items.find((i) => i.kind === 'user');
+        if (live) setAsked(first && first.kind === 'user' ? first.text : '');
+      },
+      () => undefined,
+    );
+    return () => {
+      live = false;
+    };
+  }, [scheduled, current]);
   const refresh = useCallback(
     () =>
       chat.list().then(
@@ -941,7 +962,7 @@ export function AnalysisPage({
   }
   const title = list.find((c) => c.id === current)?.title;
   return (
-    <div className={`ana-page${evidence ? ' has-inspector' : ''}`}>
+    <div className={`ana-page${evidence || scheduled ? ' has-inspector' : ''}`}>
       <div className="ana-main">
         <header className="dash-top">
           <nav className="crumbs" aria-label={t('dash.crumbs')}>
@@ -993,6 +1014,18 @@ export function AnalysisPage({
                 )}
               </Popover>
             )}
+            <button
+              type="button"
+              className="btn"
+              aria-pressed={scheduled}
+              onClick={() => {
+                setEvidence(null);
+                setScheduled((v) => !v);
+              }}
+            >
+              <Icon icon={CalendarClock} />
+              <span className="btn-label">{t('inv.button')}</span>
+            </button>
             <Link href="/analysis" className="btn btn-primary">
               <Icon icon={Plus} />
               <span className="btn-label">{t('ana.new')}</span>
@@ -1009,7 +1042,10 @@ export function AnalysisPage({
             mode="analysis"
             locale={locale}
             draft={initial && !conversation ? { seq: 1, text: initial } : undefined}
-            onEvidence={(c, id) => setEvidence({ conversation: c, id })}
+            onEvidence={(c, id) => {
+              setScheduled(false);
+              setEvidence({ conversation: c, id });
+            }}
             onConversation={(id) => {
               setCurrent(id);
               void refresh();
@@ -1017,6 +1053,21 @@ export function AnalysisPage({
           />
         </div>
       </div>
+      {scheduled && !evidence && (
+        <aside className="inspector" aria-labelledby="inv-title">
+          <div className="inspector-head">
+            <strong id="inv-title" className="inspector-title">
+              {t('inv.title')}
+            </strong>
+            <button type="button" className="btn btn-icon btn-ghost" onClick={() => setScheduled(false)} aria-label={t('inv.close')} title={t('inv.close')}>
+              <Icon icon={X} />
+            </button>
+          </div>
+          <div className="inspector-body">
+            <InvestigationsPanel me={me} question={current ? asked : ''} />
+          </div>
+        </aside>
+      )}
       {evidence && (
         <aside className="inspector" aria-labelledby="evidence-title">
           <div className="inspector-head">
