@@ -263,4 +263,4 @@ Before committing: `pnpm lint`, `pnpm run typecheck`, `pnpm test`, and `pnpm run
 
 ## License
 
-To be decided: see "Open decisions" in the requirements.
+[GNU Affero General Public License v3.0 or later](LICENSE) (AGPL-3.0-or-later). You may use, study, change and share the platform, also inside a company. If you change it and offer it to others over a network (for example as a hosted service), you must make your changed source available to them under the same license. How to contribute: [CONTRIBUTING.md](CONTRIBUTING.md).

@@ -24,7 +24,7 @@ The idea has not changed. What drifted is what the requirements put first.
 2. **Getting a report to people came last.** Sharing outside the team, exporting and sending on a schedule were one line under "Complementary", with no identifiers. Meanwhile the audit log, certified datasets and connection health were "Initial" and were built. Today only a signed-in member of the owning team can open a report, and a dashboard cannot be deleted, duplicated or archived.
 3. **The first report is far from the installation.** Someone trying the project must create an organization, a team and a person, give roles, register a ClickHouse connection and add an AI key before asking for anything. There is no demo data, one kind of database and no file import.
 4. **Some requirements came from the shape of one company.** Connecting each team's business applications over MCP, with tool classification, took seven "Initial" requirements. The model itself (teams separated by their database credential) is general and stays, but a person installing alone should not have to think about it.
-5. **Being open source was left open.** Name, license, contribution guide and public repository were due "from day one" and are still undecided.
+5. **Being open source was left open.** Name, license, contribution guide and public repository were due "from day one". The license (AGPL-3.0-or-later), the contribution guide and the public repository are now in place; the name is still provisional.
 
 What did not drift: the loop of creating and adjusting a report with the assistant is built and works, and nothing in the code belongs to one company. Two rules that came from the first real case (the currency, and how a period compares with an earlier one) are now settings.
 
@@ -82,7 +82,7 @@ Identifiers are the ones of earlier drafts. Their prefixes come from the first d
 | INS-1 | Installation with Docker Compose. On first start the installation admin is created. | Core | Done |
 | INS-3 (new) | A first report in minutes. After the first sign-in, one guided setup creates the organization and a first team with that person as its lead, asks for the data and for the AI key, and opens the creation wizard. | Core | Done. A welcome page names the organization and the first team; Getting started on the home page connects the data, adds the key and opens the wizard |
 | INS-4 (new) | Demo data and a sample report, to try the platform without a database of one's own. | Core | Done. **Load sample data** (Getting started, or Files) imports a made-up shop's orders and web traffic, ending today, with their datasets and a dashboard |
-| OSS-1 (new, was NF-12) | A name, an open source license, a contribution guide and a public repository. | Core | Not started. Open decisions in section 13 |
+| OSS-1 (new, was NF-12) | A name, an open source license, a contribution guide and a public repository. | Core | Partial. License AGPL-3.0-or-later (LICENSE), contribution guide (CONTRIBUTING.md) and public repository done; the name is provisional |
 | INS-2 | Only the installation admin creates organizations and appoints their admin. No open sign-up. | Support | Done |
 
 ### 5.2 Connect your data
@@ -325,7 +325,7 @@ In this order. Each item closes a gap in the core.
 2. **Share and deliver** (SHR-1, SHR-2): done.
 3. **A first report in minutes** (INS-3): done.
 4. **Data that anyone has** (FUE-8, FUE-14, INS-4): done.
-5. **Open source basics** (OSS-1): name, license, contribution guide and public repository. These are the owner's decisions; the work after them is small.
+5. **Open source basics** (OSS-1): license, contribution guide and public repository are done; the name is still the owner's decision.
 6. **Components from real reports** (CMP-6): add the ones that actual reports ask for, starting with combo charts, sparklines, progress toward a goal and pivot tables.
 
 After the core, in the order they are most likely to matter: scheduled delivery (SHR-3), MySQL/MariaDB and PostgreSQL connectors (FUE-9), the dashboard screenshot for the assistant (IA-9), design systems (TAB-16), sharing between teams (VIS-5, VIS-6), area dashboards and per-dashboard permissions (VIS-2, VIS-4), SSO (AUT-3), custom components and the plugin kit (CMP-7, CMP-8), other model providers (IA-10), and application connectors over MCP (MCP-2 to MCP-10).
@@ -482,8 +482,8 @@ Assumptions kept from earlier drafts:
 Open decisions:
 
 9. Project name.
-10. License: permissive (MIT or Apache-2.0) or AGPL.
-11. Public repository and who else will contribute. For now the project lives in a local folder with a provisional name.
+10. License: decided, AGPL-3.0-or-later. Fully open source; whoever offers a changed version as a network service must share its source. The owner may add commercial terms or a hosted service later.
+11. Who else will contribute. The repository is public on GitHub; the name is provisional.
 12. The word for the thing people make. The interface says "dashboard"; people who receive them say "report". Either keep "dashboard" for all of them, or call the visual analysis format a "report".
 
 ## 14. Risks
