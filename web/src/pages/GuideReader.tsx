@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, Bot, ChevronDown, ChevronRight, Download, ListTree, PanelLeft, Pencil, Search, Trash2 } from 'lucide-react';
-import { admin, errorText, type GuideFile, type TeamAdmin } from '../api';
+import { admin, errorText, type GuideFile, type TeamGuideSummary } from '../api';
 import {
   buildTree,
   findAnchor,
@@ -59,7 +59,46 @@ const searchable = (q: string) =>
     .split(/[^\p{L}\p{N}]+/u)
     .some((w) => w.length >= 2);
 
-export function GuideReader(props: { team: string; name: string; file: string | null; summary: TeamAdmin['guides'][number] | undefined; reload: () => Promise<void> }) {
+/** The guide's description over its figures: a long one shows its first lines, and all of it on demand. */
+function GuideDescription({ text }: { text: string }) {
+  const [open, setOpen] = useState(false);
+  const [long, setLong] = useState(false);
+  const box = useRef<HTMLParagraphElement>(null);
+  const id = useId();
+  // Clamped by its styles: it is long when its lines do not fit, which depends on the width of the page.
+  useEffect(() => {
+    const el = box.current;
+    if (!el || open) return;
+    const measure = () => setLong(el.scrollHeight > el.clientHeight + 1);
+    measure();
+    const watch = new ResizeObserver(measure);
+    watch.observe(el);
+    return () => watch.disconnect();
+  }, [text, open]);
+  return (
+    <div className="guide-description-box">
+      <p id={id} ref={box} className={`guide-description${open ? '' : ' is-clamped'}`}>
+        {text}
+      </p>
+      {(long || open) && (
+        <button type="button" className="btn btn-small btn-ghost guide-description-toggle" aria-expanded={open} aria-controls={id} onClick={() => setOpen(!open)}>
+          {open ? t('team.guides.reader.showLess') : t('team.guides.reader.showAll')}
+          <Icon icon={ChevronDown} className="guides-chevron" />
+        </button>
+      )}
+    </div>
+  );
+}
+
+export function GuideReader(props: {
+  team: string;
+  name: string;
+  file: string | null;
+  /** Start with the tree showing only the files nothing mentions (the list of guides links here so). */
+  unmentioned?: boolean;
+  summary: TeamGuideSummary | undefined;
+  reload: () => Promise<void>;
+}) {
   const { team, name, summary, reload } = props;
   const go = useNavigate();
   const locale = currentLanguage();
@@ -94,9 +133,10 @@ export function GuideReader(props: { team: string; name: string; file: string | 
   const [mode, setMode] = useState<'names' | 'contents'>('names');
   const [filter, setFilter] = useState('');
   const [query, setQuery] = useState('');
-  const [unmentioned, setUnmentioned] = useState(false);
+  const [unmentioned, setUnmentioned] = useState(props.unmentioned ?? false);
   const [search, setSearch] = useState<SearchState>({ status: 'short' });
-  const [filesOpen, setFilesOpen] = useState(false);
+  // Opened to see the files nothing mentions: on a narrow screen, where the tree is a panel, it opens with them.
+  const [filesOpen, setFilesOpen] = useState(() => Boolean(props.unmentioned) && matchMedia('(max-width: 899px)').matches);
   const [active, setActive] = useState<string | null>(null);
   const action = useAction();
   const jump = useRef<Jump | null>(null);
@@ -462,7 +502,7 @@ export function GuideReader(props: { team: string; name: string; file: string | 
         <article className="guide-doc" ref={docTop} aria-labelledby={`${sideId}-file`}>
           {isSkill && (
             <section className="guide-overview" aria-label={t('team.guides.reader.overview')}>
-              <p className="guide-description">{g.description}</p>
+              <GuideDescription text={g.description} />
               <dl className="guide-stats">
                 <div>
                   <dt>{t('team.guides.reader.stats.files')}</dt>

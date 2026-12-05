@@ -7,6 +7,7 @@ import { confirmAction, DeliveryNote, ErrorText, formatDate, Icon, Notice, useAc
 import { AssistantUsage } from './AdminAssistant';
 import { Guides } from './AdminGuides';
 import { GuideReader } from './GuideReader';
+import { SHOW_PARAM, SHOW_UNMENTIONED } from '../guideReader';
 import { Datasets } from './AdminDatasets';
 import { AuditLog } from './AdminAudit';
 
@@ -161,7 +162,14 @@ export function AdminTeam({ team, me, onChanged }: { team: string; me: Me; onCha
           {' / '}
           <Link href={`/admin/t/${team}?tab=guides`}>{t('team.tab.guides')}</Link>
         </div>
-        <GuideReader team={team} name={reading} file={query.get('file')} summary={data.guides.find((g) => g.name === reading)} reload={reload} />
+        <GuideReader
+          team={team}
+          name={reading}
+          file={query.get('file')}
+          unmentioned={query.get(SHOW_PARAM) === SHOW_UNMENTIONED}
+          summary={data.guides.find((g) => g.name === reading)}
+          reload={reload}
+        />
       </section>
     );
   }

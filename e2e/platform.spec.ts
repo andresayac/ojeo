@@ -283,6 +283,13 @@ test('a skill folder imported as a guide reads in its reader: the tree, a link t
   expect(imported.ok()).toBe(true);
 
   await page.goto(`/admin/t/${team}?tab=guides`);
+  // A light row per guide: the whole row opens it, the other actions wait in its menu.
+  const row = page.getByRole('listitem').filter({ has: page.getByRole('link', { name: 'Open orders-guide' }) });
+  await expect(row).toContainText('3 files');
+  await expect(row.getByRole('link', { name: '1 not mentioned' })).toHaveAttribute('href', /guide=orders-guide&show=unmentioned$/);
+  await row.getByRole('button', { name: 'Actions for orders-guide' }).click();
+  await expect(page.getByRole('menuitem', { name: 'Replace with folder…' })).toBeVisible();
+  await page.keyboard.press('Escape');
   await page.getByRole('link', { name: 'Open orders-guide' }).click();
   await expect(page.getByText('Use when someone asks how orders are counted')).toBeVisible();
   const tree = page.getByRole('tree', { name: 'Files of the guide' });

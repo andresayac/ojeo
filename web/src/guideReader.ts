@@ -18,11 +18,17 @@ export function fold(text: string): string {
  * Where a guide, or one of its files, opens: the team's administration with
  * the guide in the address, so the browser's back button and a copied link
  * work. A file's slashes stay as they are; the instructions need no file.
+ * With unmentioned, the tree starts showing only the files nothing mentions.
  */
-export function guideUrl(team: string, guide: string, file?: string | null): string {
+export function guideUrl(team: string, guide: string, file?: string | null, options: { unmentioned?: boolean } = {}): string {
   const path = file && file !== SKILL_FILE ? `&file=${encodeURIComponent(file).replace(/%2F/g, '/')}` : '';
-  return `/admin/t/${team}?tab=guides&guide=${encodeURIComponent(guide)}${path}`;
+  const show = options.unmentioned ? `&${SHOW_PARAM}=${SHOW_UNMENTIONED}` : '';
+  return `/admin/t/${team}?tab=guides&guide=${encodeURIComponent(guide)}${path}${show}`;
 }
+
+/** The address's word for opening a guide with its tree filtered to the files nothing mentions. */
+export const SHOW_PARAM = 'show';
+export const SHOW_UNMENTIONED = 'unmentioned';
 
 const collator = new Intl.Collator('en', { numeric: true, sensitivity: 'base' });
 const byName = (a: { name: string }, b: { name: string }) => collator.compare(a.name, b.name) || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0);

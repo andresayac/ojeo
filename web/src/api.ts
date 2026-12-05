@@ -457,8 +457,7 @@ export interface TeamAdmin {
   /** Where the team works; each null field takes the installation's (region_defaults). */
   region: TeamRegion;
   region_defaults: { currency: string; time_zone: string; locale: string };
-  /** size: characters of the instructions; files and files_size: the files that come with the guide. */
-  guides: { name: string; description: string; size: number; updated_at: string; updated_by: string | null; files: number; files_size: number }[];
+  guides: TeamGuideSummary[];
   datasets: TeamDataset[];
 }
 
@@ -517,6 +516,21 @@ export interface TeamGuide {
   body: string;
   updated_at: string;
   updated_by: string | null;
+}
+
+/** A guide as the team's administration lists it. */
+export interface TeamGuideSummary {
+  name: string;
+  description: string;
+  /** Characters of the instructions (SKILL.md). */
+  size: number;
+  updated_at: string;
+  updated_by: string | null;
+  /** The files that come with the guide, and their characters. */
+  files: number;
+  files_size: number;
+  /** Files that neither the instructions nor another file name (the reader's "Not mentioned"). */
+  unmentioned: number;
 }
 
 /** A file that comes with a guide (a skill folder's references, examples, SQL). */

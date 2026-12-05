@@ -549,12 +549,105 @@ svg.lucide.chat-mark { width: 14px; height: 14px; }
 @media (prefers-reduced-motion: reduce) { .spinner { animation-duration: 2.4s; } }
 
 /* The assistant's guides */
-.guide-item code { font-size: 13px; }
 .guide-body { width: 100%; min-height: 280px; resize: vertical; font: 12px/1.5 var(--mono); color: var(--ink); background: var(--bg); border: 1px solid var(--line-strong); border-radius: var(--radius-md); padding: 10px 12px; }
-.guide-row { align-items: flex-start; }
 .guide-skipped { margin: 0; padding-left: 18px; overflow-wrap: anywhere; }
-.guide-name { align-self: flex-start; color: var(--ink); font-weight: 600; text-decoration: none; }
-.guide-name:hover code { color: var(--accent); text-decoration: underline; text-underline-offset: 3px; }
+
+/* ───────────── The list of guides: a header with the two ways to add one, a line of figures, a row per guide ───────────── */
+/* Laid out by its own width, which the settings' index beside it takes from the page's. */
+.guides { display: flex; flex-direction: column; gap: var(--space-4); min-width: 0; container-type: inline-size; }
+.guides-head { display: flex; align-items: flex-end; justify-content: space-between; flex-wrap: wrap; gap: var(--space-3) var(--space-4); }
+/* The words give way first: the two buttons keep to the right until the line is too narrow for both. */
+.guides-title { flex: 1 1 300px; display: flex; flex-direction: column; gap: 4px; min-width: 0; max-width: 64ch; }
+.guides-title h2 { font-family: var(--display); font-size: 20px; line-height: 26px; font-weight: 600; letter-spacing: -0.015em; }
+.guides-title p { font-size: 13px; line-height: 19px; }
+.guides-actions { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2); }
+.guides-chevron { transition: transform 0.15s ease; }
+[aria-expanded='true'] > .guides-chevron { transform: rotate(180deg); }
+
+/* One discreet line: guides of the limit, files, what the names and descriptions cost on every message. */
+.guides-bar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 2px var(--space-4); margin-bottom: calc(var(--space-2) * -1); }
+.guides-summary { display: flex; flex-wrap: wrap; gap: 0 6px; margin: 0; font-size: 12.5px; line-height: 18px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.guides-summary > span + span::before { content: '·'; margin-right: 6px; color: var(--line-strong); }
+.guides-how-toggle { margin-right: -8px; padding: 0 8px; }
+
+/* How the assistant uses guides: three levels in a row (a column on phones), then the lines it receives. */
+.guides-how { display: flex; flex-direction: column; gap: var(--space-3); padding: var(--space-4); border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--surface); }
+.guides-steps { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); counter-reset: guide-step; }
+.guides-steps > li { position: relative; display: grid; grid-template-columns: 28px minmax(0, 1fr); grid-template-rows: auto auto auto; column-gap: 10px; row-gap: 2px; padding: 0 var(--space-4); border-left: 1px solid var(--line); counter-increment: guide-step; }
+.guides-steps > li:first-child { padding-left: 0; border-left: 0; }
+.guides-step-ico { grid-row: 1 / 4; display: inline-grid; place-items: center; width: 28px; height: 28px; border-radius: var(--radius-md); background: var(--accent-soft); color: var(--accent); }
+.guides-step-ico svg.lucide { width: 15px; height: 15px; }
+.guides-step-title { font-size: 13px; line-height: 18px; font-weight: 600; }
+.guides-step-title::before { content: counter(guide-step) '. '; color: var(--muted); font-weight: 500; }
+.guides-step-text { font-size: 12.5px; line-height: 17px; color: var(--muted); }
+.guides-step-figure { margin-top: 4px; font-size: 12.5px; line-height: 17px; font-weight: 500; color: var(--ink); }
+.guides-lines { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-2); padding-top: var(--space-2); border-top: 1px solid var(--line); }
+.guides-lines-toggle { margin-left: -8px; padding: 0 8px; }
+.guides-lines-body { display: flex; flex-direction: column; gap: 6px; width: 100%; }
+.guides-lines-text { margin: 0; max-height: 280px; overflow: auto; padding: 10px 12px; border-radius: var(--radius-md); background: var(--sunken); font-size: 12px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; scrollbar-width: thin; }
+.guides-lines-text:focus-visible { outline-offset: 0; }
+
+/* A guide: the whole row opens it (its link stretches over it); its menu and the not-mentioned link sit above. */
+.guide-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--surface); }
+.guide-row { position: relative; display: grid; grid-template-columns: 36px minmax(0, 1fr) auto; align-items: start; column-gap: var(--space-3); padding: 12px 10px 12px 14px; border-top: 1px solid var(--line); transition: background-color 0.12s ease; }
+.guide-row:first-child { border-top: 0; border-radius: var(--radius-lg) var(--radius-lg) 0 0; }
+.guide-row:last-child { border-radius: 0 0 var(--radius-lg) var(--radius-lg); }
+.guide-row:only-child { border-radius: var(--radius-lg); }
+.guide-row:hover { background: color-mix(in srgb, var(--sunken) 55%, var(--surface)); }
+.guide-row-ico { display: inline-grid; place-items: center; width: 36px; height: 36px; margin-top: 1px; border-radius: var(--radius-md); background: var(--accent-soft); color: var(--accent); }
+.guide-row-ico svg.lucide { width: 18px; height: 18px; }
+.guide-row-main { min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.guide-row-link { align-self: flex-start; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--display); font-size: 15px; line-height: 20px; font-weight: 600; letter-spacing: -0.01em; color: var(--ink); text-decoration: none; }
+.guide-row-link::after { content: ''; position: absolute; inset: 0; border-radius: var(--radius-md); }
+.guide-row:hover .guide-row-link { color: var(--accent); }
+.guide-row-link:focus-visible { outline: none; }
+.guide-row-link:focus-visible::after { outline: 2px solid var(--focus); outline-offset: -2px; }
+.guide-row-desc { margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; line-height: 19px; color: var(--muted); }
+.guide-row-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 14px; margin: 5px 0 0; font-size: 12px; line-height: 18px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.guide-row-meta > span, .guide-row-meta > a { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+.guide-row-meta svg.lucide { width: 13px; height: 13px; opacity: 0.85; }
+.guide-row-unmentioned { position: relative; padding: 0 4px; margin: 0 -4px; border-radius: var(--radius-sm); color: var(--muted); text-decoration: none; }
+.guide-row-unmentioned:hover { color: var(--ink); background: var(--sunken); text-decoration: underline; text-underline-offset: 3px; }
+.guide-row .pop { align-self: center; }
+.guide-row-more { color: var(--muted); }
+.guide-row-more[aria-expanded='true'] { background: var(--sunken); color: var(--ink); }
+.guide-row-menu { min-width: 210px; }
+.menu-item.danger, .menu-item.danger svg.lucide { color: var(--bad); }
+.menu-item.danger:hover, .menu-item.danger:focus-visible { background: var(--bad-soft); }
+
+/* No guides yet: what one is, the two ways to add one, where the format is described. */
+.guides-empty { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-3); padding: var(--space-8) var(--space-6); border: 1px dashed var(--line-button); border-radius: var(--radius-lg); }
+.guides-empty-ico { display: inline-grid; place-items: center; width: 40px; height: 40px; border-radius: var(--radius-lg); background: var(--accent-soft); color: var(--accent); }
+.guides-empty-ico svg.lucide { width: 20px; height: 20px; }
+.guides-empty-title { margin: 0; font-family: var(--display); font-size: 17px; line-height: 22px; font-weight: 600; letter-spacing: -0.01em; }
+.guides-empty-text { max-width: 62ch; color: var(--muted); text-wrap: pretty; }
+.guides-empty-link { display: inline-flex; align-items: center; gap: 3px; color: var(--accent); text-underline-offset: 3px; }
+.guides-empty-link svg.lucide { width: 12px; height: 12px; }
+
+/* Narrower: the three levels one under another, each with its figure at the end of its line. */
+@container (max-width: 759px) {
+  .guides-steps { grid-template-columns: minmax(0, 1fr); row-gap: var(--space-3); }
+  .guides-steps > li, .guides-steps > li:first-child { grid-template-columns: 28px minmax(0, 1fr) auto; grid-template-rows: auto auto; padding: var(--space-3) 0 0; border-left: 0; border-top: 1px solid var(--line); }
+  .guides-steps > li:first-child { padding-top: 0; border-top: 0; }
+  .guides-step-ico { grid-row: 1 / 3; }
+  .guides-step-figure { grid-column: 3; grid-row: 1 / 3; align-self: center; margin: 0 0 0 var(--space-3); text-align: right; white-space: nowrap; }
+}
+/* Phones: the figure goes under its words; the row's menu stays at its top corner. */
+@container (max-width: 520px) {
+  .guides-steps > li, .guides-steps > li:first-child { grid-template-columns: 28px minmax(0, 1fr); grid-template-rows: auto auto auto; }
+  .guides-step-ico { grid-row: 1 / 4; }
+  .guides-step-figure { grid-column: 2; grid-row: auto; margin: 2px 0 0; text-align: left; white-space: normal; }
+  .guides-empty { padding: var(--space-6) var(--space-4); }
+  .guide-row { grid-template-columns: 32px minmax(0, 1fr) auto; column-gap: 10px; padding: 12px 6px 12px 12px; }
+  .guide-row-ico { width: 32px; height: 32px; }
+  .guide-row-ico svg.lucide { width: 16px; height: 16px; }
+  .guide-row .pop { align-self: start; }
+  .guide-row-meta { gap: 2px 12px; }
+  .guides-actions { width: 100%; }
+  .guides-actions .btn { flex: 1 1 auto; }
+  /* Under the figures, on a line of its own: its icon lines up with them. */
+  .guides-how-toggle { margin: 0 0 0 -8px; }
+}
 
 /* ───────────── The guide reader: the files' tree, the document as the canvas, its sections ───────────── */
 .guide-page { gap: var(--space-4); }
@@ -621,6 +714,10 @@ svg.lucide.guide-node-chevron { width: 14px; height: 14px; }
 .guide-doc { min-width: 0; width: 100%; max-width: 80ch; margin: 0 auto; display: flex; flex-direction: column; }
 .guide-overview { display: flex; flex-direction: column; gap: var(--space-3); padding-bottom: var(--space-5); margin-bottom: var(--space-2); border-bottom: 1px solid var(--line); }
 .guide-description { font-size: 16px; line-height: 1.6; text-wrap: pretty; }
+/* A long description shows its first lines; the rest opens on demand. */
+.guide-description-box { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; }
+.guide-description.is-clamped { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; line-clamp: 4; overflow: hidden; }
+.guide-description-toggle { margin-left: -11px; }
 .guide-stats { display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-8); margin: 0; }
 .guide-stats div { display: flex; flex-direction: column; gap: 2px; }
 .guide-stats dt { font-size: 11px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }

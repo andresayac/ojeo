@@ -44,12 +44,21 @@ const BODIES: Record<string, string> = {
 };
 
 function Harness() {
-  // As the team's administration does: the file comes from the address.
+  // As the team's administration does: the file, and the filter the list of guides asks for, come from the address.
   const { query } = useLocation();
-  return <GuideReader team="acme/sales" name="sales-guide" file={query.get('file')} summary={undefined} reload={async () => {}} />;
+  return (
+    <GuideReader
+      team="acme/sales"
+      name="sales-guide"
+      file={query.get('file')}
+      unmentioned={query.get('show') === 'unmentioned'}
+      summary={undefined}
+      reload={async () => {}}
+    />
+  );
 }
 
-function setup() {
+function setup(start = START, description = guide.description) {
   let files = Object.keys(BODIES).map((path) =>
     entry(path, {
       size: BODIES[path]!.length,
@@ -58,7 +67,7 @@ function setup() {
     }),
   );
   const routes: Record<string, Parameters<typeof fakeServer>[0][string]> = {
-    [`GET ${BASE}`]: () => guide,
+    [`GET ${BASE}`]: () => ({ ...guide, description }),
     [`GET ${BASE}/files`]: () => ({ files }),
     [`GET ${BASE}/search`]: (r): GuideSearch => ({
       query: r.query.get('q') ?? '',
@@ -75,7 +84,7 @@ function setup() {
     };
   }
   const server = fakeServer(routes);
-  history.replaceState(null, '', START);
+  history.replaceState(null, '', start);
   render(<Harness />);
   return server;
 }
@@ -180,5 +189,42 @@ describe('the guide reader', () => {
     // The last such file gone, the filter goes too: the whole tree shows again.
     expect(item(/^rules\.md/).getAttribute('aria-selected')).toBe('true');
     expect(item(/^SKILL\.md/)).toBeTruthy();
+  });
+
+  it('opens with only the files nothing mentions when the list of guides asks for them', async () => {
+    setup(`${START}&show=unmentioned`);
+    const chip = await screen.findByRole('button', { name: new RegExp(t('team.guides.reader.unmentioned')) });
+    expect(chip.getAttribute('aria-pressed')).toBe('true');
+    expect(within(tree()).getAllByRole('treeitem').map((li) => li.textContent?.split(/\d/)[0])).toEqual(['references', 'old.md']);
+    // The document is still the instructions; the filter goes off like any other.
+    expect(screen.getByRole('heading', { name: /Sales guide/, level: 2 })).toBeTruthy();
+    await userEvent.setup({ delay: null }).click(chip);
+    expect(item(/^SKILL\.md/)).toBeTruthy();
+  });
+
+  it('shows the first lines of a long description and all of it on demand, without leaving the guide', async () => {
+    // Nothing is laid out in jsdom: a clamped description is taller than its box, an open one is not.
+    vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(function (this: HTMLElement) {
+      return this.classList.contains('is-clamped') ? 260 : 0;
+    });
+    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockImplementation(function (this: HTMLElement) {
+      return this.classList.contains('is-clamped') ? 102 : 0;
+    });
+    const long = `Use when someone asks about orders. ${'It covers refunds, channels and regions. '.repeat(25)}`.trim();
+    setup(START, long);
+    const text = await screen.findByText(long);
+    expect(text.classList.contains('is-clamped')).toBe(true);
+    const more = screen.getByRole('button', { name: t('team.guides.reader.showAll') });
+    expect(more.getAttribute('aria-expanded')).toBe('false');
+    await userEvent.setup({ delay: null }).click(more);
+    expect(text.classList.contains('is-clamped')).toBe(false);
+    expect(screen.getByRole('button', { name: t('team.guides.reader.showLess') }).getAttribute('aria-expanded')).toBe('true');
+    expect(location.search).toBe('?tab=guides&guide=sales-guide');
+  });
+
+  it('shows a short description whole, with nothing to open', async () => {
+    setup();
+    await screen.findByText('Use when someone asks about orders');
+    expect(screen.queryByRole('button', { name: t('team.guides.reader.showAll') })).toBeNull();
   });
 });
