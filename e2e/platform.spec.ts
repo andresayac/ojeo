@@ -6,7 +6,8 @@ import { SCRIPTED } from './scripted.js';
  * one-time link and signs in, names the organization and its team, adds the
  * assistant's key, loads the sample data, filters and publishes the sample
  * dashboard, shares it by link with a password, asks the (scripted) assistant,
- * switches the language and signs out. Each test goes on from the one before.
+ * selects part of the page, edits it by touching and undoes, switches the
+ * language and signs out. Each test goes on from the one before.
  */
 
 const BASE_URL = process.env['E2E_BASE_URL'] ?? '';
@@ -22,6 +23,12 @@ let context: BrowserContext;
 let page: Page;
 /** The share link made by one test and opened by the next. */
 let shareLink = '';
+/** Script files of the web app the signed-in browser downloaded (each page and language is a file of its own). */
+const scripts: string[] = [];
+const downloaded = (list: string[], file: RegExp) => list.some((url) => file.test(new URL(url).pathname));
+/** The Spanish catalog, and the parts of the app only editors' pages use. */
+const SPANISH = /^\/assets\/es-[\w-]+\.js$/;
+const EDITOR = /^\/assets\/(DashboardView|ChatPanel)-[\w-]+\.js$/;
 
 const newContext = (browser: Browser) => browser.newContext({ baseURL: BASE_URL, locale: 'en-US', timezoneId: 'UTC' });
 const frameOf = (p: Page): FrameLocator => p.frameLocator('iframe.dash-frame');
@@ -44,6 +51,7 @@ const isDataRequest = (url: string, period?: string) => {
 test.beforeAll(async ({ browser }) => {
   expect(BASE_URL, 'the global setup starts the server').not.toBe('');
   context = await newContext(browser);
+  context.on('request', (r) => r.resourceType() === 'script' && scripts.push(r.url()));
   page = await context.newPage();
 });
 
@@ -69,6 +77,9 @@ test('the admin chooses a password with the one-time link and signs in', async (
   await page.getByLabel('Password').fill(PASSWORD);
   await page.getByRole('button', { name: 'Sign in' }).click();
   await expect(page.getByRole('heading', { name: 'Welcome' })).toBeVisible();
+  // An English page never downloads the Spanish catalog, and signing in no dashboard editor.
+  expect(downloaded(scripts, SPANISH)).toBe(false);
+  expect(downloaded(scripts, EDITOR)).toBe(false);
 });
 
 test('first run: the admin names the organization and its first team', async () => {
@@ -99,6 +110,8 @@ test('the sample data loads and its dashboard draws in the frame', async () => {
   await expect(page.getByRole('heading', { name: 'Sample shop sales', level: 1 })).toBeVisible();
   await firstData;
   await expectSampleDrawn(page);
+  // The dashboard's page came in its own file, when it was opened.
+  expect(downloaded(scripts, EDITOR)).toBe(true);
 });
 
 test('changing the period asks for the data of that period and draws it', async () => {
@@ -174,19 +187,71 @@ test('the assistant answers a turn (a scripted model, without the API)', async (
   await expect(page.getByText(SCRIPTED.answer)).toBeVisible();
   // The turn is over: a new message can be sent.
   await expect(page.getByRole('button', { name: 'Send' })).toBeVisible();
+  // The side panel closes; the conversation stays alive behind it.
+  await page.getByRole('button', { name: 'Assistant' }).click();
+  await expect(page.getByPlaceholder('Ask for a change or a figure…')).toBeHidden();
+});
+
+test('a part of the page is selected and says where its data comes from', async () => {
+  await page.getByRole('button', { name: 'More actions' }).click();
+  await page.getByRole('menuitem', { name: 'Select a part' }).click();
+  await expect(page.getByRole('status').filter({ hasText: 'Click any part of the dashboard' })).toBeVisible();
+  await frameOf(page).locator('.kpi-value').first().click();
+  const card = page.getByRole('tabpanel', { name: 'Selection' });
+  await expect(card).toBeVisible();
+  await expect(card).toContainText('dataset sample_sales_totals');
+  // Selecting ends with the click: the strip says so no more.
+  await expect(page.getByRole('status').filter({ hasText: 'Click any part of the dashboard' })).toBeHidden();
+  await page.getByRole('button', { name: 'Close the panel' }).click();
+  await expect(card).toBeHidden();
+});
+
+test('editing by touching saves drafts that undo and redo, with the buttons and the keys', async () => {
+  await page.getByRole('button', { name: 'Edit' }).click();
+  // Editing is always on the latest draft.
+  await expect(page).toHaveURL(/version=draft/);
+  const outline = page.getByRole('complementary', { name: 'Outline' });
+  const stores = outline.getByRole('button', { name: /Stores/ });
+  await expect(stores).toContainText('Full');
+  await stores.click();
+  const block = page.getByRole('tabpanel', { name: 'Block' });
+  await block.getByRole('radiogroup', { name: 'Width' }).getByRole('radio', { name: '1/2' }).click();
+  const status = page.locator('.edit-status');
+  await expect(status).toHaveText(/Saved as version \d+/);
+  await expect(stores).toContainText('1/2');
+
+  await page.getByRole('button', { name: 'Undo', exact: true }).click();
+  await expect(stores).toContainText('Full');
+  await page.getByRole('button', { name: 'Redo', exact: true }).click();
+  await expect(stores).toContainText('1/2');
+  await expect(page.getByRole('button', { name: 'Redo', exact: true })).toBeDisabled();
+  // Ctrl+Z outside a text field undoes as well.
+  await page.locator('.dash-body h1').click();
+  await page.keyboard.press('Control+z');
+  await expect(stores).toContainText('Full');
+  await expect(page.getByRole('button', { name: 'Redo', exact: true })).toBeEnabled();
+
+  await page.getByRole('button', { name: 'Done' }).click();
+  await expect(outline).toBeHidden();
+  await expectSampleDrawn(page);
 });
 
 test('the interface switches to Spanish, keeps it after a reload, and back to English', async () => {
   const person = page.locator('button.person');
+  expect(downloaded(scripts, SPANISH)).toBe(false);
   await person.click();
   await page.getByRole('menuitemradio', { name: 'Español' }).click();
   await expect(page.getByRole('menuitemradio', { name: 'Español' })).toHaveAttribute('aria-checked', 'true');
   await expect(page.getByText('Idioma')).toBeVisible();
+  // Spanish is a file of its own, downloaded when it is picked.
+  expect(downloaded(scripts, SPANISH)).toBe(true);
   await page.keyboard.press('Escape');
 
   await page.reload();
   await expect(page.getByRole('button', { name: 'Compartir' })).toBeVisible();
-  await expect(page.locator('.dash-titles .tag')).toHaveText('Publicado');
+  await expect(page.getByRole('button', { name: 'Más acciones' })).toBeVisible();
+  // The draft edited above was not published again.
+  await expect(page.locator('.dash-titles .tag')).toHaveText('Cambios sin publicar');
   await expectSampleDrawn(page);
 
   await person.click();
