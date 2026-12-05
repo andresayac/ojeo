@@ -616,7 +616,8 @@ export interface TeamAdmin {
   organization: { id: string; name: string };
   can_manage_organization: boolean;
   mail: boolean;
-  members: { email: string; name: string; role: Role; active: boolean; areas: string[] }[];
+  /** sso: the organization's single sign-on gave this membership and keeps it up to date. */
+  members: { email: string; name: string; role: Role; active: boolean; sso?: boolean; areas: string[] }[];
   invitations: Invitation[];
   areas: { id: string; name: string; members: string[]; dashboards: number }[];
   connections: {
@@ -904,6 +905,44 @@ export interface OrganizationAdmin {
   delivery_domains: string[];
   outside_recipients: number;
   design_systems: DesignSystem[];
+  /** The organization's single sign-on, null when it has none; the redirect URI its provider must know. */
+  sso: SsoSettings | null;
+  sso_redirect_uri: string;
+}
+
+/** A rule of single sign-on: people in this group of the provider ("*": everyone) get this team and role. */
+export interface SsoRule {
+  group: string;
+  team: string;
+  role: Role;
+}
+
+/** An organization's identity provider (OpenID Connect), as its admins see it: the secret never comes back. */
+export interface SsoSettings {
+  issuer: string;
+  client_id: string;
+  has_secret: boolean;
+  label: string;
+  domains: string[];
+  groups_claim: string;
+  rules: SsoRule[];
+  required: boolean;
+  enabled: boolean;
+  redirect_uri: string;
+  updated_at: string;
+}
+
+export interface SsoInput {
+  issuer: string;
+  client_id: string;
+  /** Empty: keep the one saved. */
+  client_secret: string;
+  label: string;
+  domains: string;
+  groups_claim: string;
+  rules: SsoRule[];
+  required: boolean;
+  enabled: boolean;
 }
 
 export interface InstallationAdmin {
@@ -983,6 +1022,9 @@ export const admin = {
       ? request<DesignSystem>('POST', `/api/admin/orgs/${enc(org)}/design-systems`, input)
       : request<DesignSystem>('PUT', `/api/admin/orgs/${enc(org)}/design-systems/${enc(id)}`, input),
   deleteDesignSystem: (org: string, id: string) => request<{ ok: true }>('DELETE', `/api/admin/orgs/${enc(org)}/design-systems/${enc(id)}`),
+  /** Saves the organization's single sign-on, once the server checked that its provider answers. */
+  saveSso: (org: string, input: SsoInput) => request<SsoSettings>('PUT', `/api/admin/orgs/${enc(org)}/sso`, input),
+  removeSso: (org: string) => request<{ ok: true }>('DELETE', `/api/admin/orgs/${enc(org)}/sso`),
   /** The design system the team's dashboards use unless they pick another; null: the platform's look. */
   setTeamDesignSystem: (team: string, design: string | null) => request<{ design: string | null }>('PUT', `${teamPath(team)}/design-system`, { design }),
   /** Deletes or renames a dataset no dashboard uses. */
@@ -1109,7 +1151,10 @@ export const chat = {
 };
 
 export const account = {
-  options: () => request<{ mail: boolean; locale: string }>('GET', '/api/auth/options'),
+  /** sso: a button with the provider's name, 'discover' (an email first, to find the provider), or null. */
+  options: () => request<{ mail: boolean; locale: string; sso?: { label: string } | 'discover' | null }>('GET', '/api/auth/options'),
+  /** Starts a single sign-on: where to go to sign in with the provider. */
+  ssoStart: (email?: string) => request<{ url: string }>('POST', '/api/auth/sso/start', email ? { email } : {}),
   forgot: (email: string) => request<{ ok: true; mail: boolean }>('POST', '/api/auth/forgot', { email }),
   reset: (token: string) => request<{ email: string }>('GET', `/api/auth/reset/${enc(token)}`),
   setPassword: (token: string, password: string) => request<{ ok: true; email: string }>('POST', '/api/auth/reset', { token, password }),

@@ -29,6 +29,8 @@ export async function sweep(db: Db): Promise<Record<string, number>> {
     query_log: await run(`DELETE FROM query_log WHERE created_at < now() - interval '${QUERY_LOG_DAYS} days'`),
     rate_limits: await run('DELETE FROM rate_limits WHERE window_end < now()'),
     share_unlocks: await run('DELETE FROM share_unlocks WHERE expires_at < now()'),
+    // Single sign-ons that never came back from the provider (each lasts ten minutes).
+    sso_states: await run(`DELETE FROM sso_states WHERE created_at < now() - interval '1 hour'`),
     running_turns: await sweepStaleTurns(db),
     dataset_results: await trimResults(db),
     query_slots: await sweepQuerySlots(db),

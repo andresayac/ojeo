@@ -326,7 +326,7 @@ describe('password recovery', () => {
 
   it('emails a one-time link that sets a new password and closes sessions', async () => {
     const old = await signedIn('forgetful@demo.com');
-    expect((await browser().req('GET', '/api/auth/options')).json).toEqual({ mail: true, locale: 'en-US' });
+    expect((await browser().req('GET', '/api/auth/options')).json).toEqual({ mail: true, locale: 'en-US', sso: null });
     expect((await browser().req('POST', '/api/auth/forgot', { email: 'forgetful@demo.com' })).json).toEqual({ ok: true, mail: true });
     const token = await eventually(() => {
       try {
@@ -350,7 +350,7 @@ describe('password recovery', () => {
     await new Promise((r) => setTimeout(r, 50));
     expect(outbox.length).toBe(before);
     expect((await browser(false).req('POST', '/api/auth/forgot', { email: 'forgetful@demo.com' })).json).toEqual({ ok: true, mail: false });
-    expect((await browser(false).req('GET', '/api/auth/options')).json).toEqual({ mail: false, locale: 'en-US' });
+    expect((await browser(false).req('GET', '/api/auth/options')).json).toEqual({ mail: false, locale: 'en-US', sso: null });
   });
 
   it('lets the installation admin create a reset link', async () => {

@@ -1,7 +1,7 @@
 import type { Hono } from 'hono';
 import { audit } from '../audit.js';
-import { UserError } from '../errors.js';
-import { deleteCookie, getCookie } from 'hono/cookie';
+import { isUserError, UserError } from '../errors.js';
+import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
 import { createOrganization, createTeam, issueToken, listTokens, revokeToken } from '../admin.js';
 import {
   acceptInvitation,
@@ -23,7 +23,8 @@ import type { Principal } from '../auth.js';
 import { Schedules } from '../schedules/service.js';
 import { resetMail, trySend, type Mailer } from '../mail.js';
 import { openSession, readSession, SESSION_COOKIE, signIn, signOut, switchTeam, type Session } from '../sessions.js';
-import { clientAddress } from '../limiter.js';
+import { addressKey, clientAddress, Limiter } from '../limiter.js';
+import { finishSso, passwordAllowed, SSO_BROWSER_COOKIE, SSO_CALLBACK_PATH, SSO_STATE_MINUTES, ssoOption, startSso } from '../sso.js';
 import type { checkApiKey } from '../ai/agent.js';
 import type { checkOpenAiKey } from '../ai/openai-compatible.js';
 import type { McpServices } from '../mcp.js';
@@ -50,6 +51,9 @@ import { TouchEditSchema } from '../dashboards/touch.js';
 
 /** Routes that do not act on the active team, so a window showing another team may call them. */
 const TEAM_FREE_PATH = /^\/api\/(auth|shared|me|invitations|setup|admin)(\/|$)/;
+
+/** Single sign-ons started from one address in 15 minutes: each keeps a state for ten minutes. */
+const SSO_STARTS = new Limiter('sso-start', 30, 15 * 60_000);
 
 /** JSON API used by the web app. Every call is scoped to the session's active team. */
 
@@ -135,7 +139,13 @@ export function apiRoutes(root: Hono, services: McpServices, options: ApiOptions
     const email = typeof b['email'] === 'string' ? b['email'] : '';
     const password = typeof b['password'] === 'string' ? b['password'] : '';
     try {
-      const result = email && password ? await signIn(db, email, password, addressOf(c)) : null;
+      // A right password still does not open a session where the person's organization signs in only with its provider.
+      const onlySso = async (userId: string, address: string) => {
+        if (!(await passwordAllowed(db, userId, address))) {
+          throw new UserError('Your organization signs in with single sign-on: use its button instead of a password.', 'forbidden', 'auth.sso_required');
+        }
+      };
+      const result = email && password ? await signIn(db, email, password, addressOf(c), onlySso) : null;
       if (!result) return c.json({ error: 'Wrong email or password.' }, 401);
       setSessionCookie(c, result, secure);
       return c.json({ ok: true });
@@ -144,8 +154,63 @@ export function apiRoutes(root: Hono, services: McpServices, options: ApiOptions
     }
   });
 
-  /** Public: whether this installation sends email, so the sign-in page offers recovery. */
-  app.get('/api/auth/options', (c) => c.json({ mail: Boolean(options.mailer), locale: options.locale }));
+  /** Public: whether this installation sends email, so the sign-in page offers recovery, and its single sign-on. */
+  app.get('/api/auth/options', async (c) => {
+    try {
+      return c.json({ mail: Boolean(options.mailer), locale: options.locale, sso: await ssoOption(db) });
+    } catch (err) {
+      return fail(c, err);
+    }
+  });
+
+  /**
+   * Starts a single sign-on: the address of the organization's provider, for
+   * the page to go to, and a cookie that ties the sign-in to this browser.
+   * With an email, the provider of its domain.
+   */
+  app.post('/api/auth/sso/start', async (c) => {
+    try {
+      const from = addressOf(c);
+      if (!(await SSO_STARTS.take(db, from ? (addressKey(from) ?? 'unknown') : 'unknown'))) {
+        return c.json({ error: 'Too many sign-ins started from here. Wait a few minutes.', code: 'sso.too_many' }, 429);
+      }
+      const email = str(await body(c), 'email');
+      const started = await startSso(db, { email, publicUrl: options.publicUrl });
+      setCookie(c, SSO_BROWSER_COOKIE, started.browser, { httpOnly: true, sameSite: 'Lax', secure, path: '/api/auth/sso', maxAge: SSO_STATE_MINUTES * 60 });
+      return c.json({ url: started.url });
+    } catch (err) {
+      return fail(c, err);
+    }
+  });
+
+  /**
+   * Where the provider sends people back. A good sign-in opens a session and
+   * goes home; anything else goes back to the sign-in page, which says why
+   * (by the error's code), so nothing of the provider's answer is shown raw.
+   */
+  app.get(SSO_CALLBACK_PATH, async (c) => {
+    const back = (code: string) => c.redirect(`/login?sso=${encodeURIComponent(code)}`, 303);
+    const browser = getCookie(c, SSO_BROWSER_COOKIE) ?? '';
+    deleteCookie(c, SSO_BROWSER_COOKIE, { path: '/api/auth/sso', secure });
+    c.header('referrer-policy', 'no-referrer');
+    c.header('cache-control', 'no-store');
+    // The person said no, or the provider could not sign them in.
+    if (c.req.query('error')) return back(c.req.query('error') === 'access_denied' ? 'sso.denied' : 'sso.provider_error');
+    try {
+      const done = await finishSso(db, services.pool.box, {
+        state: c.req.query('state') ?? '',
+        code: c.req.query('code') ?? '',
+        browser,
+        publicUrl: options.publicUrl,
+      });
+      setSessionCookie(c, await openSession(db, done.userId), secure);
+      return c.redirect('/', 303);
+    } catch (err) {
+      if (isUserError(err)) return back(err.code ?? 'sso.failed');
+      console.error('[sso]', err);
+      return back('sso.failed');
+    }
+  });
 
   /** Always answers the same, so it does not reveal who has an account. */
   app.post('/api/auth/forgot', async (c) => {

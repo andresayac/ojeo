@@ -124,9 +124,17 @@ export async function teamsOf(db: Db, userId: string): Promise<TeamMembership[]>
 
 /**
  * Checks the password and opens a session in the person's first team.
- * `address` is the visitor's (see `clientAddress`), for the brakes.
+ * `address` is the visitor's (see `clientAddress`), for the brakes. `allowed`
+ * runs once the password is right, before the session opens: it throws when
+ * this person may not sign in with a password (single sign-on only).
  */
-export async function signIn(db: Db, emailInput: string, password: string, address?: string): Promise<{ token: string; expires: Date } | null> {
+export async function signIn(
+  db: Db,
+  emailInput: string,
+  password: string,
+  address?: string,
+  allowed?: (userId: string, email: string) => Promise<void>,
+): Promise<{ token: string; expires: Date } | null> {
   const email = emailInput.trim().toLowerCase();
   if (!email || email.length > MAX_EMAIL_LENGTH || !password || password.length > MAX_PASSWORD_LENGTH) return null;
   const from = address ? addressKey(address) : undefined;
@@ -151,6 +159,7 @@ export async function signIn(db: Db, emailInput: string, password: string, addre
   if (user.password_hash && outdated(user.password_hash)) {
     await db.query('UPDATE users SET password_hash = $2 WHERE id = $1', [user.id, await hashPassword(password)]);
   }
+  await allowed?.(user.id, email);
   return openSession(db, user.id);
 }
 

@@ -72,6 +72,7 @@ import { deleteDataset, renameDataset, setCertified, teamDataset, teamDatasets }
 import { shareLinksEnabled } from '../shares.js';
 import { parseDomains } from '../schedules/outside.js';
 import { deleteDesignSystem, listDesignSystems, saveDesignSystem, setTeamDesignSystem, teamDesignChoices } from '../design-systems.js';
+import { removeSso, saveSso, SSO_CALLBACK_PATH, ssoSettings } from '../sso.js';
 import { adminAction, audit, listAudit, redact } from '../audit.js';
 import { invitationMail, trySend, type Mailer } from '../mail.js';
 import { body, fail, str, type ApiApp, type Ctx } from './common.js';
@@ -343,6 +344,8 @@ export function adminRoutes(app: ApiApp, services: PlatformServices, options: Ad
           )[0]?.n ?? 0,
         delivery_domains: await deliveryDomainsOf(org.id),
         design_systems: await listDesignSystems(db, org.id),
+        sso: await ssoSettings(db, org.id, options.publicUrl),
+        sso_redirect_uri: `${options.publicUrl}${SSO_CALLBACK_PATH}`,
         // Addresses outside the teams that deliveries go to now, in the approved domains or not.
         outside_recipients:
           (
@@ -371,6 +374,24 @@ export function adminRoutes(app: ApiApp, services: PlatformServices, options: Ad
       const domains = parseDomains((await body(c))['domains']);
       await db.query('UPDATE organizations SET delivery_domains = $2 WHERE id = $1', [org.id, domains]);
       return c.json({ domains });
+    }),
+  );
+
+  // Single sign-on: the organization's identity provider for its email domains. Saving checks that the provider answers.
+  app.put(
+    '/api/admin/orgs/:org/sso',
+    guarded(async (c, s) => {
+      const org = await managedOrganization(c, s.userId);
+      return c.json(await saveSso(db, pool.box, { organizationId: org.id, userId: s.userId, input: await body(c), publicUrl: options.publicUrl }));
+    }),
+  );
+
+  app.delete(
+    '/api/admin/orgs/:org/sso',
+    guarded(async (c, s) => {
+      const org = await managedOrganization(c, s.userId);
+      await removeSso(db, org.id);
+      return c.json({ ok: true });
     }),
   );
 

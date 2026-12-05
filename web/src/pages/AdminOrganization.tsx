@@ -7,6 +7,7 @@ import { PendingInvitations } from './AdminTeam';
 import { AssistantSettings } from './AdminAssistant';
 import { AuditLog } from './AdminAudit';
 import { DesignSystemsSetting } from './AdminDesignSystems';
+import { SsoSetting } from './AdminSso';
 
 /** Share links on or off for every team of the organization; while off, the links that exist stop working. */
 function ShareLinksSetting({ org, enabled, active, reload }: { org: string; enabled: boolean; active: number; reload: () => Promise<void> | void }) {
@@ -254,6 +255,7 @@ export function AdminOrganization({ org, onChanged }: { org: string; onChanged: 
       <AssistantSettings org={org} />
       <ShareLinksSetting org={org} enabled={data.share_links} active={data.active_share_links} reload={reload} />
       <DeliveryDomainsSetting org={org} domains={data.delivery_domains} outside={data.outside_recipients} reload={reload} />
+      <SsoSetting org={org} sso={data.sso} redirectUri={data.sso_redirect_uri} teams={data.teams.map((x) => ({ id: x.id, name: x.name }))} reload={reload} />
       <DesignSystemsSetting org={org} systems={data.design_systems} reload={reload} />
       <AuditLog load={orgAudit} showTeam title={t('audit.title')} />
     </section>

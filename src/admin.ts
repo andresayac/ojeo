@@ -190,9 +190,10 @@ export async function setMember(db: Db, input: { team: string; email: string; ro
   const userId = await findUserId(db, input.email);
   await db.transaction(async (tx) => {
     if (input.role !== 'lead') await keepOneLead(tx, team.id, userId);
+    // An admin's choice is the admin's from now on: single sign-on no longer changes this membership.
     await tx.query(
       `INSERT INTO team_members (team_id, user_id, role) VALUES ($1, $2, $3)
-       ON CONFLICT (team_id, user_id) DO UPDATE SET role = EXCLUDED.role`,
+       ON CONFLICT (team_id, user_id) DO UPDATE SET role = EXCLUDED.role, managed_by = NULL`,
       [team.id, userId, input.role],
     );
   });
@@ -607,8 +608,9 @@ export async function connectionHealth(db: Db, connectionId: string) {
 }
 
 export async function teamAdminView(db: Db, plugins: PluginRegistry, teamId: string) {
-  const members = await db.query<{ email: string; name: string; role: Role; has_password: boolean }>(
-    `SELECT u.email, u.name, m.role, u.password_hash IS NOT NULL AS has_password
+  // Someone who signed in once (with a password or through single sign-on) is active.
+  const members = await db.query<{ email: string; name: string; role: Role; has_password: boolean; managed_by: string | null }>(
+    `SELECT u.email, u.name, m.role, m.managed_by, (u.password_hash IS NOT NULL OR EXISTS (SELECT 1 FROM user_identities i WHERE i.user_id = u.id)) AS has_password
        FROM team_members m JOIN users u ON u.id = m.user_id
       WHERE m.team_id = $1 ORDER BY CASE m.role WHEN 'lead' THEN 0 WHEN 'editor' THEN 1 ELSE 2 END, u.name`,
     [teamId],
@@ -637,6 +639,8 @@ export async function teamAdminView(db: Db, plugins: PluginRegistry, teamId: str
       name: m.name,
       role: m.role,
       active: m.has_password,
+      // The organization's single sign-on gave this membership, and keeps it up to date.
+      sso: m.managed_by === 'sso',
       areas: areas.filter((a) => a.emails?.includes(m.email)).map((a) => a.slug),
     })),
     areas: areas.map((a) => ({ id: a.slug, name: a.name, members: a.emails ?? [], dashboards: a.dashboards })),
@@ -684,7 +688,7 @@ export async function organizationAdminView(db: Db, organizationId: string) {
 
 export async function listPeople(db: Db) {
   const rows = await db.query<{ email: string; name: string; is_admin: boolean; has_password: boolean; teams: string[] | null; orgs: string[] | null }>(
-    `SELECT u.email, u.name, u.is_admin, u.password_hash IS NOT NULL AS has_password,
+    `SELECT u.email, u.name, u.is_admin, (u.password_hash IS NOT NULL OR EXISTS (SELECT 1 FROM user_identities i WHERE i.user_id = u.id)) AS has_password,
             (SELECT array_agg(o.slug || '/' || t.slug ORDER BY o.slug, t.slug)
                FROM team_members m JOIN teams t ON t.id = m.team_id JOIN organizations o ON o.id = t.organization_id
               WHERE m.user_id = u.id) AS teams,

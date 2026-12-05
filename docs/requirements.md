@@ -262,7 +262,7 @@ The second thing the assistant does: a person asks a question and it investigate
 | EQU-5 | A person can belong to several teams and chooses their active team. Dashboards and data are not mixed. | Support | Done |
 | EQU-6 | A consolidation team is a normal team with a connection that reaches the databases of others. | Support | Done. Nothing to build: it follows from the model |
 | VIS-3 | Capabilities: view, create, edit and share, distributed across the viewer, editor and team lead roles. | Support | Done |
-| AUT-3 | SSO via OIDC (Microsoft 365, Google, Keycloak…) and team assignment from the identity provider. | Later | Not started |
+| AUT-3 | SSO via OIDC (Microsoft 365, Google, Keycloak…) and team assignment from the identity provider. | Later | Done. Per organization, for its email domains: authorization code with PKCE, checked ID tokens, teams by the provider's groups at each sign-in, and optionally single sign-on only (installation admins keep their password) |
 | AUT-4 | SAML and two-factor authentication. | Later | Not started |
 | EQU-7 | Sync members from a directory. | Later | Not started |
 
@@ -303,7 +303,7 @@ Core requirements, by step of the loop:
 | Sign-in and tokens | 2 | 0 | 0 |
 | **Core, total (61)** | **60** | **1** | **0** |
 
-Around the core: the 33 support requirements are done. Of the 38 later requirements, 5 are done (FUE-9, IA-9, IA-10, SHR-3, TAB-16), 4 are partly covered and the rest are not started.
+Around the core: the 33 support requirements are done. Of the 38 later requirements, 6 are done (AUT-3, FUE-9, IA-9, IA-10, SHR-3, TAB-16), 4 are partly covered and the rest are not started.
 
 So the loop from creating a report to delivering it is built, and a first report no longer needs a database: a file or the sample data is enough. What is left in the core is the product's name (OSS-1).
 
@@ -328,9 +328,9 @@ In this order. Each item closes a gap in the core.
 5. **Open source basics** (OSS-1): license, contribution guide and public repository are done; the name is still the owner's decision.
 6. **Components from real reports** (CMP-6): done, with dependent and search filters (TAB-13).
 
-After the core, in the order they are most likely to matter: SSO (AUT-3), custom components and the plugin kit (CMP-7, CMP-8), and application connectors over MCP (MCP-2 to MCP-10).
+After the core, in the order they are most likely to matter: custom components and the plugin kit (CMP-7, CMP-8), and application connectors over MCP (MCP-2 to MCP-10).
 
-What has been delivered so far is described in the README: the MCP server and the data layer, the page format with its components and plugins, administration, the Docker installation, the assistant next to the dashboard, the creation wizard, editing by selecting and touching, version history, the analysis assistant, guides, certified datasets, the audit log, the regional and currency settings, the controls to edit a component by hand, the design systems and the assistant looking at the dashboard.
+What has been delivered so far is described in the README: the MCP server and the data layer, the page format with its components and plugins, administration, the Docker installation, the assistant next to the dashboard, the creation wizard, editing by selecting and touching, version history, the analysis assistant, guides, certified datasets, the audit log, the regional and currency settings, the controls to edit a component by hand, the design systems, the assistant looking at the dashboard and single sign-on.
 
 ## 8. The model
 

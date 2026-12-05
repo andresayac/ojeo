@@ -359,7 +359,7 @@ export async function acceptInvitation(
       if (current[0]?.role === 'lead' && inv.role !== 'lead') await keepOneLead(tx, inv.team_id!, userId);
       await tx.query(
         `INSERT INTO team_members (team_id, user_id, role) VALUES ($1, $2, $3)
-         ON CONFLICT (team_id, user_id) DO UPDATE SET role = EXCLUDED.role`,
+         ON CONFLICT (team_id, user_id) DO UPDATE SET role = EXCLUDED.role, managed_by = NULL`,
         [inv.team_id, userId, inv.role],
       );
       await tx.query('UPDATE users SET last_team_id = $2 WHERE id = $1', [userId, inv.team_id]);

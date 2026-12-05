@@ -401,6 +401,11 @@ function Members({ team, data, me, reload }: { team: string; data: TeamAdmin; me
                       </strong>
                       <span className="muted small">{m.email}</span>
                       {!m.active && <WarnTag>{t('admin.people.noPassword')}</WarnTag>}
+                      {m.sso && (
+                        <span className="tag" title={t('team.ssoMemberHint')}>
+                          {t('team.ssoMember')}
+                        </span>
+                      )}
                     </div>
                   </td>
                   <td>

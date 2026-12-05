@@ -79,7 +79,7 @@ const KNOWN = new Set([
   'plugin.disable', 'team.region', 'guide.create', 'guide.update', 'guide.delete', 'guide.import', 'guide.file_delete', 'guide.files_allowed', 'dataset.certify', 'dataset.uncertify', 'dashboard.publish',
   'token.create', 'token.revoke', 'ai.question', 'ai.analysis', 'dashboard.archive', 'dashboard.restore', 'dashboard.delete',
   'dashboard.duplicate', 'dashboard.move', 'dashboard.access', 'dashboard.team_share', 'dashboard.team_unshare', 'schedule.create', 'schedule.update', 'schedule.delete', 'schedule.unsubscribe', 'dataset.delete', 'dataset.rename', 'share.create', 'share.revoke', 'org.share_links', 'org.delivery_domains', 'setup',
-  'design.create', 'design.update', 'design.delete', 'team.design_system',
+  'design.create', 'design.update', 'design.delete', 'team.design_system', 'org.sso', 'org.sso_removed', 'sso.provision',
 ]);
 
 function actionLabel(action: string): string {
