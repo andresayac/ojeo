@@ -220,6 +220,22 @@ const MESSAGES: Record<string, Record<string, string>> = {
     'delta.better': 'better',
     'delta.worse': 'worse',
     'kpi.previous': 'vs previous period',
+    'chart.combo': 'Bar and line chart',
+    'spark.since': 'since {from}',
+    'spark.aria': '{label}: {n} points, from {first} to {last}',
+    'progress.of': '{value} of {goal}',
+    'progress.left': '{value} to go',
+    'progress.reached': 'Goal reached',
+    'progress.over': '{value} over',
+    'progress.limitLeft': '{value} left',
+    'progress.limitOver': 'Over the limit by {value}',
+    'progress.aria': '{pct} of the goal',
+    'progress.noGoal': 'Set goal (a column of the data) or target (a number).',
+    'progress.noGoalValue': 'No goal',
+    'progress.limited': 'Showing {n} of {total} groups.',
+    'pivot.total': 'Total',
+    'pivot.columnsLimited': 'Showing {n} of {total} columns; the totals count them all.',
+    'pivot.rowsLimited': 'Showing {n} of {total} rows.',
     'drill.hint': 'Show the rows behind this figure',
     'component.missing': 'The component <{tag}> is not available.',
     'component.failed': 'This component failed to draw: {message}',
@@ -286,6 +302,22 @@ const MESSAGES: Record<string, Record<string, string>> = {
     'delta.better': 'mejor',
     'delta.worse': 'peor',
     'kpi.previous': 'frente al periodo anterior',
+    'chart.combo': 'Gráfico de barras y líneas',
+    'spark.since': 'desde {from}',
+    'spark.aria': '{label}: {n} puntos, de {first} a {last}',
+    'progress.of': '{value} de {goal}',
+    'progress.left': 'faltan {value}',
+    'progress.reached': 'Objetivo alcanzado',
+    'progress.over': '{value} por encima',
+    'progress.limitLeft': 'quedan {value}',
+    'progress.limitOver': 'Supera el límite en {value}',
+    'progress.aria': '{pct} del objetivo',
+    'progress.noGoal': 'Indica goal (una columna de los datos) o target (un número).',
+    'progress.noGoalValue': 'Sin objetivo',
+    'progress.limited': 'Se muestran {n} de {total} grupos.',
+    'pivot.total': 'Total',
+    'pivot.columnsLimited': 'Se muestran {n} de {total} columnas; los totales las cuentan todas.',
+    'pivot.rowsLimited': 'Se muestran {n} de {total} filas.',
     'drill.hint': 'Ver las filas que hay detrás de esta cifra',
     'component.missing': 'El componente <{tag}> no está disponible.',
     'component.failed': 'Este componente no se pudo dibujar: {message}',
@@ -854,7 +886,7 @@ function drawSkeleton(el: HTMLElement) {
     return d;
   };
   el.textContent = '';
-  if (tag === 'pt-kpi') {
+  if (tag === 'pt-kpi' || tag === 'pt-sparkline') {
     const card = box('kpi');
     const label = document.createElement('span');
     label.className = 'kpi-label';
@@ -869,9 +901,15 @@ function drawSkeleton(el: HTMLElement) {
     h.textContent = title;
     el.appendChild(h);
   }
-  if (tag === 'pt-table' || tag === 'pt-tree') {
+  if (tag === 'pt-table' || tag === 'pt-tree' || tag === 'pt-pivot') {
     const rows = box('pt-skel-table');
     for (const width of [100, 94, 97, 90, 95, 88]) rows.appendChild(piece('pt-skel-row', `width: ${width}%`));
+    el.appendChild(rows);
+    return;
+  }
+  if (tag === 'pt-progress') {
+    const rows = box('pt-skel-table');
+    for (const width of [100, 100]) rows.appendChild(piece('pt-skel-row', `width: ${width}%`));
     el.appendChild(rows);
     return;
   }

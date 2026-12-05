@@ -27,7 +27,7 @@ Creating a report with the assistant, adjusting it, trusting its numbers and get
 
 **What a page can contain**
 
-- Components come from plugins. The built-in `core` plugin has key figures, bar and line charts and tables; `funnel` is an example plugin that teams enable.
+- Components come from plugins. The built-in `core` plugin has key figures, figures with their trend (`pt-sparkline`), progress toward a goal or under a budget (`pt-progress`), bar, line and combined bar-and-line charts (`pt-combo-chart`, with a second axis for a rate), tables and pivot tables (`pt-pivot`, with totals and heat shading); `funnel` is an example plugin that teams enable.
 - More components: `pt-tree` (nested levels that expand and collapse, with % of total and % of parent), and in `pt-table` details under a cell, chips, row highlights and a dense layout for many columns.
 - List filters: choices come from a dataset column, with counts, and reach datasets as array parameters.
 - Conditions in component attributes (for example, highlight rows where `no_leads_with_spend == 1`).

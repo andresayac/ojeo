@@ -1,5 +1,6 @@
 /*
- * Core components: pt-kpi, pt-bar-chart, pt-line-chart, pt-table and pt-tree.
+ * Core components: pt-kpi, pt-bar-chart, pt-line-chart, pt-table, pt-tree,
+ * pt-combo-chart, pt-sparkline, pt-progress and pt-pivot.
  * Runs inside the sandboxed dashboard frame and uses the same plugin
  * contract as any other plugin: window.platform.defineComponent(tag, { render(ctx) }).
  */
@@ -125,10 +126,12 @@
    * apart; changes under 5 %, or with better="none", stay grey. Screen readers
    * hear it in words: "Up 12.0 % vs previous period, worse".
    */
-  function delta(ctx, current, previous, better, format, rows) {
+  function delta(ctx, current, previous, better, format, rows, versus) {
     var cur = ctx.toNumber(current);
     var prev = ctx.toNumber(previous);
     if (cur === null || prev === null || prev === 0) return null;
+    // What the change is against: the previous period, or (a trend) its first point.
+    var against = versus || ctx.t('kpi.previous');
     var change = (cur - prev) / Math.abs(prev);
     var tone = 'flat';
     if ((better === 'up' || better === 'down') && Math.abs(change) >= 0.05) tone = (change > 0) === (better === 'up') ? 'good' : 'bad';
@@ -137,11 +140,11 @@
     span.className = 'pt-delta ' + tone;
     span.textContent = (change > 0 ? '▲ ' : change < 0 ? '▼ ' : '') + pct + (tone === 'good' ? ' ✓' : tone === 'bad' ? ' ⚠︎' : '');
     var said = change > 0 ? ctx.t('delta.up', { value: pct }) : change < 0 ? ctx.t('delta.down', { value: pct }) : ctx.t('delta.same');
-    said += ' ' + ctx.t('kpi.previous');
+    said += ' ' + against;
     if (tone !== 'flat') said += ', ' + ctx.t(tone === 'good' ? 'delta.better' : 'delta.worse');
     span.setAttribute('role', 'img');
     span.setAttribute('aria-label', said);
-    span.title = ctx.t('kpi.previous') + ': ' + ctx.format(prev, format, rows);
+    span.title = against + ': ' + ctx.format(prev, format, rows);
     return span;
   }
 
@@ -306,7 +309,9 @@
         if (max < 0 || v > line.data[max]) max = i;
       });
       if (first < 0) return;
-      var at = function (i) { return ctx.format(line.data[i], format); };
+      // A series may be measured its own way (the lines of a combined chart, on their axis).
+      var fmt = line.format || format;
+      var at = function (i) { return ctx.format(line.data[i], fmt); };
       parts.push(ctx.t('chart.series', { name: line.name, first: at(first), last: at(last), min: at(min), minAt: labels[min], max: at(max), maxAt: labels[max] }));
     });
     chart.getDom().setAttribute('aria-label', parts.join('. ') + '.');
@@ -1196,6 +1201,592 @@
       });
       draw();
       // Every level adds up rows: over a cut-off data source the totals are partial.
+      truncatedNote(ctx, table, true);
+    },
+  });
+
+  // ---- shared by the components below -------------------------------------
+
+  /** Category labels of an x column: dates in the page's words, a dash for an empty value. */
+  function categoryLabels(ctx, x, rows) {
+    var dateLabel = dateLabels(ctx, x, rows.map(function (r) { return r[x]; }));
+    return rows.map(function (r) {
+      var v = r[x];
+      if (v === null || v === undefined || v === '') return '–';
+      return dateLabel ? dateLabel(v) : String(v);
+    });
+  }
+
+  /**
+   * Colours of a chart's series, in order. When the first series stands alone
+   * (one bar measure under its lines) it takes the page's accent and the others
+   * the rest of the palette, so no two series share a colour.
+   */
+  function seriesColors(ctx, n, accentFirst) {
+    var palette = ctx.theme.series;
+    var first = accentFirst ? ctx.theme.single || palette[0] : null;
+    var rest = palette.filter(function (col) { return col !== first; });
+    var out = [];
+    for (var i = 0; i < n; i++) out.push(i === 0 && first ? first : rest[(first ? i - 1 : i) % rest.length]);
+    return out;
+  }
+
+  /** Rows in the order of their x column when it holds dates or numbers; otherwise as they come. */
+  function inOrder(ctx, x, rows) {
+    var kind = ctx.kind(x);
+    if (kind !== 'date' && kind !== 'datetime' && kind !== 'number') return rows.slice();
+    var key = function (r) {
+      if (kind === 'number') return ctx.toNumber(r[x]);
+      var d = parseDate(r[x]);
+      return d ? d.getTime() : null;
+    };
+    return rows
+      .map(function (r, i) { return { r: r, k: key(r), i: i }; })
+      .sort(function (a, b) {
+        // Rows without a value go last, in the order they came.
+        if (a.k === null || b.k === null) return a.k === null ? (b.k === null ? a.i - b.i : 1) : -1;
+        return a.k - b.k || a.i - b.i;
+      })
+      .map(function (e) { return e.r; });
+  }
+
+  // ---- pt-combo-chart ------------------------------------------------------
+
+  platform.defineComponent('pt-combo-chart', {
+    render: function (ctx) {
+      var table = ctx.data();
+      var x = ctx.attr('x');
+      var bars = ctx.list('bars');
+      var lines = ctx.list('lines');
+      var barLabels = ctx.list('bar-labels');
+      var lineLabels = ctx.list('line-labels');
+      addTitle(ctx);
+      var rows = table.rows.slice();
+      var limit = ctx.number('limit', 0);
+      var allCategories = rows.length;
+      var limited = limit <= 0 && rows.length > BAR_LIMIT;
+      if (limit > 0) rows = rows.slice(0, limit);
+      else if (limited) rows = rows.slice(0, BAR_LIMIT);
+      if (!rows.length) return empty(ctx);
+      var format = fixFormat(ctx, ctx.attr('format'), rows);
+      // Lines measured another way (a rate over amounts) get their own axis, at the right.
+      var lineFormatAttr = ctx.attr('line-format');
+      var dual = Boolean(lineFormatAttr) && lineFormatAttr !== ctx.attr('format');
+      var lineFormat = dual ? fixFormat(ctx, lineFormatAttr, rows) : format;
+      if (format === null || lineFormat === null) return mixedCurrencies(ctx);
+      var chart = startChart(ctx);
+      if (!chart) return;
+      var c = ctx.theme.color;
+      var categories = categoryLabels(ctx, x, rows);
+      var colors = seriesColors(ctx, bars.length + lines.length, bars.length === 1);
+      var described = [];
+      var series = [];
+      bars.forEach(function (col, i) {
+        var data = rows.map(function (r) { return ctx.toNumber(r[col]); });
+        described.push({ name: barLabels[i] || col, data: data, format: format });
+        series.push({
+          name: chartText(barLabels[i] || col),
+          type: 'bar',
+          yAxisIndex: 0,
+          color: colors[i],
+          barMaxWidth: 28,
+          barGap: '12%',
+          barCategoryGap: '38%',
+          data: data,
+          itemStyle: { borderRadius: [2, 2, 0, 0] },
+          emphasis: { focus: 'series' },
+          tooltip: { valueFormatter: function (v) { return ctx.format(v, format); } },
+        });
+      });
+      lines.forEach(function (col, i) {
+        var data = rows.map(function (r) { return ctx.toNumber(r[col]); });
+        described.push({ name: lineLabels[i] || col, data: data, format: lineFormat });
+        series.push({
+          name: chartText(lineLabels[i] || col),
+          type: 'line',
+          yAxisIndex: dual ? 1 : 0,
+          color: colors[bars.length + i],
+          data: data,
+          symbol: 'circle',
+          symbolSize: 6,
+          showSymbol: rows.length <= 31,
+          lineStyle: { width: 2 },
+          z: 3,
+          emphasis: { focus: 'series' },
+          tooltip: { valueFormatter: function (v) { return ctx.format(v, lineFormat); } },
+        });
+      });
+      var axis = function (fmt, position, grid) {
+        return {
+          type: 'value',
+          position: position,
+          axisLabel: { formatter: axisFormat(ctx, fmt), color: c.muted, hideOverlap: true },
+          splitLine: { show: grid, lineStyle: { color: c.line } },
+        };
+      };
+      var option = baseOption(ctx);
+      option.xAxis = {
+        type: 'category',
+        data: categories.map(chartText),
+        axisLine: { lineStyle: { color: c.line } },
+        axisTick: { show: false },
+        axisLabel: { color: c.muted, hideOverlap: true },
+      };
+      // The right axis draws no grid of its own: two grids on one chart read as one wrong scale.
+      option.yAxis = dual ? [axis(format, 'left', true), axis(lineFormat, 'right', false)] : axis(format, 'left', true);
+      option.series = series;
+      option.legend = legend(ctx);
+      option.grid.top = 36;
+      option.tooltip.trigger = 'axis';
+      option.tooltip.axisPointer = { type: 'shadow', shadowStyle: { color: c.line, opacity: 0.35 } };
+      chart.setOption(option);
+      describe(ctx, chart, 'chart.combo', categories, described, format);
+      pointsOnHover(ctx, chart, 'x', function (i) {
+        return rows[i] ? { label: categories[i], column: bars.concat(lines).join(','), row: rows[i] } : null;
+      });
+      if (limited) {
+        var more = document.createElement('div');
+        more.className = 'pt-chart-note';
+        more.textContent = ctx.t('chart.limited', { n: ctx.format(rows.length, 'int'), total: ctx.format(allCategories, 'int') });
+        ctx.el.appendChild(more);
+      }
+      truncatedNote(ctx, table);
+      return function () { chart.dispose(); };
+    },
+  });
+
+  // ---- pt-sparkline --------------------------------------------------------
+
+  var SVG = 'http://www.w3.org/2000/svg';
+
+  /** Draws a trend line (and its area) to fit width × height, with its last point marked. */
+  function drawSpark(svg, points, slots, width, height, color, area) {
+    while (svg.firstChild) svg.removeChild(svg.firstChild);
+    svg.setAttribute('viewBox', '0 0 ' + width + ' ' + height);
+    var pad = 3;
+    var min = Infinity;
+    var max = -Infinity;
+    points.forEach(function (p) {
+      if (p.v < min) min = p.v;
+      if (p.v > max) max = p.v;
+    });
+    var step = slots > 1 ? (width - pad * 2) / (slots - 1) : 0;
+    var xy = points.map(function (p) {
+      // A line that never moves is drawn through the middle.
+      var y = max === min ? height / 2 : pad + (height - pad * 2) * (1 - (p.v - min) / (max - min));
+      return [pad + p.i * step, y];
+    });
+    var d = xy.map(function (q, i) { return (i ? 'L' : 'M') + q[0].toFixed(1) + ' ' + q[1].toFixed(1); }).join(' ');
+    if (area) {
+      var fill = document.createElementNS(SVG, 'path');
+      var bottom = (height - pad).toFixed(1);
+      fill.setAttribute('d', d + ' L' + xy[xy.length - 1][0].toFixed(1) + ' ' + bottom + ' L' + xy[0][0].toFixed(1) + ' ' + bottom + ' Z');
+      fill.setAttribute('fill', color);
+      fill.setAttribute('fill-opacity', '0.12');
+      svg.appendChild(fill);
+    }
+    var line = document.createElementNS(SVG, 'path');
+    line.setAttribute('d', d);
+    line.setAttribute('fill', 'none');
+    line.setAttribute('stroke', color);
+    line.setAttribute('stroke-width', '1.75');
+    line.setAttribute('stroke-linejoin', 'round');
+    line.setAttribute('stroke-linecap', 'round');
+    svg.appendChild(line);
+    var end = xy[xy.length - 1];
+    var dot = document.createElementNS(SVG, 'circle');
+    dot.setAttribute('cx', end[0].toFixed(1));
+    dot.setAttribute('cy', end[1].toFixed(1));
+    dot.setAttribute('r', '2.75');
+    dot.setAttribute('fill', color);
+    svg.appendChild(dot);
+  }
+
+  platform.defineComponent('pt-sparkline', {
+    render: function (ctx) {
+      var table = ctx.data();
+      var x = ctx.attr('x');
+      var y = ctx.attr('y');
+      var agg = ctx.attr('aggregate') || 'last';
+      var format = ctx.attr('format');
+      var rows = inOrder(ctx, x, table.rows);
+      var points = [];
+      rows.forEach(function (r, i) {
+        var v = ctx.toNumber(r[y]);
+        if (v !== null) points.push({ i: i, v: v, row: r });
+      });
+      var value = ctx.aggregate(rows.map(function (r) { return r[y]; }), agg);
+      var covered = agg === 'first' ? rows.slice(0, 1) : agg === 'last' ? rows.slice(-1) : rows;
+      var card = document.createElement('div');
+      card.className = 'kpi pt-spark';
+      var label = document.createElement('span');
+      label.className = 'kpi-label';
+      label.textContent = ctx.attr('label') || '';
+      var number = document.createElement('span');
+      number.className = 'kpi-value';
+      number.textContent = ctx.format(value, format, covered);
+      card.appendChild(label);
+      card.appendChild(number);
+      // A trend of amounts in several currencies means nothing: the figure says so and no line is drawn.
+      var mixed = currenciesOf(ctx, format, rows).length > 1;
+      var svg = null;
+      if (points.length >= 2 && !mixed) {
+        var first = points[0];
+        var last = points[points.length - 1];
+        var dateLabel = dateLabels(ctx, x, rows.map(function (r) { return r[x]; }));
+        var from = first.row[x] === null || first.row[x] === undefined ? '–' : dateLabel ? dateLabel(first.row[x]) : String(first.row[x]);
+        var since = ctx.t('spark.since', { from: from });
+        var d = delta(ctx, last.v, first.v, ctx.attr('better') || 'none', format, [last.row], since);
+        if (d) {
+          var compare = document.createElement('span');
+          compare.className = 'kpi-compare';
+          compare.appendChild(d);
+          var vs = document.createElement('span');
+          vs.textContent = ' ' + since;
+          // The change already says it in words.
+          vs.setAttribute('aria-hidden', 'true');
+          compare.appendChild(vs);
+          card.appendChild(compare);
+        }
+        svg = document.createElementNS(SVG, 'svg');
+        svg.setAttribute('class', 'pt-spark-line');
+        var height = Math.max(20, Math.min(ctx.number('height', 40), 160));
+        svg.setAttribute('height', String(height));
+        svg.setAttribute('preserveAspectRatio', 'none');
+        svg.setAttribute('role', 'img');
+        svg.setAttribute('aria-label', ctx.t('spark.aria', {
+          label: ctx.attr('label') || y,
+          n: ctx.format(points.length, 'int'),
+          first: ctx.format(first.v, format, [first.row]),
+          last: ctx.format(last.v, format, [last.row]),
+        }));
+        card.appendChild(svg);
+        var color = ctx.theme.single || ctx.theme.series[0];
+        var area = ctx.bool('area', false);
+        var draw = function () {
+          // Drawn at its real width, so the line keeps its thickness and the last point stays round.
+          var width = Math.max(40, Math.round(svg.getBoundingClientRect().width || card.clientWidth || 160));
+          drawSpark(svg, points, rows.length, width, height, color, area);
+        };
+        ctx.onResize(draw);
+        // Drawn once the card is on the page, where it has a width.
+        ctx.el.appendChild(card);
+        draw();
+      } else {
+        ctx.el.appendChild(card);
+      }
+      // A sum or an average over a cut-off data source, or a trend of part of it, is not the whole.
+      var cut = truncatedNote(ctx, table, agg !== 'first' && agg !== 'last', 'span');
+      if (cut) card.appendChild(cut);
+      if (ctx.mark && covered.length) ctx.mark(card, { label: ctx.attr('label') || y, column: y, row: covered[covered.length - 1] });
+    },
+  });
+
+  // ---- pt-progress ---------------------------------------------------------
+
+  /** Bars a progress list shows at most. */
+  var PROGRESS_LIMIT = 30;
+
+  /** One bar of progress: a group's value against its goal, or against a limit it should stay under. */
+  function progressItem(ctx, group, o) {
+    var rows = group.rows;
+    var item = document.createElement('div');
+    item.className = 'pt-progress-item';
+    var head = document.createElement('div');
+    head.className = 'pt-progress-head';
+    var name = document.createElement('span');
+    name.className = 'pt-progress-label';
+    name.textContent = group.label;
+    var figure = document.createElement('span');
+    figure.className = 'pt-progress-figure';
+    head.appendChild(name);
+    head.appendChild(figure);
+    item.appendChild(head);
+    var v = ctx.toNumber(ctx.aggregate(rows.map(function (r) { return r[o.value]; }), o.agg));
+    var g = o.goal ? ctx.toNumber(ctx.aggregate(rows.map(function (r) { return r[o.goal]; }), o.goalAgg)) : o.target;
+    var show = function (n) { return ctx.format(n, o.format, rows); };
+    // Amounts in several currencies are not added up, so there is no progress to show.
+    if (currenciesOf(ctx, o.format, rows).length > 1) {
+      figure.textContent = ctx.t('money.mixed');
+      return item;
+    }
+    if (v === null || !(g > 0)) {
+      figure.textContent = v === null ? '–' : show(v);
+      var none = document.createElement('div');
+      none.className = 'pt-progress-foot';
+      none.textContent = ctx.t('progress.noGoalValue');
+      item.appendChild(none);
+      return item;
+    }
+    figure.textContent = ctx.t('progress.of', { value: show(v), goal: show(g) });
+    var ratio = v / g;
+    var pct = ctx.format(ratio, 'ratio');
+    var track = document.createElement('div');
+    track.className = 'pt-progress-track';
+    track.setAttribute('role', 'progressbar');
+    track.setAttribute('aria-valuemin', '0');
+    track.setAttribute('aria-valuemax', '100');
+    track.setAttribute('aria-valuenow', String(Math.round(Math.max(0, Math.min(ratio, 1)) * 100)));
+    track.setAttribute('aria-valuetext', ctx.t('progress.aria', { pct: pct }));
+    track.setAttribute('aria-label', group.label || o.value);
+    var fill = document.createElement('div');
+    fill.className = 'pt-progress-fill';
+    fill.style.width = Math.max(0, Math.min(ratio, 1)) * 100 + '%';
+    var overLimit = o.limit && ratio > 1;
+    if (overLimit) fill.classList.add('bad');
+    track.appendChild(fill);
+    item.appendChild(track);
+    var foot = document.createElement('div');
+    foot.className = 'pt-progress-foot';
+    var share = document.createElement('strong');
+    share.textContent = pct;
+    var status = document.createElement('span');
+    // Each state has its sign as well as its colour.
+    if (o.limit) {
+      status.textContent = overLimit ? '⚠︎ ' + ctx.t('progress.limitOver', { value: show(v - g) }) : ctx.t('progress.limitLeft', { value: show(g - v) });
+      if (overLimit) status.className = 'bad';
+    } else if (ratio >= 1) {
+      status.textContent = '✓ ' + ctx.t('progress.reached') + (ratio > 1 ? ' · ' + ctx.t('progress.over', { value: show(v - g) }) : '');
+      status.className = 'good';
+    } else {
+      status.textContent = ctx.t('progress.left', { value: show(g - v) });
+    }
+    foot.appendChild(share);
+    // A space as well as the gap of the layout, so the share and the state read apart when copied or spoken.
+    foot.appendChild(document.createTextNode(' '));
+    foot.appendChild(status);
+    item.appendChild(foot);
+    if (ctx.mark) ctx.mark(item, { label: group.label || o.value, column: o.value, row: rows[0] });
+    return item;
+  }
+
+  platform.defineComponent('pt-progress', {
+    render: function (ctx) {
+      var table = ctx.data();
+      var target = ctx.number('target', NaN);
+      var o = {
+        value: ctx.attr('value'),
+        goal: ctx.attr('goal'),
+        target: target,
+        agg: ctx.attr('aggregate') || 'sum',
+        goalAgg: ctx.attr('goal-aggregate') || 'first',
+        format: ctx.attr('format'),
+        limit: ctx.attr('better') === 'down',
+      };
+      if (!o.goal && !(target > 0)) fail(ctx, 'progress.noGoal');
+      addTitle(ctx);
+      if (!table.rows.length) return empty(ctx);
+      var by = ctx.attr('by');
+      var groups = [];
+      if (by) {
+        var index = new Map();
+        table.rows.forEach(function (r) {
+          var key = r[by] === null || r[by] === undefined || r[by] === '' ? '–' : String(r[by]);
+          var group = index.get(key);
+          if (!group) {
+            group = { label: key, rows: [] };
+            index.set(key, group);
+            groups.push(group);
+          }
+          group.rows.push(r);
+        });
+      } else {
+        groups.push({ label: ctx.attr('label') || '', rows: table.rows });
+      }
+      var list = document.createElement('div');
+      list.className = 'pt-progress-list';
+      groups.slice(0, PROGRESS_LIMIT).forEach(function (group) { list.appendChild(progressItem(ctx, group, o)); });
+      ctx.el.appendChild(list);
+      if (groups.length > PROGRESS_LIMIT) {
+        var more = document.createElement('div');
+        more.className = 'pt-chart-note';
+        more.textContent = ctx.t('progress.limited', { n: ctx.format(PROGRESS_LIMIT, 'int'), total: ctx.format(groups.length, 'int') });
+        ctx.el.appendChild(more);
+      }
+      truncatedNote(ctx, table, true);
+    },
+  });
+
+  // ---- pt-pivot ------------------------------------------------------------
+
+  /** Rows a pivot table shows at most. */
+  var PIVOT_ROWS = 500;
+
+  /** A theme colour (#rrggbb or #rgb) made see-through: the shade of a cell over any background. */
+  function tint(color, alpha) {
+    var hex = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(String(color).trim());
+    if (!hex) return '';
+    var h = hex[1].length === 3 ? hex[1].replace(/./g, '$&$&') : hex[1];
+    var n = parseInt(h, 16);
+    return 'rgba(' + (n >> 16) + ', ' + ((n >> 8) & 255) + ', ' + (n & 255) + ', ' + alpha.toFixed(3) + ')';
+  }
+
+  platform.defineComponent('pt-pivot', {
+    render: function (ctx) {
+      var table = ctx.data();
+      var rowCols = ctx.list('rows');
+      var colCol = ctx.attr('columns');
+      var valueCol = ctx.attr('value');
+      var agg = ctx.attr('aggregate') || 'sum';
+      var format = ctx.attr('format');
+      var showTotals = ctx.bool('totals', true);
+      var heat = ctx.bool('heat', false);
+      var maxCols = Math.max(1, ctx.number('max-columns', 24));
+      var sort = ctx.attr('sort') || 'none';
+      var headers = ctx.list('headers');
+      var titleEl = addTitle(ctx);
+      if (!table.rows.length) return empty(ctx);
+      var name = function (v) { return v === null || v === undefined || v === '' ? '–' : String(v); };
+      var valuesOf = function (rows) { return ctx.aggregate(rows.map(function (r) { return r[valueCol]; }), agg); };
+      // Columns in the order of the dates or numbers they hold, or as they come.
+      var colKeys = [];
+      var seen = new Set();
+      inOrder(ctx, colCol, table.rows).forEach(function (r) {
+        var k = name(r[colCol]);
+        if (!seen.has(k)) {
+          seen.add(k);
+          colKeys.push(k);
+        }
+      });
+      var kept = colKeys.slice(0, maxCols);
+      var keptSet = new Set(kept);
+      var dateLabel = dateLabels(ctx, colCol, kept);
+      var colLabel = function (k) { return dateLabel && k !== '–' ? dateLabel(k) : k; };
+      // One row per combination of the row columns; each cell keeps the rows it combines.
+      var groups = [];
+      var byKey = new Map();
+      var colRows = new Map();
+      table.rows.forEach(function (r) {
+        var parts = rowCols.map(function (c) { return name(r[c]); });
+        var key = JSON.stringify(parts);
+        var group = byKey.get(key);
+        if (!group) {
+          group = { parts: parts, cells: new Map(), rows: [] };
+          byKey.set(key, group);
+          groups.push(group);
+        }
+        group.rows.push(r);
+        var ck = name(r[colCol]);
+        if (!colRows.has(ck)) colRows.set(ck, []);
+        colRows.get(ck).push(r);
+        if (!keptSet.has(ck)) return;
+        if (!group.cells.has(ck)) group.cells.set(ck, []);
+        group.cells.get(ck).push(r);
+      });
+      // Totals count every row of the data, also those of columns left out.
+      groups.forEach(function (group) { group.total = valuesOf(group.rows); });
+      if (sort === 'total') {
+        groups.sort(function (a, b) { return (ctx.toNumber(b.total) || 0) - (ctx.toNumber(a.total) || 0); });
+      } else if (sort === 'label') {
+        groups.sort(function (a, b) { return a.parts.join(' ').localeCompare(b.parts.join(' '), ctx.locale, { numeric: true }); });
+      }
+      var shown = groups.slice(0, PIVOT_ROWS);
+      var cellValue = function (rows) { return rows ? valuesOf(rows) : null; };
+      // Heat: cells shaded from the smallest to the largest of them, so close values still read apart;
+      // empty cells and totals stay plain.
+      var low = Infinity;
+      var high = -Infinity;
+      if (heat) {
+        shown.forEach(function (group) {
+          kept.forEach(function (k) {
+            var rows = group.cells.get(k);
+            var n = rows ? ctx.toNumber(cellValue(rows)) : null;
+            if (n === null) return;
+            if (n < low) low = n;
+            if (n > high) high = n;
+          });
+        });
+      }
+      var accent = ctx.theme.color.accent;
+      var wrap = document.createElement('div');
+      wrap.className = 'pt-table pt-pivot';
+      var tableEl = document.createElement('table');
+      if (titleEl) tableEl.setAttribute('aria-labelledby', titleEl.id);
+      var thead = document.createElement('thead');
+      var headRow = document.createElement('tr');
+      var th = function (text, cls, scope) {
+        var cell = document.createElement('th');
+        cell.textContent = text;
+        if (cls) cell.className = cls;
+        cell.setAttribute('scope', scope || 'col');
+        return cell;
+      };
+      rowCols.forEach(function (c, i) { headRow.appendChild(th(headers[i] || c)); });
+      kept.forEach(function (k) { headRow.appendChild(th(colLabel(k), 'num')); });
+      if (showTotals) headRow.appendChild(th(ctx.t('pivot.total'), 'num pt-pivot-total'));
+      thead.appendChild(headRow);
+      tableEl.appendChild(thead);
+      var tbody = document.createElement('tbody');
+      shown.forEach(function (group) {
+        var tr = document.createElement('tr');
+        group.parts.forEach(function (part, i) {
+          if (i === 0) tr.appendChild(th(part, '', 'row'));
+          else {
+            var td = document.createElement('td');
+            td.textContent = part;
+            tr.appendChild(td);
+          }
+        });
+        kept.forEach(function (k) {
+          var td = document.createElement('td');
+          td.className = 'num';
+          var rows = group.cells.get(k);
+          if (rows) {
+            var v = cellValue(rows);
+            td.textContent = ctx.format(v, format, rows);
+            var n = ctx.toNumber(v);
+            if (heat && n !== null && high > -Infinity) {
+              // All cells alike: one middle shade.
+              var share = high > low ? (n - low) / (high - low) : 0.5;
+              td.style.backgroundColor = tint(accent, 0.06 + share * 0.3);
+            }
+            if (ctx.mark) ctx.mark(td, { label: group.parts.join(' · ') + ' · ' + colLabel(k), column: valueCol, row: rows[0] });
+          }
+          tr.appendChild(td);
+        });
+        if (showTotals) {
+          var total = document.createElement('td');
+          total.className = 'num pt-pivot-total';
+          total.textContent = ctx.format(group.total, format, group.rows);
+          tr.appendChild(total);
+        }
+        tbody.appendChild(tr);
+      });
+      tableEl.appendChild(tbody);
+      if (showTotals) {
+        var tfoot = document.createElement('tfoot');
+        var footRow = document.createElement('tr');
+        var label = th(ctx.t('pivot.total'), '', 'row');
+        if (rowCols.length > 1) label.colSpan = rowCols.length;
+        footRow.appendChild(label);
+        kept.forEach(function (k) {
+          var td = document.createElement('td');
+          td.className = 'num';
+          var rows = colRows.get(k) || [];
+          td.textContent = ctx.format(valuesOf(rows), format, rows);
+          footRow.appendChild(td);
+        });
+        var grand = document.createElement('td');
+        grand.className = 'num pt-pivot-total';
+        grand.textContent = ctx.format(valuesOf(table.rows), format, table.rows);
+        footRow.appendChild(grand);
+        tfoot.appendChild(footRow);
+        tableEl.appendChild(tfoot);
+      }
+      wrap.appendChild(tableEl);
+      ctx.el.appendChild(wrap);
+      if (colKeys.length > kept.length) {
+        var cols = document.createElement('div');
+        cols.className = 'pt-chart-note';
+        cols.textContent = ctx.t('pivot.columnsLimited', { n: ctx.format(kept.length, 'int'), total: ctx.format(colKeys.length, 'int') });
+        ctx.el.appendChild(cols);
+      }
+      if (groups.length > shown.length) {
+        var more = document.createElement('div');
+        more.className = 'pt-chart-note';
+        more.textContent = ctx.t('pivot.rowsLimited', { n: ctx.format(shown.length, 'int'), total: ctx.format(groups.length, 'int') });
+        ctx.el.appendChild(more);
+      }
       truncatedNote(ctx, table, true);
     },
   });

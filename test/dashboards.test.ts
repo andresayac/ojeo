@@ -34,7 +34,7 @@ describe('plugins', () => {
       ['core', true],
       ['funnel', false],
     ]);
-    expect([...plugins.components([]).keys()]).toEqual(['pt-kpi', 'pt-bar-chart', 'pt-line-chart', 'pt-table', 'pt-tree']);
+    expect([...plugins.components([]).keys()]).toEqual(['pt-kpi', 'pt-bar-chart', 'pt-line-chart', 'pt-table', 'pt-tree', 'pt-combo-chart', 'pt-sparkline', 'pt-progress', 'pt-pivot']);
     expect([...plugins.components(['funnel']).keys()]).toContain('pt-funnel');
     expect(plugins.scriptsFor(['funnel'])).toEqual(['core', 'funnel']);
   });
@@ -133,6 +133,24 @@ describe('validateDashboard', () => {
     expect(errorsOf(block('<pt-bar-chart data="sales" x="campaign" y="sales" height="5"></pt-bar-chart>'))[0]).toMatch(/between 160 and 800/);
     expect(errorsOf(block('<pt-bar-chart data="sales" x="campaign" y="sales" colour="red"></pt-bar-chart>'))[0]).toMatch(/has no attribute "colour"/);
     expect(errorsOf(block('<pt-kpi label="x" data="sales" value="sales">text</pt-kpi>'))[0]).toMatch(/draws itself/);
+  });
+
+  it('checks the combined chart, the figure with trend, progress and the pivot table like any component', () => {
+    const block = (inner: string) => `<section data-block="A">${inner}</section>`;
+    const fine = [
+      '<pt-combo-chart data="sales" x="campaign" bars="sales" lines="sales" format="num" line-format="pct"></pt-combo-chart>',
+      '<div class="kpis"><pt-sparkline label="Sales" data="sales" x="campaign" y="sales" aggregate="sum" better="up" area></pt-sparkline></div>',
+      '<pt-progress label="Sales" data="sales" value="sales" target="500" better="down"></pt-progress>',
+      '<pt-progress data="sales" by="campaign" value="sales" goal="sales" goal-aggregate="sum"></pt-progress>',
+      '<pt-pivot data="sales" rows="campaign" columns="campaign" value="sales" sort="total" heat max-columns="12"></pt-pivot>',
+    ];
+    for (const html of fine) expect(errorsOf(block(html)), html).toEqual([]);
+    expect(errorsOf(block('<pt-combo-chart data="sales" x="campaign" bars="sales"></pt-combo-chart>'))[0]).toMatch(/needs the attribute lines/);
+    expect(errorsOf(block('<pt-combo-chart data="sales" x="campaign" bars="revenue" lines="sales"></pt-combo-chart>'))[0]).toMatch(/column "revenue" is not in data source "sales"/);
+    expect(errorsOf(block('<pt-sparkline label="x" data="sales" x="campaign" y="sales" aggregate="median"></pt-sparkline>'))[0]).toMatch(/must be one of/);
+    expect(errorsOf(block('<pt-progress data="sales" value="sales" goal="budget"></pt-progress>'))[0]).toMatch(/column "budget" is not in data source "sales"/);
+    expect(errorsOf(block('<pt-pivot data="sales" rows="campaign" columns="month" value="sales"></pt-pivot>'))[0]).toMatch(/column "month" is not in data source "sales"/);
+    expect(errorsOf(block('<pt-pivot data="sales" rows="campaign" columns="campaign" value="sales" max-columns="500"></pt-pivot>'))[0]).toMatch(/between 1 and 60/);
   });
 
   it('only allows components of enabled plugins', () => {

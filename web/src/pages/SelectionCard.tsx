@@ -40,6 +40,10 @@ const KINDS: Record<string, MessageKey> = {
   'pt-line-chart': 'sel.kind.lineChart',
   'pt-table': 'sel.kind.table',
   'pt-tree': 'sel.kind.tree',
+  'pt-combo-chart': 'sel.kind.comboChart',
+  'pt-sparkline': 'sel.kind.sparkline',
+  'pt-progress': 'sel.kind.progress',
+  'pt-pivot': 'sel.kind.pivot',
 };
 
 export function kindOf(tag: string): string {

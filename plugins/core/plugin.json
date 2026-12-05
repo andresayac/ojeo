@@ -1,8 +1,8 @@
 {
   "name": "core",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "title": "Core components",
-  "description": "Key figures, bar and line charts, tables and hierarchical breakdowns. Built in and available to every team.",
+  "description": "Key figures and trends, bar, line and combined charts, progress toward goals, tables, pivot tables and hierarchical breakdowns. Built in and available to every team.",
   "entry": "index.js",
   "components": [
     {
@@ -385,6 +385,306 @@
         }
       },
       "example": "<pt-tree data=\"levels\" levels=\"stage,status,branch,detail\" value=\"leads\" root=\"All leads\" headers=\"Level,Leads,% of all,% of level\"></pt-tree>"
+    },
+    {
+      "tag": "pt-combo-chart",
+      "title": "Bars and lines",
+      "description": "Bars and lines on one chart over the same categories or dates: an amount as bars and a rate or average as a line (spend and cost per order, orders and conversion). When the lines are measured another way (line-format differs from format) they get their own axis at the right. Rows are drawn in the order they come: sort them in the dataset.",
+      "attributes": {
+        "data": {
+          "type": "data",
+          "required": true,
+          "description": "Data source."
+        },
+        "x": {
+          "type": "column",
+          "of": "data",
+          "required": true,
+          "description": "Column with the categories or dates."
+        },
+        "bars": {
+          "type": "columns",
+          "of": "data",
+          "required": true,
+          "description": "Column(s) drawn as bars, comma separated, on the left axis."
+        },
+        "lines": {
+          "type": "columns",
+          "of": "data",
+          "required": true,
+          "description": "Column(s) drawn as lines over the bars, comma separated."
+        },
+        "bar-labels": {
+          "type": "string",
+          "description": "Legend names of the bars, comma separated, in the order of bars. Default: the column names."
+        },
+        "line-labels": {
+          "type": "string",
+          "description": "Legend names of the lines, comma separated, in the order of lines."
+        },
+        "format": {
+          "type": "format",
+          "description": "How to show the bars' values (left axis)."
+        },
+        "line-format": {
+          "type": "format",
+          "description": "How to show the lines' values. When it differs from format, the lines get their own axis at the right."
+        },
+        "limit": {
+          "type": "number",
+          "min": 1,
+          "max": 200,
+          "description": "Show only the first N categories. Without it the chart draws the first 50 and says how many there are."
+        },
+        "title": {
+          "type": "string",
+          "description": "Title above the chart."
+        },
+        "height": {
+          "type": "number",
+          "min": 160,
+          "max": 800,
+          "default": 280,
+          "description": "Height in pixels."
+        }
+      },
+      "example": "<pt-combo-chart data=\"daily\" x=\"day\" bars=\"spend\" lines=\"cost_per_order\" bar-labels=\"Spend\" line-labels=\"Cost per order\" format=\"money0\" line-format=\"money\" title=\"Spend and cost per order\"></pt-combo-chart>"
+    },
+    {
+      "tag": "pt-sparkline",
+      "title": "Figure with trend",
+      "description": "A key figure with its trend: the number (the last value by default, or a sum, average…), a small line of every value in the order of x, and the change from the first point to the last. Put several inside an element with class=\"kpis\" to make a row of figures, next to pt-kpi.",
+      "attributes": {
+        "label": {
+          "type": "string",
+          "required": true,
+          "description": "Text above the number."
+        },
+        "data": {
+          "type": "data",
+          "required": true,
+          "description": "Data source with one row per point (a day, a week…)."
+        },
+        "x": {
+          "type": "column",
+          "of": "data",
+          "required": true,
+          "description": "Column the line follows, usually a date. Dates and numbers are put in order; text keeps the order of the rows."
+        },
+        "y": {
+          "type": "column",
+          "of": "data",
+          "required": true,
+          "description": "Column with the values."
+        },
+        "aggregate": {
+          "type": "enum",
+          "values": [
+            "last",
+            "first",
+            "sum",
+            "avg",
+            "min",
+            "max",
+            "count"
+          ],
+          "default": "last",
+          "description": "How the rows become the number shown. Default: the last value."
+        },
+        "format": {
+          "type": "format",
+          "description": "How to show the number."
+        },
+        "better": {
+          "type": "enum",
+          "values": [
+            "up",
+            "down",
+            "none"
+          ],
+          "default": "none",
+          "description": "Whether a rise is good (up) or bad (down), to colour the change; none keeps it grey."
+        },
+        "area": {
+          "type": "boolean",
+          "default": false,
+          "description": "Shade the area under the line."
+        },
+        "height": {
+          "type": "number",
+          "min": 20,
+          "max": 160,
+          "default": 40,
+          "description": "Height of the line in pixels."
+        }
+      },
+      "example": "<div class=\"kpis\"><pt-sparkline label=\"Orders\" data=\"daily\" x=\"day\" y=\"orders\" aggregate=\"sum\" format=\"int\" better=\"up\"></pt-sparkline></div>"
+    },
+    {
+      "tag": "pt-progress",
+      "title": "Progress toward a goal",
+      "description": "How far a figure has come toward its goal: a bar, the share reached and what is left. With better=\"down\" it is a limit to stay under instead (a budget): passing it is marked. With by, one bar per group (a campaign, a brand…), each against its own goal. The goal comes from a column (goal) or is a fixed number (target).",
+      "attributes": {
+        "label": {
+          "type": "string",
+          "description": "Name above the bar. With by, each group's name is shown instead."
+        },
+        "data": {
+          "type": "data",
+          "required": true,
+          "description": "Data source."
+        },
+        "value": {
+          "type": "column",
+          "of": "data",
+          "required": true,
+          "description": "Column with the value reached."
+        },
+        "goal": {
+          "type": "column",
+          "of": "data",
+          "description": "Column with the goal. Use it or target."
+        },
+        "target": {
+          "type": "number",
+          "min": 0,
+          "description": "A fixed goal, when the data has no goal column."
+        },
+        "aggregate": {
+          "type": "enum",
+          "values": [
+            "sum",
+            "avg",
+            "min",
+            "max",
+            "count",
+            "first",
+            "last"
+          ],
+          "default": "sum",
+          "description": "How the rows (of a group) become the value reached."
+        },
+        "goal-aggregate": {
+          "type": "enum",
+          "values": [
+            "first",
+            "sum",
+            "avg",
+            "min",
+            "max",
+            "last"
+          ],
+          "default": "first",
+          "description": "How the rows (of a group) become the goal: first when every row repeats it, sum when each row holds a part of it."
+        },
+        "by": {
+          "type": "column",
+          "of": "data",
+          "description": "One bar per value of this column, each against its own goal (up to 30)."
+        },
+        "format": {
+          "type": "format",
+          "description": "How to show the value and the goal."
+        },
+        "better": {
+          "type": "enum",
+          "values": [
+            "up",
+            "down"
+          ],
+          "default": "up",
+          "description": "up: a goal to reach. down: a limit to stay under, such as a budget."
+        },
+        "title": {
+          "type": "string",
+          "description": "Title above the bars."
+        }
+      },
+      "example": "<pt-progress data=\"spend_by_campaign\" by=\"campaign\" value=\"spend\" goal=\"budget\" better=\"down\" format=\"money0\" title=\"Spend against budget\"></pt-progress>"
+    },
+    {
+      "tag": "pt-pivot",
+      "title": "Pivot table",
+      "description": "Turns rows into a grid: the values of one or more columns become the rows, the values of another column become the columns (a month, a channel…), and each cell combines the value of the rows it covers. Row and column totals count every row. heat shades the cells by size. Use it to compare two dimensions at once.",
+      "attributes": {
+        "data": {
+          "type": "data",
+          "required": true,
+          "description": "Data source."
+        },
+        "rows": {
+          "type": "columns",
+          "of": "data",
+          "required": true,
+          "description": "Column(s) whose values become the rows, comma separated."
+        },
+        "columns": {
+          "type": "column",
+          "of": "data",
+          "required": true,
+          "description": "Column whose values become the columns. Dates and numbers are put in order."
+        },
+        "value": {
+          "type": "column",
+          "of": "data",
+          "required": true,
+          "description": "Column with the values the cells combine."
+        },
+        "aggregate": {
+          "type": "enum",
+          "values": [
+            "sum",
+            "avg",
+            "min",
+            "max",
+            "count",
+            "first",
+            "last"
+          ],
+          "default": "sum",
+          "description": "How the rows of a cell become its value."
+        },
+        "format": {
+          "type": "format",
+          "description": "How to show the values."
+        },
+        "headers": {
+          "type": "string",
+          "description": "Headers of the row columns, comma separated, in the order of rows."
+        },
+        "totals": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show a total column and a total row."
+        },
+        "heat": {
+          "type": "boolean",
+          "default": false,
+          "description": "Shade each cell by its size against the largest."
+        },
+        "sort": {
+          "type": "enum",
+          "values": [
+            "none",
+            "total",
+            "label"
+          ],
+          "default": "none",
+          "description": "Order of the rows: as they come, by their total (largest first) or by their name."
+        },
+        "max-columns": {
+          "type": "number",
+          "min": 1,
+          "max": 60,
+          "default": 24,
+          "description": "Columns shown at most; the rest are said in a note and still counted in the totals."
+        },
+        "title": {
+          "type": "string",
+          "description": "Title above the table."
+        }
+      },
+      "example": "<pt-pivot data=\"revenue_by_month\" rows=\"region\" columns=\"month\" value=\"revenue\" format=\"money0\" sort=\"total\" heat title=\"Revenue by region and month\"></pt-pivot>"
     }
   ]
 }

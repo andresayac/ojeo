@@ -180,12 +180,12 @@ Catalog families (CMP-6):
 
 | Family | Built | Missing |
 |---|---|---|
-| Figures | Key figure, figure with comparison | Progress toward a goal, sparkline |
-| Trend | Lines, areas, bars, stacked bars; a switch between measures | Combo |
+| Figures | Key figure, figure with comparison, figure with trend (sparkline), progress toward a goal or under a limit (one bar or one per group) | |
+| Trend | Lines, areas, bars, stacked bars; a switch between measures; bars with lines (combo, with a second axis) | |
 | Comparison and breakdown | Horizontal bars, ranking, proportional bar, tree of levels | 100% stacked, treemap |
 | Flow | Funnel (example plugin) | Flow between stages |
 | Relationship and distribution | | Scatter, histogram, heat map |
-| Tables | Sorting, search, totals and ratios, chips, highlighted rows, change against an earlier period, row detail | Pivot table with subtotals, bars and traffic lights inside cells |
+| Tables | Sorting, search, totals and ratios, chips, highlighted rows, change against an earlier period, row detail; pivot table with totals and heat shading | Subtotals inside a pivot table, bars and traffic lights inside cells |
 | Time and people | | Calendar, per-person timeline, profile card |
 | Structure | Tabs, card, note, columns | Accordion, divider |
 | Filters | Dates, list | Search |

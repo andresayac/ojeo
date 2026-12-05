@@ -220,6 +220,28 @@ details[open] > summary { margin-bottom: 8px; }
 .kpi-compare { color: var(--muted); font-size: 12px; }
 .kpi-compare .pt-delta { font-size: 12px; }
 
+/* A figure with its trend: the line fills the card's width under the number. */
+.pt-spark .pt-spark-line { display: block; width: 100%; margin-top: 8px; overflow: visible; }
+
+/* Progress toward a goal: a thin bar, the figures in tabular numbers, the state in words and a sign. */
+.pt-progress-list { display: flex; flex-direction: column; gap: 16px; }
+.pt-progress-head { display: flex; justify-content: space-between; align-items: baseline; gap: 4px 12px; flex-wrap: wrap; }
+.pt-progress-label { font-weight: 600; min-width: 0; overflow-wrap: anywhere; }
+.pt-progress-figure { color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; }
+.pt-progress-track { height: 8px; border-radius: 2px; background: var(--sunken); overflow: hidden; margin: 6px 0 5px; }
+.pt-progress-fill { height: 100%; border-radius: 2px; background: var(--accent); }
+.pt-progress-fill.bad { background: var(--bad); }
+.pt-progress-foot { display: flex; flex-wrap: wrap; gap: 4px 10px; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.pt-progress-foot strong { color: var(--ink); font-weight: 600; }
+.pt-progress-foot .good { color: var(--good); }
+.pt-progress-foot .bad { color: var(--bad); }
+
+/* Pivot table: row names read as headers; totals stand apart by weight and a rule, not colour. */
+.pt-pivot th[scope='row'] { color: var(--ink); font-size: 14px; font-weight: 500; white-space: nowrap; }
+.pt-pivot .pt-pivot-total { font-weight: 600; }
+.pt-pivot td.pt-pivot-total, .pt-pivot th.pt-pivot-total { border-left: 1px solid var(--line); }
+.pt-pivot tfoot th, .pt-pivot tfoot td { font-weight: 600; border-top: 1px solid var(--ink); border-bottom: 0; }
+
 /* Switch between measures, and text buttons */
 .pt-switch { display: inline-flex; gap: 2px; padding: 2px; margin-bottom: 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); }
 .pt-switch button { border: 0; background: transparent; color: var(--muted); font: inherit; font-size: 13px; font-weight: 500; padding: 4px 12px; border-radius: 4px; cursor: pointer; }
