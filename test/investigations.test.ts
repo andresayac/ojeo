@@ -214,6 +214,20 @@ describe('a run', () => {
     expect(new Date(resumed.next_run_at!).getTime()).toBeGreaterThan(Date.now());
   });
 
+  it('shares each answer with the team when asked: everyone it goes to opens it', async () => {
+    const [item] = (await of('ana').list()).items;
+    const changed = await of('ana').update(item!.id, { share: true, alert_when: null });
+    expect(changed.share).toBe(true);
+    answers(answer());
+    outbox.length = 0;
+    expect(await runNext(item!.id)).toEqual({ sent: 1, quiet: 0, failed: 0 });
+    const row = await rowOf(item!.id);
+    expect(outbox.map((m) => m.text.includes(`/analysis?chat=${row.last_conversation_id}`))).toEqual([true, true]);
+    const [conv] = await world.db.query<{ shared_at: Date | null }>('SELECT shared_at FROM conversations WHERE id = $1', [row.last_conversation_id]);
+    expect(conv!.shared_at).not.toBeNull();
+    await of('ana').update(item!.id, { share: false });
+  });
+
   it('stops when its owner leaves the team', async () => {
     // Ana's runs at the same time: out of the way.
     await of('ana').update((await of('ana').list()).items[0]!.id, { paused: true });

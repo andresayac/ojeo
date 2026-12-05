@@ -17,6 +17,7 @@ const item = (over: Partial<Investigation> = {}): Investigation => ({
   id: '00000000-0000-4000-8000-000000000001',
   question: 'How did returns go last week, and why?',
   alert_when: null,
+  share: false,
   frequency: 'weekly',
   weekday: 1,
   month_day: null,
@@ -78,6 +79,7 @@ describe('InvestigationsPanel', () => {
     expect(server.to('POST /api/investigations')[0]!.body).toEqual({
       question: 'Why did sales drop last week?',
       alert_when: 'sales fall more than 10 %',
+      share: false,
       frequency: 'weekdays',
       weekday: null,
       month_day: null,

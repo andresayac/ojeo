@@ -203,6 +203,7 @@ function InvestigationForm(props: {
   const { page, item, me } = props;
   const [question, setQuestion] = useState(item?.question ?? props.question);
   const [onlyWhen, setOnlyWhen] = useState(Boolean(item?.alert_when));
+  const [share, setShare] = useState(item?.share ?? false);
   const [when, setWhen] = useState(item?.alert_when ?? '');
   const [frequency, setFrequency] = useState<Frequency>(item?.frequency ?? 'weekly');
   const [weekday, setWeekday] = useState(item?.weekday ?? 1);
@@ -230,6 +231,7 @@ function InvestigationForm(props: {
       await props.onSave({
         question: question.trim(),
         alert_when: onlyWhen ? when.trim() : null,
+        share,
         frequency,
         weekday: frequency === 'weekly' ? weekday : null,
         month_day: frequency === 'monthly' ? monthDay : null,
@@ -324,6 +326,13 @@ function InvestigationForm(props: {
         </div>
         <span className="muted small">{t('inv.form.recipientsHint')}</span>
       </fieldset>
+      <div className="stack-tight">
+        <label className="check">
+          <input type="checkbox" checked={share} onChange={(e) => setShare(e.target.checked)} />
+          {t('inv.form.share')}
+        </label>
+        <span className="muted small hint">{t('inv.form.shareHint')}</span>
+      </div>
       <p className="muted small hint">{t('inv.form.cost', { usd: formatUsd(page.max_usd) })}</p>
       <ErrorText small>{error}</ErrorText>
       <div className="row end">

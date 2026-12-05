@@ -476,6 +476,18 @@ svg.lucide.chat-mark { width: 14px; height: 14px; }
 .chat-suggest { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 40px; padding: 8px 14px; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--surface); color: var(--ink); font: inherit; font-size: 13px; text-align: left; cursor: pointer; transition: border-color 0.12s ease, background-color 0.12s ease; }
 .chat-suggest:hover { border-color: color-mix(in srgb, var(--ai) 40%, var(--line)); background: var(--ai-soft); }
 .chat-suggest svg.lucide { color: var(--ai); }
+/* Reference questions a team's leads offer, before anything is asked. */
+.chat-references { width: 100%; margin-bottom: var(--space-3); }
+.chat-references .chat-suggest svg.lucide { color: var(--accent); flex: none; }
+/* Someone else's investigation, shared with the team: who shared it, instead of the box to write in. */
+.chat-readonly p { display: flex; align-items: flex-start; gap: 6px; margin: 0; color: var(--muted); }
+.chat-readonly p svg.lucide { flex: none; margin-top: 2px; }
+/* Whether an answer was useful: the thumbs and their counts, a note, the notes of the others. */
+.ana-rating { display: flex; flex-direction: column; gap: 6px; margin-top: var(--space-3); padding-top: var(--space-3); border-top: 1px solid var(--line); }
+.ana-rating .btn[aria-pressed='true'] { color: var(--accent); background: var(--accent-soft); }
+.ana-rate-notes { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.ana-rate-notes li { display: flex; align-items: flex-start; gap: 6px; color: var(--muted); }
+.ana-rate-notes li svg.lucide { flex: none; margin-top: 2px; }
 .chat-empty-ico { display: inline-grid; place-items: center; width: 44px; height: 44px; border-radius: var(--radius-lg); background: color-mix(in srgb, var(--hue) 14%, var(--surface)); color: var(--hue); }
 .chat-empty-ico svg.lucide { width: 22px; height: 22px; }
 .chat-empty-title { font-size: 24px; line-height: 30px; font-weight: 700; letter-spacing: -0.02em; color: var(--ink); }

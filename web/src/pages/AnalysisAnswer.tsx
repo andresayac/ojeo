@@ -1,6 +1,6 @@
 import { memo, useEffect, useRef, useState } from 'react';
-import { CircleAlert, CircleCheck, CircleHelp, TriangleAlert, type LucideIcon } from 'lucide-react';
-import { api, chat, errorText, type AnalysisAnswer as Answer, type ChatChange, type DashboardSummary, type Evidence } from '../api';
+import { CircleAlert, CircleCheck, CircleHelp, ThumbsDown, ThumbsUp, TriangleAlert, type LucideIcon } from 'lucide-react';
+import { api, chat, errorText, type AnalysisAnswer as Answer, type ChatChange, type DashboardSummary, type Evidence, type RatingSummary } from '../api';
 import { useNavigate } from '../router';
 import { useTabActive } from '../tabs';
 import { currentLanguage, t, type MessageKey } from '../i18n';
@@ -384,6 +384,80 @@ const CONFIDENCE: Record<string, { label: MessageKey; icon: LucideIcon }> = {
 };
 
 /** An answer draws again only when it, or what it is shown with, changes: not with every word streamed after it. */
+/**
+ * Whether an answer was useful, from whoever reads it: their thumb up or
+ * down (pressed again, taken back), a note if they want to say why, the
+ * counts, and the notes of the others.
+ */
+function AnswerRating({ conversation, turn, initial }: { conversation: string; turn: number; initial: RatingSummary }) {
+  const [rating, setRating] = useState(initial);
+  const [noting, setNoting] = useState(false);
+  const [note, setNote] = useState(initial.mine?.note ?? '');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const send = async (value: 1 | -1 | null, withNote?: string) => {
+    setBusy(true);
+    setError('');
+    try {
+      setRating(await chat.rate(conversation, turn, value, withNote));
+      return true;
+    } catch (err) {
+      setError(errorText(err, t('app.error')));
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  };
+  const pick = async (value: 1 | -1) => {
+    const next = rating.mine?.rating === value ? null : value;
+    if (!(await send(next, next !== null && note.trim() ? note.trim() : undefined))) return;
+    setNoting(next !== null);
+    if (next === null) setNote('');
+  };
+  return (
+    <div className="ana-rating">
+      <div className="row">
+        <span className="muted small">{t('ana.rate.ask')}</span>
+        <button type="button" className="btn btn-small btn-ghost" aria-pressed={rating.mine?.rating === 1} disabled={busy} aria-label={t('ana.rate.up', { n: rating.up })} onClick={() => void pick(1)}>
+          <Icon icon={ThumbsUp} />
+          {rating.up > 0 && <span>{rating.up}</span>}
+        </button>
+        <button type="button" className="btn btn-small btn-ghost" aria-pressed={rating.mine?.rating === -1} disabled={busy} aria-label={t('ana.rate.down', { n: rating.down })} onClick={() => void pick(-1)}>
+          <Icon icon={ThumbsDown} />
+          {rating.down > 0 && <span>{rating.down}</span>}
+        </button>
+      </div>
+      {noting && rating.mine && (
+        <form
+          className="row ana-rate-note"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void send(rating.mine!.rating, note.trim() || undefined).then((ok) => ok && setNoting(false));
+          }}
+        >
+          <input className="grow" maxLength={1000} value={note} placeholder={t(rating.mine.rating === 1 ? 'ana.rate.noteUp' : 'ana.rate.noteDown')} aria-label={t('ana.rate.note')} onChange={(e) => setNote(e.target.value)} />
+          <button type="submit" className="btn btn-small" disabled={busy}>
+            {t('ana.rate.save')}
+          </button>
+        </form>
+      )}
+      {rating.notes.length > 0 && (
+        <ul className="ana-rate-notes">
+          {rating.notes.map((n, i) => (
+            <li key={i} className="small">
+              <Icon icon={n.rating === 1 ? ThumbsUp : ThumbsDown} />
+              <span>
+                <strong>{n.name}:</strong> {n.note}
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
+      <ErrorText small>{error}</ErrorText>
+    </div>
+  );
+}
+
 export const AnalysisAnswer = memo(function AnalysisAnswer({
   answer,
   conversation,
@@ -392,6 +466,9 @@ export const AnalysisAnswer = memo(function AnalysisAnswer({
   dashboard,
   tab,
   onPinned,
+  turn,
+  rating,
+  readOnly = false,
 }: {
   answer: Answer;
   conversation: string;
@@ -401,6 +478,11 @@ export const AnalysisAnswer = memo(function AnalysisAnswer({
   dashboard?: string | undefined;
   tab?: string | undefined;
   onPinned?: ((change: ChatChange) => void) | undefined;
+  /** The turn it answered, and what its readers thought of it: with both, it can be rated. */
+  turn?: number | undefined;
+  rating?: RatingSummary | undefined;
+  /** Someone else's investigation, shared with the team: nothing of it is pinned to a dashboard. */
+  readOnly?: boolean | undefined;
 }) {
   const [pinning, setPinning] = useState<number | null>(null);
   const [expanded, setExpanded] = useState<number | null>(null);
@@ -439,9 +521,11 @@ export const AnalysisAnswer = memo(function AnalysisAnswer({
               {v.title} {chips([v.evidence])}
             </span>
             <span className="row">
-              <button type="button" className="btn btn-small btn-ghost" aria-expanded={pinning === i} onClick={() => setPinning(pinning === i ? null : i)}>
-                {t('ana.pin.short')}
-              </button>
+              {!readOnly && (
+                <button type="button" className="btn btn-small btn-ghost" aria-expanded={pinning === i} onClick={() => setPinning(pinning === i ? null : i)}>
+                  {t('ana.pin.short')}
+                </button>
+              )}
               <button type="button" className="btn btn-small btn-ghost" onClick={() => setExpanded(i)}>
                 {t('ana.expand')}
               </button>
@@ -510,6 +594,7 @@ export const AnalysisAnswer = memo(function AnalysisAnswer({
           <p>{answer.next_step}</p>
         </section>
       )}
+      {turn !== undefined && rating && <AnswerRating conversation={conversation} turn={turn} initial={rating} />}
     </article>
   );
 });

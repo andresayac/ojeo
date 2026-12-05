@@ -242,7 +242,7 @@ The second thing the assistant does: a person asks a question and it investigate
 | ANA-9 | Ask for clarification when the question is ambiguous (whose, which period). | Support | Done |
 | ANA-10 | Read-only, with a budget of steps, time and cost per question. | Support | Done |
 | ANA-11 | Conversation history per person, private by default. Questions are recorded in the audit log. | Support | Done |
-| ANA-12 | Workspace to cross-reference results, share an investigation, rate answers, reference questions. | Later | Not started |
+| ANA-12 | Workspace to cross-reference results, share an investigation, rate answers, reference questions. | Later | Partial. An investigation is shared with the team (read only, with its evidence), its answers are rated (useful or not, with a note), and a team lead offers shared ones as reference questions; there is no workspace to cross-reference results of several investigations |
 | ANA-13 | Scheduled investigations and alerts. | Later | Done. A question the analysis assistant asks again on a schedule, as whoever set it, emailing its answer to members of the team; with a condition in the person's words, the assistant says whether it holds (alert.holds and why) and the email goes only then. Each run is a conversation with its evidence; runs spend the team's budget, at most daily |
 
 ### 5.9 Work as a team
@@ -303,7 +303,7 @@ Core requirements, by step of the loop:
 | Sign-in and tokens | 2 | 0 | 0 |
 | **Core, total (61)** | **60** | **1** | **0** |
 
-Around the core: the 33 support requirements are done. Of the 38 later requirements, 11 are done (ANA-13, AUT-3, CMP-7, CMP-8, FUE-9, IA-9, IA-10, SHR-3, SHR-4, SHR-5, TAB-16), 5 are partly covered (AUT-4, CON-3, CRE-12, TAB-8, TAB-14) and the rest are not started.
+Around the core: the 33 support requirements are done. Of the 38 later requirements, 11 are done (ANA-13, AUT-3, CMP-7, CMP-8, FUE-9, IA-9, IA-10, SHR-3, SHR-4, SHR-5, TAB-16), 6 are partly covered (ANA-12, AUT-4, CON-3, CRE-12, TAB-8, TAB-14) and the rest are not started.
 
 So the loop from creating a report to delivering it is built, and a first report no longer needs a database: a file or the sample data is enough. What is left in the core is the product's name (OSS-1).
 
@@ -328,9 +328,9 @@ In this order. Each item closes a gap in the core.
 5. **Open source basics** (OSS-1): license, contribution guide and public repository are done; the name is still the owner's decision.
 6. **Components from real reports** (CMP-6): done, with dependent and search filters (TAB-13).
 
-After the core, in the order they are most likely to matter: plugins for connectors, themes and formats (CMP-9), application connectors over MCP (MCP-2 to MCP-10), and sharing investigations with the team (ANA-12).
+After the core, in the order they are most likely to matter: plugins for connectors, themes and formats (CMP-9), application connectors over MCP (MCP-2 to MCP-10), and a cache whose time each dataset chooses (CON-3).
 
-What has been delivered so far is described in the README: the MCP server and the data layer, the page format with its components and plugins, administration, the Docker installation, the assistant next to the dashboard, the creation wizard, editing by selecting and touching, version history, the analysis assistant, guides, certified datasets, the audit log, the regional and currency settings, the controls to edit a component by hand, the design systems, the assistant looking at the dashboard, single sign-on, the team's own components, the plugin kit, alerts with reconciliation checks, embedding in other sites, scheduled investigations, and two-step sign-in.
+What has been delivered so far is described in the README: the MCP server and the data layer, the page format with its components and plugins, administration, the Docker installation, the assistant next to the dashboard, the creation wizard, editing by selecting and touching, version history, the analysis assistant, guides, certified datasets, the audit log, the regional and currency settings, the controls to edit a component by hand, the design systems, the assistant looking at the dashboard, single sign-on, the team's own components, the plugin kit, alerts with reconciliation checks, embedding in other sites, scheduled investigations, two-step sign-in, and investigations shared with the team.
 
 ## 8. The model
 

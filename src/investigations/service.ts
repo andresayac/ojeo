@@ -67,6 +67,8 @@ interface Row {
   last_status: 'sent' | 'quiet' | 'failed' | null;
   last_error: string | null;
   last_conversation_id: string | null;
+  /** Each answer is shared with the team, so everyone it goes to opens it. */
+  share: boolean;
 }
 
 const SELECT = 'SELECT s.*, u.name AS created_by_name FROM analysis_schedules s JOIN users u ON u.id = s.created_by';
@@ -87,6 +89,8 @@ export interface InvestigationInput {
   paused?: unknown;
   /** The interface language: the answers and the emails are in it. */
   language?: unknown;
+  /** Share each answer with the team. */
+  share?: unknown;
 }
 
 function parseQuestion(v: unknown): string {
@@ -170,6 +174,7 @@ export class Investigations {
       id: r.id,
       question: r.question,
       alert_when: r.alert_when,
+      share: r.share,
       frequency: r.frequency,
       weekday: r.weekday,
       month_day: r.month_day,
@@ -239,8 +244,8 @@ export class Investigations {
         throw new UserError(`This team already has ${MAX_PER_TEAM} scheduled investigations.`, 'invalid', 'investigation.too_many_team', { p1: MAX_PER_TEAM });
       }
       await tx.query(
-        `INSERT INTO analysis_schedules (id, team_id, created_by, question, alert_when, language, frequency, weekday, month_day, hour, next_run_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+        `INSERT INTO analysis_schedules (id, team_id, created_by, question, alert_when, language, frequency, weekday, month_day, hour, next_run_at, share)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
         [
           id,
           this.#who.teamId,
@@ -253,6 +258,7 @@ export class Investigations {
           when.month_day,
           when.hour,
           nextRun(when, region.timeZone, new Date()),
+          input.share === true,
         ],
       );
       await saveRecipients(tx, id, recipients);
@@ -270,14 +276,15 @@ export class Investigations {
     const recipients = input.recipients !== undefined ? await this.#recipients(input.recipients) : null;
     if (input.paused !== undefined && typeof input.paused !== 'boolean') throw new UserError('paused must be true or false.', 'invalid', 'schedule.bad_paused');
     const paused = (input.paused as boolean | undefined) ?? r.paused;
+    const share = input.share === undefined ? r.share : input.share === true;
     // A new time, or one started again, counts from now: what was missed meanwhile does not run.
     const next = timing || (r.paused && !paused) ? nextRun(when, (await teamRegion(this.#s, r.team_id)).timeZone, new Date()) : new Date(r.next_run_at);
     await this.#s.db.transaction(async (tx) => {
       await tx.query(
         `UPDATE analysis_schedules SET question = $2, alert_when = $3, frequency = $4, weekday = $5, month_day = $6, hour = $7, paused = $8, next_run_at = $9,
-                language = $10, last_error = CASE WHEN $8 THEN last_error ELSE NULL END
+                language = $10, share = $11, last_error = CASE WHEN $8 THEN last_error ELSE NULL END
           WHERE id = $1`,
-        [id, question, alertWhen, when.frequency, when.weekday, when.month_day, when.hour, paused, next, input.language !== undefined ? languageOf(input.language, r.language) : r.language],
+        [id, question, alertWhen, when.frequency, when.weekday, when.month_day, when.hour, paused, next, input.language !== undefined ? languageOf(input.language, r.language) : r.language, share],
       );
       if (recipients) await saveRecipients(tx, id, recipients);
     });
@@ -379,6 +386,8 @@ async function runOne(services: McpServices, mailer: Mailer, ai: InvestigationAi
     await turn.release();
   }
   await db.query('UPDATE analysis_schedules SET last_conversation_id = $2 WHERE id = $1', [r.id, conv.id]);
+  // Shared with the team: everyone it goes to opens the whole answer, read only.
+  if (r.share) await conversations.share(conv.id, true);
   const answer = got.answer;
   if (!answer) return failure(got.limit ? 'budget' : got.error ? 'failed' : 'no_answer');
   // With a condition, the email goes only when the assistant found that it holds.
@@ -392,8 +401,8 @@ async function runOne(services: McpServices, mailer: Mailer, ai: InvestigationAi
       question: r.question,
       alertWhen: r.alert_when,
       answer,
-      // Their conversation: only the person who set it opens it.
-      url: p.user_id === r.created_by ? `${base}/analysis?chat=${encodeURIComponent(conv.id)}` : null,
+      // Their conversation: only the person who set it opens it, unless each answer is shared with the team.
+      url: r.share || p.user_id === r.created_by ? `${base}/analysis?chat=${encodeURIComponent(conv.id)}` : null,
       team: who.teamName,
       scheduledBy: r.created_by_name,
       when: whenOf(r),

@@ -551,6 +551,8 @@ export interface Investigation {
   question: string;
   /** When to send it, in the person's words; null: every time. */
   alert_when: string | null;
+  /** Each answer is shared with the team, so everyone it goes to opens it. */
+  share: boolean;
   frequency: Exclude<Frequency, 'hourly'>;
   weekday: number | null;
   month_day: number | null;
@@ -582,6 +584,7 @@ export interface InvestigationsPage {
 export interface InvestigationInput {
   question: string;
   alert_when: string | null;
+  share: boolean;
   frequency: Exclude<Frequency, 'hourly'>;
   weekday: number | null;
   month_day: number | null;
@@ -965,7 +968,8 @@ export type ChatItem =
   | { kind: 'progress'; turn: number; text: string }
   /** images: pictures the tool took (the assistant looking at a dashboard), as files of the conversation. */
   | { kind: 'tool'; turn: number; id: string; name: string; ok: boolean | null; evidence?: string; images?: string[] }
-  | { kind: 'analysis'; turn: number; answer: AnalysisAnswer }
+  /** rating: what the people who read it thought of it. */
+  | { kind: 'analysis'; turn: number; answer: AnalysisAnswer; rating?: RatingSummary }
   | { kind: 'file'; turn: number; name: string; media_type: string; file_kind: 'image' | 'pdf' | 'text' }
   | { kind: 'plan'; turn: number; plan: Plan }
   | { kind: 'proposals'; turn: number; proposals: Proposal[] }
@@ -1027,6 +1031,35 @@ export interface Conversation {
   dashboard: string | null;
   running: boolean;
   items: ChatItem[];
+  /** The person's own; false: an investigation another member shared with the team, read only. */
+  mine?: boolean;
+  owner?: string;
+  shared?: boolean;
+  /** A shared one a team lead offers as a reference question. */
+  reference?: boolean;
+  can_reference?: boolean;
+}
+
+/** What readers thought of an answer: how many found it useful or not, the person's own word, and the notes. */
+export interface RatingSummary {
+  up: number;
+  down: number;
+  mine: { rating: 1 | -1; note: string | null } | null;
+  notes: { name: string; rating: 1 | -1; note: string }[];
+}
+
+/** An investigation shared in the team. */
+export interface SharedInvestigation {
+  id: string;
+  title: string;
+  owner: string;
+  mine: boolean;
+  shared_at: string;
+  reference: boolean;
+  /** The question it asked, whole, to ask it again. */
+  question: string;
+  up: number;
+  down: number;
 }
 
 /** What the server streams while the assistant works. */
@@ -1324,6 +1357,12 @@ export const chat = {
   pin: (id: string, input: { dashboard: string; tab?: string; visual: AnalysisAnswer['visuals'][number] }) =>
     request<{ dashboard: string; version: number; from: number; block: string; dataset: string }>('POST', `/api/chat/${enc(id)}/pin`, input),
   get: (id: string) => request<Conversation>('GET', `/api/chat/${enc(id)}`),
+  /** The investigations shared in the team, reference questions first. */
+  shared: () => request<{ investigations: SharedInvestigation[] }>('GET', '/api/chat/shared'),
+  share: (id: string, shared: boolean) => request<{ shared: boolean }>('POST', `/api/chat/${enc(id)}/share`, { shared }),
+  reference: (id: string, reference: boolean) => request<{ reference: boolean }>('POST', `/api/chat/${enc(id)}/reference`, { reference }),
+  rate: (id: string, turn: number, rating: 1 | -1 | null, note?: string) =>
+    request<RatingSummary>('POST', `/api/chat/${enc(id)}/rating`, { turn, rating, ...(note ? { note } : {}) }),
   createOptions: () => request<CreateOptions>('GET', '/api/create/options'),
   /** Uploads a file for the assistant to read with the next message. */
   upload: (id: string, file: File) =>

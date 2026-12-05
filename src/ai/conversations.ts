@@ -31,6 +31,33 @@ export interface ConversationRow {
   mode: ConversationMode;
   created_at: string | Date;
   updated_at: string | Date;
+  /** An investigation its owner shared with the team. */
+  shared_at: string | Date | null;
+  /** A shared one a team lead offers as a reference question. */
+  reference_at: string | Date | null;
+}
+
+/** What readers thought of one answer: how many found it useful or not, this person's own word, and the notes. */
+export interface RatingSummary {
+  up: number;
+  down: number;
+  mine: { rating: 1 | -1; note: string | null } | null;
+  notes: { name: string; rating: 1 | -1; note: string }[];
+}
+
+const NO_RATINGS: RatingSummary = { up: 0, down: 0, mine: null, notes: [] };
+
+/** The question a conversation started with: the person's words in its first message, without what went with them as data. */
+export function questionOf(content: string | null): string | null {
+  if (!content) return null;
+  try {
+    const parsed = JSON.parse(content) as string | { type: string; text?: string }[];
+    if (typeof parsed === 'string') return parsed.trim() || null;
+    const text = parsed.find((b) => b.type === 'text' && b.text?.trim() && !b.text.startsWith(SELECTION_HEADER))?.text;
+    return text?.trim() || null;
+  } catch {
+    return null;
+  }
 }
 
 export type StoredRole = 'user' | 'assistant' | 'system';
@@ -49,7 +76,8 @@ export type ChatItem =
   | { kind: 'text'; turn: number; text: string }
   | { kind: 'progress'; turn: number; text: string }
   | { kind: 'tool'; turn: number; id: string; name: string; ok: boolean | null; evidence?: string; images?: string[] }
-  | { kind: 'analysis'; turn: number; answer: AnalysisAnswer }
+  /** rating: what readers thought of it (added when the conversation is read). */
+  | { kind: 'analysis'; turn: number; answer: AnalysisAnswer; rating?: RatingSummary }
   | { kind: 'file'; turn: number; name: string; media_type: string; file_kind: FileKind }
   | { kind: 'plan'; turn: number; plan: PlanView }
   | { kind: 'proposals'; turn: number; proposals: Proposals }
@@ -124,6 +152,121 @@ export class Conversations {
       params,
     );
     return rows.map((r) => ({ id: r.id, title: r.title, dashboard: r.slug, mode: r.mode, updated_at: new Date(r.updated_at).toISOString() }));
+  }
+
+  /**
+   * A conversation this person may read: their own, or an investigation
+   * another member of the team shared with it (read only). Anybody else's
+   * looks missing.
+   */
+  async readable(id: string): Promise<ConversationRow & { owner_name: string; mine: boolean }> {
+    const rows = /^[0-9a-f-]{36}$/i.test(id)
+      ? await this.#db.query<ConversationRow & { owner_name: string }>(
+          `SELECT c.*, u.name AS owner_name FROM conversations c JOIN users u ON u.id = c.user_id
+            WHERE c.id = $1 AND c.team_id = $2 AND (c.user_id = $3 OR (c.shared_at IS NOT NULL AND c.mode = 'analysis'))`,
+          [id, this.#who.teamId, this.#who.userId],
+        )
+      : [];
+    if (!rows[0]) throw new UserError('This conversation does not exist.', 'not_found', 'chat.not_found');
+    return { ...rows[0], mine: rows[0].user_id === this.#who.userId };
+  }
+
+  /** Shares one of this person's investigations with the team, or stops; stopping also takes it off the reference questions. */
+  async share(id: string, on: boolean): Promise<ConversationRow> {
+    const c = await this.get(id);
+    if (c.mode !== 'analysis') throw new UserError('Only investigations are shared with the team.', 'invalid', 'chat.not_analysis');
+    await this.#db.query(
+      `UPDATE conversations SET shared_at = CASE WHEN $2 THEN COALESCE(shared_at, now()) ELSE NULL END,
+              reference_at = CASE WHEN $2 THEN reference_at ELSE NULL END, reference_by = CASE WHEN $2 THEN reference_by ELSE NULL END
+        WHERE id = $1`,
+      [c.id, on],
+    );
+    return c;
+  }
+
+  /** A team lead offers a shared investigation as a reference question for the team, or takes it off. */
+  async setReference(id: string, on: boolean): Promise<ConversationRow> {
+    if (this.#who.role !== 'lead') throw new UserError('Only a team lead marks reference questions.', 'forbidden', 'chat.lead_only');
+    const c = await this.readable(id);
+    if (!c.shared_at) throw new UserError('Share it with the team first.', 'invalid', 'chat.not_shared');
+    await this.#db.query('UPDATE conversations SET reference_at = CASE WHEN $2 THEN now() ELSE NULL END, reference_by = CASE WHEN $2 THEN $3::uuid ELSE NULL END WHERE id = $1', [
+      c.id,
+      on,
+      this.#who.userId,
+    ]);
+    return c;
+  }
+
+  /** The investigations shared in the team, reference questions first, with the question each asked and what readers thought of them. */
+  async shared() {
+    const rows = await this.#db.query<{
+      id: string;
+      title: string;
+      user_id: string;
+      owner: string;
+      shared_at: string | Date;
+      reference_at: string | Date | null;
+      up: number;
+      down: number;
+      first: string | null;
+    }>(
+      `SELECT c.id, c.title, c.user_id, u.name AS owner, c.shared_at, c.reference_at,
+              (SELECT count(*)::int FROM answer_ratings r WHERE r.conversation_id = c.id AND r.rating = 1) AS up,
+              (SELECT count(*)::int FROM answer_ratings r WHERE r.conversation_id = c.id AND r.rating = -1) AS down,
+              (SELECT m.content FROM conversation_messages m WHERE m.conversation_id = c.id AND m.role = 'user' ORDER BY m.seq LIMIT 1) AS first
+         FROM conversations c JOIN users u ON u.id = c.user_id
+        WHERE c.team_id = $1 AND c.shared_at IS NOT NULL AND c.mode = 'analysis' AND c.title <> ''
+        ORDER BY (c.reference_at IS NOT NULL) DESC, c.shared_at DESC LIMIT 100`,
+      [this.#who.teamId],
+    );
+    return rows.map((r) => ({
+      id: r.id,
+      title: r.title,
+      owner: r.owner,
+      mine: r.user_id === this.#who.userId,
+      shared_at: new Date(r.shared_at).toISOString(),
+      reference: r.reference_at !== null,
+      // The whole question, to ask it again.
+      question: questionOf(r.first) ?? r.title,
+      up: r.up,
+      down: r.down,
+    }));
+  }
+
+  /** What readers thought of each answer of a conversation, by turn. */
+  async ratings(id: string): Promise<Map<number, RatingSummary>> {
+    const rows = await this.#db.query<{ turn: number; rating: 1 | -1; note: string | null; user_id: string; name: string }>(
+      'SELECT r.turn, r.rating, r.note, r.user_id, u.name FROM answer_ratings r JOIN users u ON u.id = r.user_id WHERE r.conversation_id = $1 ORDER BY r.rated_at',
+      [id],
+    );
+    const out = new Map<number, RatingSummary>();
+    for (const r of rows) {
+      const s = out.get(r.turn) ?? { up: 0, down: 0, mine: null, notes: [] };
+      if (r.rating === 1) s.up++;
+      else s.down++;
+      if (r.user_id === this.#who.userId) s.mine = { rating: r.rating, note: r.note };
+      if (r.note) s.notes.push({ name: r.name, rating: r.rating, note: r.note });
+      out.set(r.turn, s);
+    }
+    return out;
+  }
+
+  /** This person's word on an answer they can read: useful (1), not (-1), or taken back (null), with a note if they want. */
+  async rate(id: string, turn: number, rating: 1 | -1 | null, note: string | null): Promise<RatingSummary> {
+    const c = await this.readable(id);
+    if (c.mode !== 'analysis' || !(await this.transcript(c.id)).some((i) => i.kind === 'analysis' && i.turn === turn)) {
+      throw new UserError('There is no answer there to rate.', 'not_found', 'chat.no_answer');
+    }
+    if (rating === null) {
+      await this.#db.query('DELETE FROM answer_ratings WHERE conversation_id = $1 AND turn = $2 AND user_id = $3', [c.id, turn, this.#who.userId]);
+    } else {
+      await this.#db.query(
+        `INSERT INTO answer_ratings (conversation_id, turn, user_id, rating, note) VALUES ($1, $2, $3, $4, $5)
+         ON CONFLICT (conversation_id, turn, user_id) DO UPDATE SET rating = EXCLUDED.rating, note = EXCLUDED.note, rated_at = now()`,
+        [c.id, turn, this.#who.userId, rating, note],
+      );
+    }
+    return (await this.ratings(c.id)).get(turn) ?? NO_RATINGS;
   }
 
   async remove(id: string): Promise<void> {

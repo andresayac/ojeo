@@ -10,6 +10,7 @@ import { modelFor } from '../ai/models.js';
 import type { Principal } from '../auth.js';
 import { Dashboards } from '../dashboards/service.js';
 import { TeamShares } from '../dashboards/team-shares.js';
+import { audit } from '../audit.js';
 import { UserError } from '../errors.js';
 import type { McpServices } from '../mcp.js';
 import type { Session } from '../sessions.js';
@@ -258,6 +259,17 @@ export function chatRoutes(app: ApiApp, services: McpServices, options: ChatApiO
     }
   });
 
+  /** The investigations shared in the team: reference questions first. */
+  app.get('/api/chat/shared', async (c) => {
+    const ctx = withTeam(c);
+    if (ctx instanceof Response) return ctx;
+    try {
+      return c.json({ investigations: await new Conversations(db, ctx.who).shared() });
+    } catch (err) {
+      return fail(c, err);
+    }
+  });
+
   app.post('/api/chat', async (c) => {
     const ctx = withTeam(c);
     if (ctx instanceof Response) return ctx;
@@ -286,16 +298,27 @@ export function chatRoutes(app: ApiApp, services: McpServices, options: ChatApiO
     if (ctx instanceof Response) return ctx;
     try {
       const conversations = new Conversations(db, ctx.who);
-      const conv = await conversations.get(c.req.param('id'));
+      // Their own, or an investigation another member shared with the team (read only).
+      const conv = await conversations.readable(c.req.param('id'));
       // The dashboard it was about, while the person can still see it.
       const slug = conv.dashboard_id ? await new Dashboards(services, ctx.who).nameIfVisible(conv.dashboard_id) : null;
+      const ratings = conv.mode === 'analysis' ? await conversations.ratings(conv.id) : new Map();
+      const items = (await conversations.transcript(conv.id)).map((i) =>
+        i.kind === 'analysis' ? { ...i, rating: ratings.get(i.turn) ?? { up: 0, down: 0, mine: null, notes: [] } } : i,
+      );
       return c.json({
         id: conv.id,
         title: conv.title,
         mode: conv.mode,
         dashboard: slug,
         running: await isTurnRunning(db, conv.id),
-        items: await conversations.transcript(conv.id),
+        items,
+        mine: conv.mine,
+        owner: conv.owner_name,
+        shared: conv.shared_at !== null,
+        reference: conv.reference_at !== null,
+        // A lead may offer a shared investigation as a reference question.
+        can_reference: ctx.who.role === 'lead' && conv.shared_at !== null,
       });
     } catch (err) {
       return fail(c, err);
@@ -323,7 +346,7 @@ export function chatRoutes(app: ApiApp, services: McpServices, options: ChatApiO
     if (ctx instanceof Response) return ctx;
     try {
       const conversations = new Conversations(db, ctx.who);
-      const conv = await conversations.get(c.req.param('id'));
+      const conv = await conversations.readable(c.req.param('id'));
       const image = await conversations.image(conv.id, c.req.param('file'));
       // Only pictures the platform made or checked on upload; never drawn as a page.
       const type = /^image\/(png|jpeg|gif|webp)$/.test(image.media_type) ? image.media_type : 'application/octet-stream';
@@ -341,8 +364,52 @@ export function chatRoutes(app: ApiApp, services: McpServices, options: ChatApiO
     if (ctx instanceof Response) return ctx;
     try {
       const conversations = new Conversations(db, ctx.who);
-      const conv = await conversations.get(c.req.param('id'));
+      const conv = await conversations.readable(c.req.param('id'));
       return c.json(await conversations.evidence(conv.id, c.req.param('evidence')));
+    } catch (err) {
+      return fail(c, err);
+    }
+  });
+
+  /** Shares an investigation of the person's with the team, read only, or stops sharing it. Recorded in the activity log. */
+  app.post('/api/chat/:id/share', async (c) => {
+    const ctx = withTeam(c);
+    if (ctx instanceof Response) return ctx;
+    try {
+      const on = (await body(c))['shared'] === true;
+      const conv = await new Conversations(db, ctx.who).share(c.req.param('id'), on);
+      await audit(db, { organizationId: ctx.who.organizationId, teamId: ctx.who.teamId, actorId: ctx.who.userId, action: on ? 'analysis.share' : 'analysis.unshare', target: conv.title });
+      return c.json({ shared: on });
+    } catch (err) {
+      return fail(c, err);
+    }
+  });
+
+  /** A team lead offers a shared investigation as a reference question, or takes it off. */
+  app.post('/api/chat/:id/reference', async (c) => {
+    const ctx = withTeam(c);
+    if (ctx instanceof Response) return ctx;
+    try {
+      const on = (await body(c))['reference'] === true;
+      const conv = await new Conversations(db, ctx.who).setReference(c.req.param('id'), on);
+      await audit(db, { organizationId: ctx.who.organizationId, teamId: ctx.who.teamId, actorId: ctx.who.userId, action: on ? 'analysis.reference' : 'analysis.unreference', target: conv.title });
+      return c.json({ reference: on });
+    } catch (err) {
+      return fail(c, err);
+    }
+  });
+
+  /** Whoever reads an answer says whether it was useful, and why if they want. */
+  app.post('/api/chat/:id/rating', async (c) => {
+    const ctx = withTeam(c);
+    if (ctx instanceof Response) return ctx;
+    try {
+      const b = await body(c);
+      const turn = Number(b['turn']);
+      const rating = b['rating'] === 1 || b['rating'] === -1 ? b['rating'] : b['rating'] === null ? null : undefined;
+      const note = typeof b['note'] === 'string' && b['note'].trim() ? b['note'].trim().slice(0, 1_000) : null;
+      if (!Number.isInteger(turn) || rating === undefined) throw new UserError('Send the turn and a rating of 1, -1 or null.', 'invalid', 'chat.bad_rating');
+      return c.json(await new Conversations(db, ctx.who).rate(c.req.param('id'), turn, rating, note));
     } catch (err) {
       return fail(c, err);
     }
