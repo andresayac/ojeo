@@ -1195,7 +1195,6 @@
         function addRow(node, depth) {
           var tr = document.createElement('tr');
           tr.className = 'pt-depth-' + depth + (node.children.length ? ' pt-parent' : '');
-          tr.setAttribute('aria-level', String(depth + 1));
           var td = document.createElement('td');
           var label = document.createElement('div');
           label.className = 'pt-tree-label';
@@ -1214,6 +1213,13 @@
             var sp = document.createElement('span');
             sp.className = 'pt-tree-spacer';
             label.appendChild(sp);
+          }
+          // A plain table has no row levels: the level is read out before the label instead.
+          if (depth > 0) {
+            var level = document.createElement('span');
+            level.className = 'pt-sr-only';
+            level.textContent = ctx.t('tree.rowLevel', { n: depth + 1 }) + ', ';
+            label.appendChild(level);
           }
           var text = document.createElement('span');
           text.textContent = node.label;

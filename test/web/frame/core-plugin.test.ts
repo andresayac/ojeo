@@ -563,6 +563,9 @@ describe('pt-tree', () => {
       ['▾constructor', '0', '0.0%', '0.0%'],
       ['__proto__', '0', '0.0%', '–'],
     ]);
+    // A plain table has no row levels: each level below the top is read out before its label.
+    expect(el.querySelectorAll('tr[aria-level]')).toHaveLength(0);
+    expect(Array.from(el.querySelectorAll('tbody tr')).map((tr) => tr.querySelector('.pt-sr-only')?.textContent ?? '')).toEqual(['', 'Level 2, ', 'Level 3, ', 'Level 3, ', 'Level 2, ', 'Level 2, ', 'Level 3, ']);
     // Without a root row, the top level has no parent share.
     const bare = show('<pt-tree data="l" levels="stage,status" value="leads"></pt-tree>', { l: levels });
     expect(rowsOf(bare)[0]).toEqual(['▾Contacted', '40', '40.0%', '']);

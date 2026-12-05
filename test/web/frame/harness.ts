@@ -42,7 +42,13 @@ export function draw(html: string, more: Record<string, unknown> = {}) {
 export const page = () => document.querySelector<HTMLElement>('main.pt-page');
 
 /** The text of an element, with its spaces made single. */
-export const text = (el: Element | null | undefined) => (el?.textContent ?? '').replace(/\s+/g, ' ').trim();
+/** What a person sees in an element: its text, without what is only read out to screen readers (.pt-sr-only). */
+export const text = (el: Element | null | undefined) => {
+  if (!el) return '';
+  const copy = el.cloneNode(true) as Element;
+  for (const hidden of Array.from(copy.querySelectorAll('.pt-sr-only'))) hidden.remove();
+  return (copy.textContent ?? '').replace(/\s+/g, ' ').trim();
+};
 
 /** Clicks an element as a person would: the event bubbles through the document. */
 export function click(el: Element | null | undefined) {

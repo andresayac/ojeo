@@ -290,6 +290,9 @@ hr { border: 0; border-top: 1px solid var(--line); margin: 16px 0; }
 .pt-link:hover { text-decoration: underline; }
 .pt-table tfoot tr.pt-total td { font-weight: 600; border-top: 2px solid var(--line); border-bottom: 0; }
 
+/* Read out, not seen. */
+.pt-sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+
 /* A block's description: an ⓘ at its top right corner opens it above the block's content. */
 .pt-block.pt-has-note { position: relative; }
 .pt-has-note > .pt-note + * { padding-right: 28px; }

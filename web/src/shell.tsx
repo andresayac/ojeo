@@ -446,10 +446,15 @@ export function Shell(props: {
       className="person"
       align="end"
       title={me.user.name}
+      // Named by its content: the initials are only seen, the name only read out.
+      ariaLabel={null}
       label={
-        <span className="avatar small" aria-hidden="true">
-          {initials(me.user.name)}
-        </span>
+        <>
+          <span className="avatar small" aria-hidden="true">
+            {initials(me.user.name)}
+          </span>
+          <span className="sr-only">{me.user.name}</span>
+        </>
       }
     >
           {(close) => (
@@ -545,10 +550,12 @@ export function Shell(props: {
                 {!team && <span className="topbar-title ellipsis">{t('app.name')}</span>}
               </div>
               {team && (
-                <button type="button" className="topbar-search" onClick={() => setPalette('go')} title={`${t('nav.search')} (Ctrl K)`} aria-label={t('nav.search')}>
+                <button type="button" className="topbar-search" onClick={() => setPalette('go')} title={`${t('nav.search')} (Ctrl K)`} aria-keyshortcuts="Control+K">
                   <Icon icon={Search} />
                   <span className="topbar-search-text">{t('nav.search')}</span>
-                  <span className="kbd topbar-search-text">Ctrl K</span>
+                  <span className="kbd topbar-search-text" aria-hidden="true">
+                    Ctrl K
+                  </span>
                 </button>
               )}
               {person}

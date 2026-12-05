@@ -1207,7 +1207,9 @@ svg.lucide.md-link-ico { width: 12px; height: 12px; }
 @media (max-width: 1023px) {
   .topbar { gap: 4px; padding: 0 8px 0 4px; }
   .topbar-search { width: 36px; padding: 0; justify-content: center; border-color: transparent; background: transparent; }
-  .topbar-search-text { display: none; }
+  /* Only the icon is seen; the word stays for screen readers and voice control, as the button's name. */
+  .topbar-search .kbd { display: none; }
+  .topbar-search .topbar-search-text:first-of-type { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 }
 @media (prefers-reduced-motion: reduce) {
   .sidebar { transition: none; }

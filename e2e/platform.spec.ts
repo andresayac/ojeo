@@ -1,6 +1,7 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Browser, type BrowserContext, type FrameLocator, type Page } from '@playwright/test';
 import { SCRIPTED } from './scripted.js';
 import { codeAt, fromBase32, stepOf } from '../src/two-factor.js';
@@ -481,6 +482,32 @@ test('a question scheduled for the analysis assistant runs when asked, and its a
   await expect(panel.getByText(/Last answer .*: sent\./)).toBeVisible();
   await panel.getByRole('link', { name: 'Open it' }).click();
   await expect(page.getByText(SCRIPTED.conclusion)).toBeVisible();
+});
+
+test('the main pages pass an accessibility check (WCAG 2.1 AA) in both themes, the dashboard with its frame', async () => {
+  const team = ((await (await page.request.get('/api/me')).json()) as { active_team: string }).active_team;
+  const problems: string[] = [];
+  for (const theme of ['light', 'dark'] as const) {
+    await page.emulateMedia({ colorScheme: theme });
+    for (const path of ['/', '/?scope=templates', `/d/${DASHBOARD}`, '/new', '/analysis', `/admin/t/${team}`, `/admin/t/${team}?tab=connections`, '/security']) {
+      await page.goto(path);
+      if (path.startsWith('/d/')) await expectSampleDrawn(page);
+      else await expect(page.locator('h1').first()).toBeVisible();
+      const result = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']).analyze();
+      for (const v of result.violations) problems.push(`${theme} ${path}: ${v.id} (${v.impact}) at ${v.nodes.slice(0, 2).map((n) => n.target.join(' ')).join(', ')}`);
+    }
+  }
+  await page.emulateMedia({ colorScheme: null });
+  expect(problems).toEqual([]);
+});
+
+test('a dashboard whose data is in the cache draws in under two seconds', async () => {
+  await page.goto(`/d/${DASHBOARD}`);
+  await expectSampleDrawn(page);
+  const started = Date.now();
+  await page.reload();
+  await expectSampleDrawn(page);
+  expect(Date.now() - started).toBeLessThan(2_000);
 });
 
 test('two-step sign-in is turned on in Security, and the next sign-in asks for a code from the app', async () => {

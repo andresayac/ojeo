@@ -148,11 +148,11 @@ describe('workspace tabs', () => {
     // Closing a tab at work asks first.
     act(() => pages.get('/assistant?chat=c2')!.tab.setBusy(true));
     const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
-    fireEvent.click(screen.getAllByRole('button', { name: t('tabs.close', { title: t('chat.title') }) })[1]!);
+    fireEvent.click(screen.getAllByTitle(t('tabs.close', { title: t('chat.title') }))[1]!);
     await waitFor(() => expect(confirm).toHaveBeenCalledWith(t('tabs.closeBusy', { title: t('chat.title') })));
     expect(names()).toHaveLength(2);
     confirm.mockReturnValue(true);
-    fireEvent.click(screen.getAllByRole('button', { name: t('tabs.close', { title: t('chat.title') }) })[1]!);
+    fireEvent.click(screen.getAllByTitle(t('tabs.close', { title: t('chat.title') }))[1]!);
     await waitFor(() => expect(names()).toHaveLength(1));
   });
 
@@ -161,16 +161,16 @@ describe('workspace tabs', () => {
     go('/d/b');
     go('/d/c');
     fireEvent.click(tabNamed('a'));
-    fireEvent.click(screen.getByRole('button', { name: t('tabs.close', { title: 'a' }) }));
+    fireEvent.click(screen.getByTitle(t('tabs.close', { title: 'a' })));
     expect(front()).toBe('b');
-    fireEvent.click(screen.getByRole('button', { name: t('tabs.close', { title: 'c' }) }));
+    fireEvent.click(screen.getByTitle(t('tabs.close', { title: 'c' })));
     expect(names()).toEqual(['b']);
     // The last closed comes back first.
     fireEvent.click(within(menuOf('b')).getByRole('menuitem', { name: t('tabs.reopen') }));
     expect(names()).toEqual(['b', 'c']);
     expect(front()).toBe('c');
-    fireEvent.click(screen.getByRole('button', { name: t('tabs.close', { title: 'c' }) }));
-    fireEvent.click(screen.getByRole('button', { name: t('tabs.close', { title: 'b' }) }));
+    fireEvent.click(screen.getByTitle(t('tabs.close', { title: 'c' })));
+    fireEvent.click(screen.getByTitle(t('tabs.close', { title: 'b' })));
     expect(names()).toEqual([t('home.title')]);
     expect(address()).toBe('/');
   });

@@ -426,8 +426,8 @@ export function Popover(props: {
   label: ReactNode;
   /** Tooltip, and accessible name when the label is only an icon. */
   title?: string;
-  /** Accessible name, when it should differ from the tooltip (or there is none). */
-  ariaLabel?: string;
+  /** Accessible name, when it should differ from the tooltip (or there is none); null: named by what it shows (its label), as voice control expects. */
+  ariaLabel?: string | null;
   className?: string;
   /** Where the panel opens, below the button: from its start or its end. */
   align?: 'start' | 'end';
@@ -497,7 +497,7 @@ export function Popover(props: {
         aria-expanded={open}
         aria-controls={open ? id : undefined}
         title={props.title}
-        aria-label={props.ariaLabel ?? props.title}
+        aria-label={props.ariaLabel === null ? undefined : (props.ariaLabel ?? props.title)}
         disabled={props.disabled}
         onClick={() => setOpen((v) => !v)}
       >

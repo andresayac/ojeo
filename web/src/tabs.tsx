@@ -839,7 +839,9 @@ function TabBar({ state, actions, onNew }: { state: State; actions: Actions; onN
                 {tab.attention && !tab.busy && <span className="wtab-dot" aria-hidden="true" />}
               </button>
               {!tab.pinned && (
-                <button type="button" className="wtab-close" tabIndex={-1} aria-label={t('tabs.close', { title: tab.title })} title={t('tabs.close', { title: tab.title })} onClick={() => actions.close(tab.id)}>
+                // For the mouse only: from the keyboard, Delete on the tab closes it (and its menu has Close). Kept out of the
+                // tab list a screen reader reads, which holds tabs only.
+                <button type="button" className="wtab-close" tabIndex={-1} aria-hidden="true" title={t('tabs.close', { title: tab.title })} onClick={() => actions.close(tab.id)}>
                   <Icon icon={X} />
                 </button>
               )}

@@ -1030,6 +1030,8 @@ export function AnalysisPage({
   return (
     <div className={`ana-page${evidence || scheduled ? ' has-inspector' : ''}`}>
       <div className="ana-main">
+        {/* The page's heading, for those who move by headings: the investigation open, or the page's name. */}
+        <h1 className="sr-only">{title ?? t('ana.title')}</h1>
         <header className="dash-top">
           <nav className="crumbs" aria-label={t('dash.crumbs')}>
             <Link href="/analysis">{t('ana.title')}</Link>
