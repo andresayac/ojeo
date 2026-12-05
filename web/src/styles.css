@@ -546,6 +546,17 @@ svg.lucide.chat-mark { width: 14px; height: 14px; }
 /* The assistant's guides */
 .guide-item code { font-size: 13px; }
 .guide-body { width: 100%; min-height: 280px; resize: vertical; font: 12px/1.5 var(--mono); color: var(--ink); background: var(--bg); border: 1px solid var(--line-strong); border-radius: var(--radius-md); padding: 10px 12px; }
+.guide-row { align-items: flex-start; }
+.guide-skipped { margin: 0; padding-left: 18px; overflow-wrap: anywhere; }
+/* A guide's files: a list of their own under the guide, scrolling when there are many. */
+.guide-files { flex-basis: 100%; display: flex; flex-direction: column; gap: 6px; min-width: 0; padding: 8px 12px; background: var(--sunken); border-radius: var(--radius-md); }
+.guide-file-list { list-style: none; margin: 0; padding: 0; max-height: 320px; overflow: auto; display: flex; flex-direction: column; }
+.guide-file-list > li { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px; padding: 6px 0; border-top: 1px solid var(--line); min-width: 0; }
+.guide-file-list > li:first-child { border-top: 0; }
+.guide-file-list code { font-size: 12px; overflow-wrap: anywhere; }
+.guide-file-view { display: flex; flex-direction: column; gap: 6px; min-width: 0; padding-top: 8px; border-top: 1px solid var(--line); }
+.guide-file-view code { font-size: 12px; overflow-wrap: anywhere; }
+.guide-file-view .sel-sql { max-height: 480px; background: var(--bg); border: 1px solid var(--line); white-space: pre-wrap; overflow-wrap: anywhere; }
 
 /* The team's datasets */
 .dataset-item { align-items: flex-start; }

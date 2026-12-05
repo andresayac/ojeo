@@ -1,5 +1,6 @@
 import { t, translateError } from './i18n';
 import type { Look } from '../../src/shared/template';
+import type { GuideFileProblem } from '../../src/shared/skill';
 export type { Look };
 
 /** Calls to the platform API. Session cookies travel automatically. */
@@ -456,7 +457,8 @@ export interface TeamAdmin {
   /** Where the team works; each null field takes the installation's (region_defaults). */
   region: TeamRegion;
   region_defaults: { currency: string; time_zone: string; locale: string };
-  guides: { name: string; description: string; size: number; updated_at: string; updated_by: string | null }[];
+  /** size: characters of the instructions; files and files_size: the files that come with the guide. */
+  guides: { name: string; description: string; size: number; updated_at: string; updated_by: string | null; files: number; files_size: number }[];
   datasets: TeamDataset[];
 }
 
@@ -515,6 +517,25 @@ export interface TeamGuide {
   body: string;
   updated_at: string;
   updated_by: string | null;
+}
+
+/** A file that comes with a guide (a skill folder's references, examples, SQL). */
+export interface GuideFile {
+  path: string;
+  size: number;
+  /** Its first heading, or a comment on its first line. */
+  title: string;
+  updated_at: string;
+  updated_by: string | null;
+}
+
+/** What importing a skill folder did. */
+export interface GuideImport {
+  name: string;
+  status: 'created' | 'replaced';
+  files: number;
+  characters: number;
+  skipped: { path: string; reason: GuideFileProblem }[];
 }
 
 /** A team's assistant spending this month, in US dollars. */
@@ -692,6 +713,8 @@ export interface ConnectionInput {
 
 const enc = encodeURIComponent;
 const teamPath = (team: string) => `/api/admin/teams/${team.split('/').map(enc).join('/')}`;
+/** A guide file's path in a URL: each part encoded, the slashes kept. */
+const filePath = (path: string) => path.split('/').map(enc).join('/');
 
 export const admin = {
   installation: () => request<InstallationAdmin>('GET', '/api/admin/installation'),
@@ -744,6 +767,14 @@ export const admin = {
   updateGuide: (team: string, name: string, guide: { name: string; description: string; body: string }) =>
     request<{ name: string; status: 'updated' }>('PUT', `${teamPath(team)}/guides/${enc(name)}`, guide),
   deleteGuide: (team: string, name: string) => request<{ ok: true }>('DELETE', `${teamPath(team)}/guides/${enc(name)}`),
+  /** Imports a skill folder; replace swaps a guide of the same name for it. */
+  importGuide: (team: string, files: { path: string; text: string }[], replace: boolean) =>
+    request<GuideImport>('POST', `${teamPath(team)}/guides/import`, { files, replace }),
+  guideFiles: (team: string, name: string) => request<{ files: GuideFile[] }>('GET', `${teamPath(team)}/guides/${enc(name)}/files`),
+  guideFile: (team: string, name: string, path: string) =>
+    request<GuideFile & { body: string }>('GET', `${teamPath(team)}/guides/${enc(name)}/files/${filePath(path)}`),
+  deleteGuideFile: (team: string, name: string, path: string) =>
+    request<{ ok: true }>('DELETE', `${teamPath(team)}/guides/${enc(name)}/files/${filePath(path)}`),
   organizationAudit: (org: string, before?: number) =>
     request<AuditPage>('GET', `/api/admin/orgs/${enc(org)}/audit${before ? `?before=${before}` : ''}`),
   teamAudit: (team: string, before?: number) => request<AuditPage>('GET', `${teamPath(team)}/audit${before ? `?before=${before}` : ''}`),

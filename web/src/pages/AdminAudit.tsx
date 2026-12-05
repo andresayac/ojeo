@@ -76,7 +76,7 @@ const KNOWN = new Set([
   'organization.create', 'team.create', 'team.rename', 'org_admin.add', 'org_admin.remove', 'invitation.create', 'invitation.renew',
   'invitation.revoke', 'ai.settings', 'ai.key_removed', 'ai.team_limit', 'member.role', 'member.remove', 'area.create', 'area.rename',
   'area.delete', 'area.member_add', 'area.member_remove', 'connection.create', 'connection.update', 'connection.delete', 'plugin.enable',
-  'plugin.disable', 'team.region', 'guide.create', 'guide.update', 'guide.delete', 'dataset.certify', 'dataset.uncertify', 'dashboard.publish',
+  'plugin.disable', 'team.region', 'guide.create', 'guide.update', 'guide.delete', 'guide.import', 'guide.file_delete', 'dataset.certify', 'dataset.uncertify', 'dashboard.publish',
   'token.create', 'token.revoke', 'ai.question', 'ai.analysis', 'dashboard.archive', 'dashboard.restore', 'dashboard.delete',
   'dashboard.duplicate', 'dashboard.move', 'dataset.delete', 'dataset.rename', 'share.create', 'share.revoke', 'org.share_links', 'setup',
 ]);
