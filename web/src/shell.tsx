@@ -17,6 +17,7 @@ import {
   ScanSearch,
   Search,
   Settings,
+  ShieldCheck,
   Sparkles,
   Sun,
   WandSparkles,
@@ -482,6 +483,10 @@ export function Shell(props: {
                 </button>
               ))}
               <hr className="menu-sep" />
+              <Link href="/security" role="menuitem" className="menu-item" onClick={() => close()}>
+                <Icon icon={ShieldCheck} />
+                {t('nav.security')}
+              </Link>
               {team && (
                 <Link
                   href="/connect"

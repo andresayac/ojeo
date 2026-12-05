@@ -393,6 +393,14 @@ a.auth-badge:hover { color: var(--ink); box-shadow: inset 0 0 0 1px var(--line-b
 .auth-lead { margin: -6px 0 6px; color: var(--muted); font-size: 15px; line-height: 1.55; text-wrap: pretty; }
 .auth-card .field { font-size: 13px; }
 .auth-card .field input { min-height: 42px; padding: 0 12px; font-size: 15px; }
+/* Two-step sign-in: the QR code to scan beside the key to type, the code field, the recovery codes. */
+.tf-qr-row { display: flex; gap: var(--space-4); align-items: flex-start; flex-wrap: wrap; }
+.tf-qr { width: 168px; height: 168px; border: 1px solid var(--line); border-radius: var(--radius-md); background: #ffffff; flex: none; }
+.tf-secret { font-family: var(--mono); font-size: 13px; line-height: 20px; word-break: break-all; }
+input.tf-code { font-family: var(--mono); letter-spacing: 0.12em; }
+.tf-codes { columns: 2; column-gap: var(--space-6); margin: 0; padding-left: 22px; font-size: 14px; }
+.tf-codes li { margin: 0 0 4px; }
+.security-page .panel h2 { display: flex; align-items: center; gap: 8px; }
 .auth-card .btn-primary { width: 100%; min-height: 44px; font-size: 15px; }
 .auth-fine { align-self: center; color: var(--muted); font-size: 13px; text-align: center; text-wrap: balance; }
 /* Single sign-on: the organization's provider, above (or between) the password fields. */

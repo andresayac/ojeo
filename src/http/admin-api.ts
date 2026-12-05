@@ -78,6 +78,7 @@ import { adminAction, audit, listAudit, redact } from '../audit.js';
 import { invitationMail, trySend, type Mailer } from '../mail.js';
 import { body, fail, str, type ApiApp, type Ctx } from './common.js';
 import { canonicalLocale, DEFAULT_CURRENCY, isCurrency, isTimeZone } from '../shared/template.js';
+import { clearTwoFactor } from '../two-factor.js';
 
 /**
  * Administration API. Installation admins manage organizations and people,
@@ -335,6 +336,8 @@ export function adminRoutes(app: ApiApp, services: PlatformServices, options: Ad
         invitations: await listInvitations(db, { organizationId: org.id }),
         mail: Boolean(options.mailer),
         share_links: await shareLinksEnabled(db, org.id),
+        // Members who sign in with a password also need a code from an app.
+        require_two_factor: (await db.query<{ r: boolean }>('SELECT require_two_factor AS r FROM organizations WHERE id = $1', [org.id]))[0]?.r ?? false,
         active_share_links:
           (
             await db.query<{ n: number }>(
@@ -432,6 +435,36 @@ export function adminRoutes(app: ApiApp, services: PlatformServices, options: Ad
       const enabled = (await body(c))['enabled'] === true;
       await db.query('UPDATE organizations SET share_links = $2 WHERE id = $1', [org.id, enabled]);
       return c.json({ enabled });
+    }),
+  );
+
+  // Two-step sign-in: an organization admin requires it of the members who sign in with a password.
+  app.put(
+    '/api/admin/orgs/:org/two-factor',
+    guarded(async (c, s) => {
+      const org = await managedOrganization(c, s.userId);
+      const required = (await body(c))['required'] === true;
+      await db.query('UPDATE organizations SET require_two_factor = $2 WHERE id = $1', [org.id, required]);
+      return c.json({ required });
+    }),
+  );
+
+  // Someone who lost their phone and their recovery codes: an organization admin takes two-step sign-in off them.
+  app.delete(
+    '/api/admin/teams/:org/:team/members/:email/two-factor',
+    guarded(async (c, s) => {
+      const team = await managedTeam(c, s.userId);
+      if (!(await canManageOrganization(db, s.userId, team.organizationId))) {
+        throw new UserError('Only an admin of the organization takes two-step sign-in off someone.', 'forbidden', 'two_factor.admin_only');
+      }
+      const email = (c.req.param('email') ?? '').trim().toLowerCase();
+      const [member] = await db.query<{ id: string }>(
+        'SELECT u.id FROM team_members m JOIN users u ON u.id = m.user_id WHERE m.team_id = $1 AND lower(u.email) = $2',
+        [team.id, email],
+      );
+      if (!member) throw new UserError(`${email} is not a member of this team.`, 'not_found', 'member.not_in_team', { p1: email });
+      await clearTwoFactor(db, member.id);
+      return c.json({ ok: true });
     }),
   );
 

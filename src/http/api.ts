@@ -25,6 +25,8 @@ import { Schedules } from '../schedules/service.js';
 import { Investigations } from '../investigations/service.js';
 import { resetMail, trySend, type Mailer } from '../mail.js';
 import { openSession, readSession, SESSION_COOKIE, signIn, signOut, switchTeam, type Session } from '../sessions.js';
+import { hashToken } from '../crypto.js';
+import { confirmSetup, enrollTicket, finishEnrollment, finishWithCode, issueTicket, newRecovery, secondStep, startSetup, turnOff, twoFactorStatus } from '../two-factor.js';
 import { addressKey, clientAddress, Limiter } from '../limiter.js';
 import { finishSso, passwordAllowed, SSO_BROWSER_COOKIE, SSO_CALLBACK_PATH, SSO_STATE_MINUTES, ssoOption, startSso } from '../sso.js';
 import type { checkApiKey } from '../ai/agent.js';
@@ -158,8 +160,46 @@ export function apiRoutes(root: Hono, services: McpServices, options: ApiOptions
       };
       const result = email && password ? await signIn(db, email, password, addressOf(c), onlySso) : null;
       if (!result) return c.json({ error: 'Wrong email or password.' }, 401);
+      // The password was right; a code (or setting it up) comes next, with this ticket.
+      if ('twoFactor' in result) return c.json({ two_factor: result.twoFactor, ticket: result.ticket });
       setSessionCookie(c, result, secure);
       return c.json({ ok: true });
+    } catch (err) {
+      return fail(c, err);
+    }
+  });
+
+  // ---- two-step sign-in: the code after the password, or setting it up when the organization requires it ----
+
+  const ticketOf = (b: Record<string, unknown>) => (typeof b['ticket'] === 'string' ? b['ticket'] : '');
+  const codeOf = (b: Record<string, unknown>) => (typeof b['code'] === 'string' ? b['code'] : '');
+
+  app.post('/api/auth/two-factor', async (c) => {
+    const b = await body(c);
+    try {
+      const done = await finishWithCode(db, services.pool.box, ticketOf(b), codeOf(b));
+      setSessionCookie(c, await openSession(db, done.userId), secure);
+      return c.json({ ok: true });
+    } catch (err) {
+      return fail(c, err);
+    }
+  });
+
+  app.post('/api/auth/two-factor/setup', async (c) => {
+    try {
+      return c.json(await enrollTicket(db, services.pool.box, ticketOf(await body(c))));
+    } catch (err) {
+      return fail(c, err);
+    }
+  });
+
+  /** The first code turns it on and finishes the sign-in; the recovery codes come in this answer only. */
+  app.post('/api/auth/two-factor/setup/confirm', async (c) => {
+    const b = await body(c);
+    try {
+      const done = await finishEnrollment(db, services.pool.box, ticketOf(b), codeOf(b));
+      setSessionCookie(c, await openSession(db, done.userId), secure);
+      return c.json({ recovery_codes: done.recovery_codes });
     } catch (err) {
       return fail(c, err);
     }
@@ -299,6 +339,9 @@ export function apiRoutes(root: Hono, services: McpServices, options: ApiOptions
         return c.json({ ok: true });
       }
       const done = await acceptInvitation(db, c.req.param('token'), { name: str(b, 'name') ?? '', password: str(b, 'password') ?? '' });
+      // Joining an organization that requires two-step sign-in: setting it up comes before the first session.
+      const step = await secondStep(db, done.userId);
+      if (step !== 'none') return c.json({ two_factor: step, ticket: await issueTicket(db, done.userId, step) });
       setSessionCookie(c, await openSession(db, done.userId), secure);
       return c.json({ ok: true });
     } catch (err) {
@@ -386,6 +429,71 @@ export function apiRoutes(root: Hono, services: McpServices, options: ApiOptions
       locale: options.locale,
       mcp_url: `${options.publicUrl}/mcp`,
     });
+  });
+
+  // ---- the person's own two-step sign-in ----
+
+  /** Recorded in the activity log of the organization the person is working in. */
+  const twoFactorAudit = async (s: Session, action: string) => {
+    if (s.principal) await audit(db, { organizationId: s.principal.organizationId, teamId: s.principal.teamId, actorId: s.userId, action, target: s.email });
+  };
+
+  app.get('/api/me/two-factor', async (c) => {
+    const s = needSession(c);
+    if (!s) return c.json({ error: 'Not signed in.' }, 401);
+    try {
+      return c.json(await twoFactorStatus(db, s.userId));
+    } catch (err) {
+      return fail(c, err);
+    }
+  });
+
+  app.post('/api/me/two-factor/setup', async (c) => {
+    const s = needSession(c);
+    if (!s) return c.json({ error: 'Not signed in.' }, 401);
+    try {
+      return c.json(await startSetup(db, services.pool.box, s.userId, s.email));
+    } catch (err) {
+      return fail(c, err);
+    }
+  });
+
+  /** Turns it on with a code; the person's other sessions close, so every browser signs in with a code from now on. */
+  app.post('/api/me/two-factor/confirm', async (c) => {
+    const s = needSession(c);
+    if (!s) return c.json({ error: 'Not signed in.' }, 401);
+    try {
+      const done = await confirmSetup(db, services.pool.box, s.userId, codeOf(await body(c)));
+      await db.query('DELETE FROM sessions WHERE user_id = $1 AND token_hash <> $2', [s.userId, hashToken(getCookie(c, SESSION_COOKIE) ?? '')]);
+      await twoFactorAudit(s, 'two_factor.on');
+      return c.json(done);
+    } catch (err) {
+      return fail(c, err);
+    }
+  });
+
+  app.post('/api/me/two-factor/recovery', async (c) => {
+    const s = needSession(c);
+    if (!s) return c.json({ error: 'Not signed in.' }, 401);
+    try {
+      const done = await newRecovery(db, services.pool.box, s.userId, codeOf(await body(c)));
+      await twoFactorAudit(s, 'two_factor.recovery');
+      return c.json(done);
+    } catch (err) {
+      return fail(c, err);
+    }
+  });
+
+  app.post('/api/me/two-factor/off', async (c) => {
+    const s = needSession(c);
+    if (!s) return c.json({ error: 'Not signed in.' }, 401);
+    try {
+      await turnOff(db, services.pool.box, s.userId, codeOf(await body(c)));
+      await twoFactorAudit(s, 'two_factor.off');
+      return c.json({ ok: true });
+    } catch (err) {
+      return fail(c, err);
+    }
   });
 
   app.post('/api/me/team', async (c) => {

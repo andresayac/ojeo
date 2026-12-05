@@ -27,6 +27,7 @@ const pageFiles = {
   adminHome: () => import('./pages/AdminHome'),
   adminOrganization: () => import('./pages/AdminOrganization'),
   adminTeam: () => import('./pages/AdminTeam'),
+  security: () => import('./pages/TwoFactor'),
 };
 
 const Login = lazy(() => pageFiles.login().then((m) => ({ default: m.Login })));
@@ -38,6 +39,7 @@ const Setup = lazy(() => pageFiles.setup().then((m) => ({ default: m.Setup })));
 const Home = lazy(() => pageFiles.home().then((m) => ({ default: m.Home })));
 const Connect = lazy(() => pageFiles.connect().then((m) => ({ default: m.Connect })));
 const FilesPage = lazy(() => pageFiles.files().then((m) => ({ default: m.FilesPage })));
+const SecurityPage = lazy(() => pageFiles.security().then((m) => ({ default: m.SecurityPage })));
 const DashboardView = lazy(() => pageFiles.dashboard().then((m) => ({ default: m.DashboardView })));
 const CreateWizard = lazy(() => pageFiles.wizard().then((m) => ({ default: m.CreateWizard })));
 const AssistantPage = lazy(() => pageFiles.chat().then((m) => ({ default: m.AssistantPage })));
@@ -59,6 +61,7 @@ const pageAt: [match: (path: string) => boolean, file: () => Promise<unknown>][]
   [(p) => p === '/assistant' || p === '/analysis', pageFiles.chat],
   [(p) => p === '/files', pageFiles.files],
   [(p) => p === '/connect', pageFiles.connect],
+  [(p) => p === '/security', pageFiles.security],
 ];
 
 /**
@@ -208,6 +211,8 @@ export function App({ first }: { first?: Promise<FirstMe> | undefined }) {
         }
         return <AdminHome me={me} />;
       }
+      // The person's own sign-in settings, with a team or without.
+      if (path === '/security') return <SecurityPage />;
       if (!team && me.admin.installation && me.teams.length === 0 && me.admin.organizations.length === 0) {
         // First run: the installation admin sets up the organization and its first team.
         return <Setup onDone={load} />;

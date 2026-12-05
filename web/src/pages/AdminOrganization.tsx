@@ -35,6 +35,31 @@ function ShareLinksSetting({ org, enabled, active, reload }: { org: string; enab
   );
 }
 
+/** Two-step sign-in required of the organization's members who sign in with a password: they set it up at their next sign-in. */
+function TwoFactorSetting({ org, required, reload }: { org: string; required: boolean; reload: () => Promise<void> | void }) {
+  const action = useAction();
+  const toggle = async () => {
+    if (!required && !(await confirmAction(t('org.tf.confirmOn'), { confirm: t('org.tf.turnOn') }))) return;
+    void action.run(async () => {
+      await admin.setTwoFactorRequired(org, !required);
+      await reload();
+    });
+  };
+  return (
+    <div className="panel">
+      <h2>{t('org.tf.title')}</h2>
+      <p className="muted">{t('org.tf.intro')}</p>
+      <div className="row">
+        <span className={`tag${required ? ' good' : ''}`}>{required ? t('org.tf.on') : t('org.tf.off')}</span>
+        <button type="button" className="btn btn-small" disabled={action.busy} onClick={() => void toggle()}>
+          {required ? t('org.tf.turnOff') : t('org.tf.turnOn')}
+        </button>
+      </div>
+      <ErrorText>{action.error}</ErrorText>
+    </div>
+  );
+}
+
 /**
  * Email domains scheduled deliveries may go to outside the teams. None: members
  * only. Taking a domain out stops its addresses getting deliveries; they stay
@@ -254,6 +279,7 @@ export function AdminOrganization({ org, onChanged }: { org: string; onChanged: 
 
       <AssistantSettings org={org} />
       <ShareLinksSetting org={org} enabled={data.share_links} active={data.active_share_links} reload={reload} />
+      <TwoFactorSetting org={org} required={data.require_two_factor ?? false} reload={reload} />
       <DeliveryDomainsSetting org={org} domains={data.delivery_domains} outside={data.outside_recipients} reload={reload} />
       <SsoSetting org={org} sso={data.sso} redirectUri={data.sso_redirect_uri} teams={data.teams.map((x) => ({ id: x.id, name: x.name }))} reload={reload} />
       <DesignSystemsSetting org={org} systems={data.design_systems} reload={reload} />

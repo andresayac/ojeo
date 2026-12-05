@@ -3,6 +3,7 @@ import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { expect, test, type Browser, type BrowserContext, type FrameLocator, type Page } from '@playwright/test';
 import { SCRIPTED } from './scripted.js';
+import { codeAt, fromBase32, stepOf } from '../src/two-factor.js';
 
 /**
  * One installation, from its first start: the admin sets a password with the
@@ -480,6 +481,31 @@ test('a question scheduled for the analysis assistant runs when asked, and its a
   await expect(panel.getByText(/Last answer .*: sent\./)).toBeVisible();
   await panel.getByRole('link', { name: 'Open it' }).click();
   await expect(page.getByText(SCRIPTED.conclusion)).toBeVisible();
+});
+
+test('two-step sign-in is turned on in Security, and the next sign-in asks for a code from the app', async () => {
+  await page.goto('/security');
+  await page.getByRole('button', { name: 'Turn on' }).click();
+  // What an authenticator app would compute from the key the page shows.
+  const key = ((await page.locator('.tf-secret').textContent()) ?? '').replace(/\s+/g, '');
+  const appCode = (ahead = 0) => codeAt(fromBase32(key), stepOf(Date.now()) + ahead);
+  await page.getByRole('textbox', { name: 'Code from your app' }).fill(appCode());
+  await page.getByRole('button', { name: 'Turn on' }).click();
+  await expect(page.getByText(/Keep these recovery codes somewhere safe/)).toBeVisible();
+  expect(await page.locator('.tf-codes code').allTextContents()).toHaveLength(10);
+  await page.getByRole('button', { name: 'I have saved them' }).click();
+  await expect(page.getByText('Two-step sign-in is on. Your other sessions were closed.')).toBeVisible();
+
+  await page.locator('button.person').click();
+  await page.getByRole('menuitem', { name: 'Sign out' }).click();
+  await page.getByLabel('Email').fill(ADMIN_EMAIL);
+  await page.getByLabel('Password').fill(PASSWORD);
+  await page.getByRole('button', { name: 'Sign in' }).click();
+  await expect(page.getByRole('heading', { name: 'Two-step sign-in' })).toBeVisible();
+  // The code that turned it on does not work twice: the next one does.
+  await page.getByRole('textbox', { name: 'Code from your app, or a recovery code' }).fill(appCode(1));
+  await page.getByRole('button', { name: 'Continue' }).click();
+  await expect(page.locator('button.person')).toBeVisible();
 });
 
 test('signing out ends the session and shows the sign-in page', async () => {

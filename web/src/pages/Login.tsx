@@ -6,6 +6,7 @@ import { en } from '../locales/en';
 import { Link } from '../router';
 import { ErrorText, Icon } from '../ui';
 import { AuthFrame } from './AuthFrame';
+import { SecondStepCard } from './TwoFactor';
 
 /** Why a single sign-on came back without a session, by the code the server put in the address. */
 export function ssoErrorText(code: string): string {
@@ -24,6 +25,8 @@ export function Login({ onSignedIn }: { onSignedIn: () => Promise<void> }) {
   });
   const [mail, setMail] = useState<boolean | null>(null);
   const [sso, setSso] = useState<{ label: string } | 'discover' | null>(null);
+  /** The password was right: a code (or setting up two-step sign-in) comes next, with this ticket. */
+  const [second, setSecond] = useState<{ step: 'code' | 'enroll'; ticket: string } | null>(null);
 
   useEffect(() => {
     account.options().then(
@@ -42,7 +45,12 @@ export function Login({ onSignedIn }: { onSignedIn: () => Promise<void> }) {
     setBusy(true);
     setError('');
     try {
-      await api.login(email, password);
+      const r = await api.login(email, password);
+      if ('two_factor' in r) {
+        setSecond({ step: r.two_factor, ticket: r.ticket });
+        setPassword('');
+        return;
+      }
       await onSignedIn();
     } catch (err) {
       // Only a 401 means the email or the password is wrong; anything else (offline, the server, a wrong
@@ -69,6 +77,14 @@ export function Login({ onSignedIn }: { onSignedIn: () => Promise<void> }) {
       setBusy(false);
     }
   };
+
+  if (second) {
+    return (
+      <AuthFrame>
+        <SecondStepCard step={second.step} ticket={second.ticket} onSignedIn={onSignedIn} onRestart={() => setSecond(null)} />
+      </AuthFrame>
+    );
+  }
 
   return (
     <AuthFrame>

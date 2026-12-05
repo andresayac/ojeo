@@ -31,6 +31,7 @@ import { createClickHouseConnector } from './connectors/clickhouse.js';
 import { componentGuide } from './plugin-contract.js';
 import { checkPlugin, newPlugin, previewPlugin } from './plugin-kit.js';
 import { createMysqlConnector } from './connectors/mysql.js';
+import { clearTwoFactor } from './two-factor.js';
 import { createPostgresConnector } from './connectors/postgres.js';
 
 /** A throwaway connector per kind of database, to check a credential before saving it. */
@@ -50,6 +51,7 @@ Usage: npm run cli -- <command> [options]
   user create --email <email> --name <text>
   user password --email <email>          Asks for the new password (or reads USER_PASSWORD)
   user reset-link --email <email>        Prints a one-time link to set a new password
+  user two-factor-off --email <email>    Takes two-step sign-in off someone who lost their phone and recovery codes
   admin grant --email <email>            Makes the person an installation admin
   admin revoke --email <email>
   member set --team <org/team> --email <email> --role lead|editor|viewer
@@ -241,6 +243,14 @@ async function run(rt: Runtime, command: string, action: string | undefined, fla
       const password = process.env['USER_PASSWORD'] ?? (await askHidden(`New password for ${email}: `));
       await setPassword(rt.db, { email, password });
       console.log('Password set. Open sessions of this person were closed.');
+      return;
+    }
+    case 'user two-factor-off': {
+      const email = need(flags, 'email').trim().toLowerCase();
+      const [user] = await rt.db.query<{ id: string }>('SELECT id FROM users WHERE email = $1', [email]);
+      if (!user) throw new UserError(`No one has the email ${email}.`, 'not_found', 'person.not_found', { p1: email });
+      await clearTwoFactor(rt.db, user.id);
+      console.log(`Two-step sign-in is off for ${email}: the next sign-in asks only for the password, unless the organization requires it.`);
       return;
     }
     case 'member set': {

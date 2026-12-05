@@ -782,7 +782,8 @@ export interface TeamAdmin {
   can_manage_organization: boolean;
   mail: boolean;
   /** sso: the organization's single sign-on gave this membership and keeps it up to date. */
-  members: { email: string; name: string; role: Role; active: boolean; sso?: boolean; areas: string[] }[];
+  /** two_factor: signs in with a code after the password. */
+  members: { email: string; name: string; role: Role; active: boolean; sso?: boolean; two_factor?: boolean; areas: string[] }[];
   invitations: Invitation[];
   areas: { id: string; name: string; members: string[]; dashboards: number }[];
   connections: {
@@ -1067,6 +1068,8 @@ export interface OrganizationAdmin {
   teams: { id: string; name: string; members: number; leads: string[] }[];
   /** Whether people may create share links, and how many work now. */
   share_links: boolean;
+  /** Members who sign in with a password also need a code from an app. */
+  require_two_factor?: boolean;
   active_share_links: number;
   /** Email domains scheduled deliveries may go to outside the teams, and how many addresses get them. */
   delivery_domains: string[];
@@ -1181,6 +1184,9 @@ export const admin = {
     request<{ ok: true; missing: string[]; extra: string[] }>('POST', `${teamPath(team)}/connections/${enc(name)}/test`, {}),
   deleteConnection: (team: string, name: string) => request<{ ok: true }>('DELETE', `${teamPath(team)}/connections/${enc(name)}`),
   setShareLinks: (org: string, enabled: boolean) => request<{ enabled: boolean }>('PUT', `/api/admin/orgs/${enc(org)}/share-links`, { enabled }),
+  setTwoFactorRequired: (org: string, required: boolean) => request<{ required: boolean }>('PUT', `/api/admin/orgs/${enc(org)}/two-factor`, { required }),
+  /** Takes two-step sign-in off a member who lost their phone and recovery codes (organization admins). */
+  resetTwoFactor: (team: string, email: string) => request<{ ok: true }>('DELETE', `${teamPath(team)}/members/${enc(email)}/two-factor`),
   /** Domains as typed (separated by commas or spaces); the answer has them as saved. */
   setDeliveryDomains: (org: string, domains: string) => request<{ domains: string[] }>('PUT', `/api/admin/orgs/${enc(org)}/delivery-domains`, { domains }),
   /** A new design system of the organization (no id) or a change to one; the answer has it as saved. */
@@ -1341,12 +1347,48 @@ export const account = {
   setPassword: (token: string, password: string) => request<{ ok: true; email: string }>('POST', '/api/auth/reset', { token, password }),
   invitation: (token: string) => request<InvitationView>('GET', `/api/invitations/${enc(token)}`),
   accept: (token: string, account?: { name: string; password: string }) =>
-    request<{ ok: true }>('POST', `/api/invitations/${enc(token)}/accept`, account ?? {}),
+    request<{ ok: true } | SecondStep>('POST', `/api/invitations/${enc(token)}/accept`, account ?? {}),
+  /** The second step of a sign-in: a code from the app, or a recovery code. */
+  twoFactor: (ticket: string, code: string) => request<{ ok: true }>('POST', '/api/auth/two-factor', { ticket, code }),
+  /** Setting it up to sign in, where the organization requires it: the secret to scan. */
+  twoFactorSetup: (ticket: string) => request<TwoFactorSetup>('POST', '/api/auth/two-factor/setup', { ticket }),
+  twoFactorConfirm: (ticket: string, code: string) => request<{ recovery_codes: string[] }>('POST', '/api/auth/two-factor/setup/confirm', { ticket, code }),
+};
+
+/** A right password with something still to come: a code, or setting up two-step sign-in first. */
+export interface SecondStep {
+  two_factor: 'code' | 'enroll';
+  ticket: string;
+}
+
+/** What setting up two-step sign-in shows: the secret, as text and as a QR code (SVG) to scan. */
+export interface TwoFactorSetup {
+  secret: string;
+  uri: string;
+  qr_svg: string;
+}
+
+export interface TwoFactorStatus {
+  enabled: boolean;
+  enabled_at: string | null;
+  /** An organization of the person's requires it: it cannot be turned off. */
+  required: boolean;
+  /** Recovery codes not used yet. */
+  recovery_left: number;
+}
+
+/** The person's own two-step sign-in. */
+export const security = {
+  status: () => request<TwoFactorStatus>('GET', '/api/me/two-factor'),
+  setup: () => request<TwoFactorSetup>('POST', '/api/me/two-factor/setup', {}),
+  confirm: (code: string) => request<{ recovery_codes: string[] }>('POST', '/api/me/two-factor/confirm', { code }),
+  recovery: (code: string) => request<{ recovery_codes: string[] }>('POST', '/api/me/two-factor/recovery', { code }),
+  off: (code: string) => request<{ ok: true }>('POST', '/api/me/two-factor/off', { code }),
 };
 
 export const api = {
   me: () => request<Me>('GET', '/api/me'),
-  login: (email: string, password: string) => request<{ ok: true }>('POST', '/api/auth/login', { email, password }),
+  login: (email: string, password: string) => request<{ ok: true } | SecondStep>('POST', '/api/auth/login', { email, password }),
   logout: () => request<{ ok: true }>('POST', '/api/auth/logout', {}),
   switchTeam: (team: string) => request<{ ok: true }>('POST', '/api/me/team', { team }),
   dashboards: (scope: string, query: string) =>

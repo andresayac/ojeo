@@ -410,6 +410,30 @@ function Members({ team, data, me, reload }: { team: string; data: TeamAdmin; me
                           {t('team.ssoMember')}
                         </span>
                       )}
+                      {m.two_factor && (
+                        <span className="row nowrap">
+                          <span className="tag good" title={t('team.tfHint')}>
+                            {t('team.tf')}
+                          </span>
+                          {/* Someone who lost their phone and their recovery codes: an organization admin takes it off. */}
+                          {data.can_manage_organization && m.email !== me.user.email && (
+                            <button
+                              type="button"
+                              className="btn btn-small btn-ghost"
+                              disabled={action.busy}
+                              onClick={async () => {
+                                if (!(await confirmAction(t('team.tfResetConfirm', { name: m.name }), { danger: true, confirm: t('team.tfReset') }))) return;
+                                void action.run(async () => {
+                                  await admin.resetTwoFactor(team, m.email);
+                                  await reload();
+                                });
+                              }}
+                            >
+                              {t('team.tfReset')}
+                            </button>
+                          )}
+                        </span>
+                      )}
                     </div>
                   </td>
                   <td>

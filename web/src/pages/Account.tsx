@@ -4,6 +4,7 @@ import { t, type MessageKey } from '../i18n';
 import { Link, navigate } from '../router';
 import { ErrorText, formatDate, Notice, useAction } from '../ui';
 import { AuthFrame } from './AuthFrame';
+import { SecondStepCard } from './TwoFactor';
 
 /** Pages reached from links: forgotten password, new password, invitations. They work signed in or out. */
 
@@ -181,6 +182,8 @@ export function AcceptInvitation({ token, onJoined }: { token: string; onJoined:
   const [inv, setInv] = useState<Read<InvitationView>>(null);
   const [name, setName] = useState('');
   const action = useAction();
+  /** Signing in (or joining an organization that requires it) asks for two-step sign-in next; then this. */
+  const [second, setSecond] = useState<{ step: 'code' | 'enroll'; ticket: string; then: () => Promise<void> } | null>(null);
 
   const load = useCallback(() => account.invitation(token).then(setInv, (err: unknown) => setInv(readFailure(err))), [token]);
   useEffect(() => {
@@ -192,6 +195,21 @@ export function AcceptInvitation({ token, onJoined }: { token: string; onJoined:
     navigate('/', { replace: true });
   };
 
+  if (second) {
+    return (
+      <AuthFrame>
+        <SecondStepCard
+          step={second.step}
+          ticket={second.ticket}
+          onSignedIn={async () => {
+            setSecond(null);
+            await second.then();
+          }}
+          onRestart={() => setSecond(null)}
+        />
+      </AuthFrame>
+    );
+  }
   if (inv === null) return <div className="center muted">{t('app.loading')}</div>;
   if (typeof inv === 'object' && 'error' in inv) {
     return (
@@ -257,7 +275,7 @@ export function AcceptInvitation({ token, onJoined }: { token: string; onJoined:
       </button>
     );
   } else if (inv.account_exists) {
-    content = <SignInToAccept email={inv.email} onSignedIn={load} />;
+    content = <SignInToAccept email={inv.email} onSignedIn={load} onSecondStep={(step, ticket) => setSecond({ step, ticket, then: load })} />;
   } else {
     content = (
       <NewPassword
@@ -265,8 +283,9 @@ export function AcceptInvitation({ token, onJoined }: { token: string; onJoined:
         submit={t('invite.create')}
         onSubmit={(pw) => {
           void action.run(async () => {
-            await account.accept(token, { name, password: pw });
-            await joined();
+            const r = await account.accept(token, { name, password: pw });
+            if ('two_factor' in r) setSecond({ step: r.two_factor, ticket: r.ticket, then: joined });
+            else await joined();
           });
         }}
         extra={
@@ -291,19 +310,29 @@ export function AcceptInvitation({ token, onJoined }: { token: string; onJoined:
   );
 }
 
-function SignInToAccept({ email, onSignedIn }: { email: string; onSignedIn: () => Promise<unknown> }) {
+function SignInToAccept({
+  email,
+  onSignedIn,
+  onSecondStep,
+}: {
+  email: string;
+  onSignedIn: () => Promise<unknown>;
+  onSecondStep: (step: 'code' | 'enroll', ticket: string) => void;
+}) {
   const [password, setPassword] = useState('');
   const action = useAction();
   const send = (e: FormEvent) => {
     e.preventDefault();
     void action.run(async () => {
+      let r;
       try {
-        await api.login(email, password);
+        r = await api.login(email, password);
       } catch (err) {
         // Only a 401 is a wrong password; anything else says what happened.
         throw isApiError(err, 401) ? new Error(t('login.failed')) : err;
       }
-      await onSignedIn();
+      if ('two_factor' in r) onSecondStep(r.two_factor, r.ticket);
+      else await onSignedIn();
     });
   };
   return (

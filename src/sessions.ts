@@ -5,6 +5,7 @@ import type { Principal } from './auth.js';
 import type { Role } from './admin.js';
 import { UserError } from './errors.js';
 import { addressKey, clearSubject, Limiter, MAX_EMAIL_LENGTH, MAX_PASSWORD_LENGTH } from './limiter.js';
+import { issueTicket, secondStep } from './two-factor.js';
 
 /** Web sign-in: password hashes, session cookies and the active team. */
 
@@ -134,7 +135,7 @@ export async function signIn(
   password: string,
   address?: string,
   allowed?: (userId: string, email: string) => Promise<void>,
-): Promise<{ token: string; expires: Date } | null> {
+): Promise<{ token: string; expires: Date } | { twoFactor: 'code' | 'enroll'; ticket: string } | null> {
   const email = emailInput.trim().toLowerCase();
   if (!email || email.length > MAX_EMAIL_LENGTH || !password || password.length > MAX_PASSWORD_LENGTH) return null;
   const from = address ? addressKey(address) : undefined;
@@ -160,6 +161,9 @@ export async function signIn(
     await db.query('UPDATE users SET password_hash = $2 WHERE id = $1', [user.id, await hashPassword(password)]);
   }
   await allowed?.(user.id, email);
+  // With two-step sign-in on (or required of the person and not set up yet), the password alone opens nothing.
+  const step = await secondStep(db, user.id);
+  if (step !== 'none') return { twoFactor: step, ticket: await issueTicket(db, user.id, step) };
   return openSession(db, user.id);
 }
 
