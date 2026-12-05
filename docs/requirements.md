@@ -134,7 +134,7 @@ Datasets (the named, reusable queries behind every figure):
 | IA-6 | Chat inside the platform to create and modify dashboards. | Core | Done |
 | IA-7 | Organization AI key; spending cap per team; each team sees its usage. | Core | Done |
 | MCP-1 | The platform as an MCP server: the IA-1 operations available from Claude Code or Claude Desktop, with the token of a person and a team. | Core | Done |
-| IA-8 | Guides per team (Agent Skills format), with progressive loading: how the team investigates, names and formats things. | Support | Done |
+| IA-8 | Guides per team (Agent Skills format), with progressive loading: how the team investigates, names and formats things. A guide may carry the files of its skill folder (references, examples, SQL), which the assistant reads on demand: one file, one section or a few lines, or the passage a search finds. | Support | Done |
 | IA-9 | The AI sees a screenshot of the dashboard to fix the design. | Later | Not started |
 | IA-10 | Other model providers. | Later | Not started |
 

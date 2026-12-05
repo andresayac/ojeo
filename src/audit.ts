@@ -91,6 +91,9 @@ const ADMIN_ACTIONS: [method: string, pattern: string, action: string][] = [
   ['POST', '/api/admin/teams/:org/:team/guides', 'guide.create'],
   ['PUT', '/api/admin/teams/:org/:team/guides/:name', 'guide.update'],
   ['DELETE', '/api/admin/teams/:org/:team/guides/:name', 'guide.delete'],
+  ['POST', '/api/admin/teams/:org/:team/guides/import', 'guide.import'],
+  // * is the rest of the path: a file's path inside its guide, slashes and all.
+  ['DELETE', '/api/admin/teams/:org/:team/guides/:name/files/*', 'guide.file_delete'],
   ['PUT', '/api/admin/teams/:org/:team/datasets/:name/certified', 'dataset.certify'],
   ['DELETE', '/api/admin/teams/:org/:team/datasets/:name/certified', 'dataset.uncertify'],
   ['DELETE', '/api/admin/teams/:org/:team/datasets/:name', 'dataset.delete'],
@@ -116,11 +119,13 @@ export function adminAction(method: string, path: string): { action: string; org
   for (const [m, pattern, action] of ADMIN_ACTIONS) {
     if (m !== method) continue;
     const pat = pattern.split('/').filter(Boolean);
-    if (pat.length !== parts.length) continue;
+    const rest = pat[pat.length - 1] === '*';
+    if (rest ? parts.length < pat.length : pat.length !== parts.length) continue;
     const values: Record<string, string> = {};
     let match = true;
     pat.forEach((seg, i) => {
-      if (seg.startsWith(':')) values[seg.slice(1)] = parts[i]!;
+      if (seg === '*') values['*'] = parts.slice(i).join('/');
+      else if (seg.startsWith(':')) values[seg.slice(1)] = parts[i]!;
       else if (seg !== parts[i]) match = false;
     });
     if (!match) continue;

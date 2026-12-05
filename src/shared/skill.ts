@@ -1,13 +1,111 @@
 /**
  * Team guides use the Agent Skills format: a SKILL.md file with a short
  * header (name and description, between --- lines) and the instructions
- * below it. The assistant sees every guide's name and description, and reads
- * the instructions of the one that fits the request (progressive loading).
+ * below it, optionally next to other files (references, examples, SQL). The
+ * assistant sees every guide's name and description, reads the instructions
+ * of the one that fits the request, and opens only the file or section of a
+ * file the question needs (progressive loading, three levels).
  * Shared by the server and the web app.
  */
 
 export const GUIDE_NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
-export const GUIDE_LIMITS = { name: 64, description: 1_024, body: 30_000, perTeam: 50 } as const;
+export const GUIDE_LIMITS = {
+  name: 64,
+  description: 1_024,
+  /** The SKILL.md instructions: read whole every time the guide is read. */
+  body: 30_000,
+  perTeam: 50,
+  /** Files that come with one guide. */
+  files: 400,
+  /** Characters of one file. */
+  fileChars: 200_000,
+  /** Characters of a guide: its instructions and all its files. */
+  guideChars: 4_000_000,
+  /** Characters of all the guides of a team, with their files. */
+  teamChars: 10_000_000,
+  /** Characters of a file's path inside its guide. */
+  path: 255,
+} as const;
+
+/**
+ * The formats a guide's files may have: text the assistant can read. Scripts
+ * are kept as text to read, never run. Anything else (images, PDFs, office
+ * files, archives, files without an extension) is left out when a folder is
+ * imported: the assistant could not read it, and it would only take space.
+ */
+export const GUIDE_FILE_EXTENSIONS: readonly string[] = [
+  'md', 'markdown', 'txt', 'sql', 'csv', 'tsv', 'json', 'jsonl', 'yaml', 'yml', 'toml', 'xml', 'html', 'htm', 'py', 'js', 'mjs', 'ts', 'sh', 'r',
+];
+
+/** The file of a skill folder that holds the guide itself. */
+export const SKILL_FILE = 'SKILL.md';
+
+/** Why a file cannot come with a guide. */
+export type GuideFileProblem = 'path' | 'hidden' | 'extension' | 'binary' | 'too_large' | 'empty' | 'duplicate';
+
+/** One part of a path: letters, digits, dot, underscore and hyphen, not starting with a dot. */
+const PATH_SEGMENT = /^[\p{L}\p{N}_-][\p{L}\p{N}._-]*$/u;
+
+/**
+ * A file's path as a guide keeps it: forward slashes, no leading "./", and
+ * letters in one Unicode form (macOS spells "año" differently from Windows).
+ */
+export function cleanGuidePath(raw: string): string {
+  let p = raw.trim().replace(/\\/g, '/').normalize('NFC');
+  while (p.startsWith('./')) p = p.slice(2);
+  return p;
+}
+
+/**
+ * Why a file cannot come with a guide, or null when it can. The path must be
+ * relative, with no empty, "." or ".." parts; hidden files and folders (a
+ * part starting with a dot) and formats the assistant cannot read are left
+ * out; the text must be text (no NUL characters), not empty and not too long.
+ */
+export function guideFileProblem(path: string, text?: string): GuideFileProblem | null {
+  if (!path || path.length > GUIDE_LIMITS.path || path.startsWith('/')) return 'path';
+  const parts = path.split('/');
+  if (parts.some((s) => s === '.' || s === '..' || s === '')) return 'path';
+  if (parts.some((s) => s.startsWith('.'))) return 'hidden';
+  if (!parts.every((s) => PATH_SEGMENT.test(s))) return 'path';
+  const ext = /\.([^./]+)$/.exec(parts[parts.length - 1]!)?.[1]?.toLowerCase();
+  if (!ext || !GUIDE_FILE_EXTENSIONS.includes(ext)) return 'extension';
+  if (text === undefined) return null;
+  if (text.includes('\u0000')) return 'binary';
+  if (text.length > GUIDE_LIMITS.fileChars) return 'too_large';
+  if (!text.trim()) return 'empty';
+  return null;
+}
+
+/**
+ * Where the SKILL.md of a folder's files is: at the root, or inside the one
+ * folder that holds all the files (a folder chosen in the browser always
+ * comes inside its own name). prefix is that folder, to strip from every
+ * path; null when there is no SKILL.md in either place.
+ */
+export function findSkillFile(paths: string[]): { path: string; prefix: string; folder: string | null } | null {
+  const clean = paths.map(cleanGuidePath);
+  const root = clean.find((p) => p.toUpperCase() === SKILL_FILE.toUpperCase());
+  if (root) return { path: root, prefix: '', folder: null };
+  // Paths that could never be kept ("../x", "/x") do not count: they are left out later.
+  const tops = new Set(clean.map((p) => p.split('/')[0]!).filter((top) => top && top !== '.' && top !== '..'));
+  if (tops.size !== 1) return null;
+  const top = [...tops][0]!;
+  const inside = clean.find((p) => p.toUpperCase() === `${top}/${SKILL_FILE}`.toUpperCase());
+  return inside ? { path: inside, prefix: `${top}/`, folder: top } : null;
+}
+
+/** A guide name made from a folder or file name: "Sales Drop" → "sales-drop". */
+export function guideNameFrom(text: string): string {
+  return text
+    .normalize('NFD')
+    .replace(/\p{M}+/gu, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, GUIDE_LIMITS.name)
+    .replace(/-+$/, '');
+}
 
 export interface GuideText {
   name: string;

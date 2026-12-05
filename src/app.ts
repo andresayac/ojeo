@@ -10,6 +10,7 @@ import { bodyLimit } from 'hono/body-limit';
 import { compress } from 'hono/compress';
 import { MAX_UPLOAD_BYTES } from './files.js';
 import { MAX_IMPORT_BYTES } from './imports.js';
+import { MAX_GUIDE_IMPORT_BYTES } from './guides.js';
 import { authenticate, type Principal } from './auth.js';
 import { apiRoutes, type ApiOptions } from './http/api.js';
 import { staticRoutes } from './http/static.js';
@@ -45,6 +46,8 @@ export const API_BODY_LIMIT = 1024 * 1024;
 const UPLOAD_PATH = /^\/api\/chat\/[^/]+\/files$/;
 /** Where a file is imported as a table. */
 const IMPORT_PATH = /^\/api\/files$/;
+/** Where a team lead imports a skill folder as a guide. */
+const GUIDE_IMPORT_PATH = /^\/api\/admin\/teams\/[^/]+\/[^/]+\/guides\/import$/;
 
 /** HTTP entry point: the MCP endpoint (personal tokens), the web API (sessions), the web app and the dashboard frame. */
 export function createApp(input: McpServices, options: AppOptions) {
@@ -71,10 +74,13 @@ export function createApp(input: McpServices, options: AppOptions) {
   const apiLimit = bodyLimit({ maxSize: API_BODY_LIMIT, onError: tooLarge('1 MB') });
   // A file imported as a table can be larger still.
   const importLimit = bodyLimit({ maxSize: MAX_IMPORT_BYTES, onError: tooLarge('25 MB') });
+  // A skill folder comes as JSON text: up to a guide's 4,000,000 characters.
+  const guideImportLimit = bodyLimit({ maxSize: MAX_GUIDE_IMPORT_BYTES, onError: tooLarge('8 MB') });
   app.use('/api/*', (c, next) => {
     if (c.req.method !== 'POST') return apiLimit(c, next);
     if (UPLOAD_PATH.test(c.req.path)) return uploadLimit(c, next);
     if (IMPORT_PATH.test(c.req.path)) return importLimit(c, next);
+    if (GUIDE_IMPORT_PATH.test(c.req.path)) return guideImportLimit(c, next);
     return apiLimit(c, next);
   });
   // Answers of the web API are compressed (data and CSV downloads shrink several

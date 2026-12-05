@@ -48,7 +48,7 @@ import {
 } from '../ai/settings.js';
 import type { PlatformServices } from '../dashboards/service.js';
 import { UserError } from '../errors.js';
-import { deleteGuide, listGuidesForAdmin, readGuide, saveGuide } from '../guides.js';
+import { deleteGuide, deleteGuideFile, importGuide, listGuideFiles, listGuidesForAdmin, readGuide, readGuideFile, saveGuide } from '../guides.js';
 import { deleteDataset, renameDataset, setCertified, teamDataset, teamDatasets } from '../catalog.js';
 import { shareLinksEnabled } from '../shares.js';
 import { adminAction, audit, listAudit, redact } from '../audit.js';
@@ -146,7 +146,14 @@ export function adminRoutes(app: ApiApp, services: PlatformServices, options: Ad
       ).map((r) => r.id);
     }
     // What it acts on: named in the path, or for something new, its name or email.
-    const named = typeof b['name'] === 'string' ? b['name'] : typeof b['email'] === 'string' ? b['email'] : '';
+    let named = typeof b['name'] === 'string' ? b['name'] : typeof b['email'] === 'string' ? b['email'] : '';
+    let details = redact(b) as Record<string, unknown>;
+    if (found.action === 'guide.import') {
+      // The files are kept with the guide: the log says which guide, and how many files came and stayed out.
+      const r = (await c.res.clone().json().catch(() => ({}))) as { name?: string; status?: string; files?: number; characters?: number; skipped?: unknown[] };
+      named = r.name ?? '';
+      details = { status: r.status, replace: b['replace'] === true, files: r.files, characters: r.characters, skipped: r.skipped?.length ?? 0 };
+    }
     for (const organizationId of organizationIds) {
       await audit(db, {
         organizationId,
@@ -154,7 +161,7 @@ export function adminRoutes(app: ApiApp, services: PlatformServices, options: Ad
         actorId: s.userId,
         action: found.action,
         target: found.target || named || found.team || found.org || '',
-        details: redact(b) as Record<string, unknown>,
+        details,
       });
     }
   });
@@ -603,6 +610,50 @@ export function adminRoutes(app: ApiApp, services: PlatformServices, options: Ad
     guarded(async (c, s) => {
       const team = await managedTeam(c, s.userId);
       await deleteGuide(db, team.id, c.req.param('name') ?? '');
+      return c.json({ ok: true });
+    }),
+  );
+
+  /**
+   * Imports a skill folder: { files: [{ path, text }], replace }. Its SKILL.md
+   * becomes the guide and the other text files come with it; replace swaps a
+   * guide of the same name for the folder. Its body limit is larger (app.ts).
+   */
+  app.post(
+    '/api/admin/teams/:org/:team/guides/import',
+    guarded(async (c, s) => {
+      const team = await managedTeam(c, s.userId);
+      const b = await body(c);
+      const files = (Array.isArray(b['files']) ? (b['files'] as unknown[]) : []).filter(
+        (f): f is { path: string; text: string } =>
+          typeof f === 'object' && f !== null && typeof (f as { path?: unknown }).path === 'string' && typeof (f as { text?: unknown }).text === 'string',
+      );
+      return c.json(await importGuide(db, { teamId: team.id, userId: s.userId, files, replace: b['replace'] === true }));
+    }),
+  );
+
+  // A guide's files: listed, read one (to view or download it) and delete one.
+  app.get(
+    '/api/admin/teams/:org/:team/guides/:name/files',
+    guarded(async (c, s) => {
+      const team = await managedTeam(c, s.userId);
+      return c.json({ files: await listGuideFiles(db, team.id, c.req.param('name') ?? '') });
+    }),
+  );
+
+  app.get(
+    '/api/admin/teams/:org/:team/guides/:name/files/:path{.+}',
+    guarded(async (c, s) => {
+      const team = await managedTeam(c, s.userId);
+      return c.json(await readGuideFile(db, team.id, c.req.param('name') ?? '', c.req.param('path') ?? ''));
+    }),
+  );
+
+  app.delete(
+    '/api/admin/teams/:org/:team/guides/:name/files/:path{.+}',
+    guarded(async (c, s) => {
+      const team = await managedTeam(c, s.userId);
+      await deleteGuideFile(db, { teamId: team.id, userId: s.userId, name: c.req.param('name') ?? '', path: c.req.param('path') ?? '' });
       return c.json({ ok: true });
     }),
   );

@@ -78,7 +78,7 @@ describe('guides in the team administration, MCP and the assistant', () => {
 
     const team = await req('GET', '/api/admin/teams/demo/spain', undefined, ana);
     expect(team.json.guides).toEqual([
-      { name: 'sales-drop', description: GUIDE.description, size: GUIDE.body.length, updated_at: expect.any(String), updated_by: 'Ana' },
+      { name: 'sales-drop', description: GUIDE.description, size: GUIDE.body.length, updated_at: expect.any(String), updated_by: 'Ana', files: 0, files_size: 0 },
     ]);
     const one = await req('GET', '/api/admin/teams/demo/spain/guides/sales-drop', undefined, ana);
     expect(one.json).toMatchObject({ ...GUIDE, updated_by: 'Ana' });

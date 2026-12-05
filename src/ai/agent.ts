@@ -117,7 +117,14 @@ export const CLEAR_TOOL_RESULTS_AT = 150_000;
 const CLEAR_AT_LEAST = 50_000;
 /** Tool calls whose results are kept when older ones are cleared. */
 const KEEP_TOOL_USES = 6;
-/** Tools whose results are instructions or reference the model goes on following: never cleared. */
+/**
+ * Tools whose results are instructions or reference the model goes on following: never cleared.
+ * read_guide also opens a guide's files, one section or some lines at a time: those are kept too
+ * (the API tells tools apart by name only), and should be. They are the rules the model follows
+ * through the rest of the turn, a section read at step 3 must still be there at step 30, and the
+ * model opens only what the question needs, each read capped at 30,000 characters. search_guides
+ * is not kept: its matches point to passages, and the passage that matters is read with read_guide.
+ */
 const KEEP_RESULTS_OF = ['get_workspace', 'read_guide', 'get_dashboard_guide', 'list_components'];
 export const COMPACT_AT = 400_000;
 /** A conversation whose request reaches this many tokens is long: the person is told, once a turn. */
@@ -316,6 +323,8 @@ const CUT_ADVICE: Record<string, string> = {
   list_datasets: 'Ask for one dataset by name.',
   list_dashboards: 'Search with query.',
   list_dashboard_versions: 'Ask for fewer versions with limit.',
+  read_guide: 'Read one section, or a range of lines.',
+  search_guides: 'Add a word, or name a guide.',
   get_dashboard:
     'The page was not read whole: do not save it with save_dashboard, which would drop the blocks you did not see. Change blocks with edit_dashboard_block or replace_in_dashboard.',
 };
