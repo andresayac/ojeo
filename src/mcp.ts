@@ -2,6 +2,7 @@ import { McpServer, type CallToolResult } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import type { Principal } from './auth.js';
 import { Dashboards, type PlatformServices, type VersionSource } from './dashboards/service.js';
+import { TeamShares } from './dashboards/team-shares.js';
 import { dashboardGuide } from './dashboards/guide.js';
 import { ALLOWED_TAG_LIST } from './dashboards/validate.js';
 import { isUserError } from './errors.js';
@@ -291,6 +292,18 @@ Changing the query of a certified dataset removes its certification until a team
         const d = await boards.get(args.name, args.version);
         return { ...d, url: link(d.name, d.version.kind === 'history' ? d.version.number : d.version.kind) };
       }),
+  );
+
+  server.registerTool(
+    'get_shared_template',
+    {
+      title: 'Get a template another team shared',
+      description:
+        "A dashboard another team of the organization shared with this team as a template: its page, filters and look, and what each of its data sources held there (a description and the columns). Its datasets belong to the other team and do not exist here: build the same with this team's data. The id comes from the creation wizard.",
+      inputSchema: z.object({ id: z.string().max(64) }),
+      annotations: read,
+    },
+    (args) => guard(() => new TeamShares(services, who).template(args.id)),
   );
 
   server.registerTool(

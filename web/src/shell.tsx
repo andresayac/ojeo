@@ -55,7 +55,7 @@ export interface ModuleLook {
 }
 
 export function moduleOf(path: string): ModuleLook {
-  if (path.startsWith('/d/')) return { icon: LayoutDashboard, hue: 'var(--hue-dashboard)' };
+  if (path.startsWith('/d/') || path.startsWith('/from/')) return { icon: LayoutDashboard, hue: 'var(--hue-dashboard)' };
   if (path === '/new') return { icon: WandSparkles, hue: 'var(--hue-create)' };
   if (path === '/assistant') return { icon: Sparkles, hue: 'var(--hue-create)' };
   if (path === '/analysis') return { icon: ScanSearch, hue: 'var(--hue-analysis)' };

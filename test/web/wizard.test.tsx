@@ -24,7 +24,7 @@ const plan: Plan = {
 function setup(events: object[]) {
   const server = fakeServer({
     'GET /api/ai/status': () => ({ enabled: true, used_usd: 1, limit_usd: 10, default_limit: true }),
-    'GET /api/create/options': () => ({ connections: [{ name: 'warehouse', kind: 'clickhouse', databases: ['sales'] }], datasets: 3, certified: 1, can_save_datasets: true, starters: [] }),
+    'GET /api/create/options': () => ({ connections: [{ name: 'warehouse', kind: 'clickhouse', databases: ['sales'] }], datasets: 3, certified: 1, can_save_datasets: true, starters: [], shared_templates: [] }),
     'GET /api/dashboards': () => ({ dashboards: [] }),
     'POST /api/chat': () => ({ id: 'c9' }),
     'POST /api/chat/c9/messages': () => eventStream(events),
@@ -73,6 +73,33 @@ describe('CreateWizard', () => {
     expect(screen.getByText('A notice from a newer server.')).toBeTruthy();
     // The wizard remembers where it is in this browser tab.
     expect(JSON.parse(sessionStorage.getItem('create-wizard:c9')!)).toMatchObject({ step: 'data', plan: { title: 'Leads by campaign' } });
+  });
+
+  it('starts from a template another team shares, opened from the library', async () => {
+    const server = fakeServer({
+      'GET /api/ai/status': () => ({ enabled: true, used_usd: 1, limit_usd: 10, default_limit: true }),
+      'GET /api/create/options': () => ({
+        connections: [{ name: 'warehouse', kind: 'clickhouse', databases: ['sales'] }],
+        datasets: 3,
+        certified: 1,
+        can_save_datasets: true,
+        starters: [],
+        shared_templates: [{ id: 'tpl-1', title: 'Sales by campaign', team: 'Spain' }],
+      }),
+      'GET /api/dashboards': () => ({ dashboards: [] }),
+      'POST /api/chat': () => ({ id: 'c9' }),
+      'POST /api/chat/c9/messages': () => eventStream([{ type: 'turn', turn: 1, conversation: 'c9' }, { type: 'done', turn: 1 }]),
+    });
+    render(<CreateWizard conversation={null} template="tpl-1" theme="light" />);
+    const choice = await screen.findByRole('radio', { name: /Sales by campaign/ });
+    await waitFor(() => expect(choice.getAttribute('aria-checked')).toBe('true'));
+    expect(choice.textContent).toContain(t('wizard.template.from', { team: 'Spain' }));
+    await userEvent.setup({ delay: null }).click(screen.getByRole('button', { name: t('wizard.next.data') }));
+    await waitFor(() => expect(server.to('POST /api/chat/c9/messages')).toHaveLength(1));
+    expect(server.to('POST /api/chat/c9/messages')[0]!.body).toEqual({
+      text: t('wizard.msg.template', { name: 'Sales by campaign' }),
+      context: { language: 'en', wizard: { phase: 'plan', start: 'template', connection: 'warehouse', template: { shared: 'tpl-1' } } },
+    });
   });
 
   it('says why a turn failed, in the interface language, and offers to plan again', async () => {

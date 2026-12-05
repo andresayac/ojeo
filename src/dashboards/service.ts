@@ -942,6 +942,7 @@ export class Dashboards {
       published: d.published_version !== null && d.archived_at === null,
       can_schedule: this.canEdit(d) && this.#who.role !== 'viewer',
       can_manage_all: this.canShare(d),
+      visibility: d.visibility,
     };
   }
 

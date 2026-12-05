@@ -35,7 +35,8 @@ type Step = 'start' | 'data' | 'look' | 'draft';
 const STEPS: Step[] = ['start', 'data', 'look', 'draft'];
 type Start = NonNullable<WizardChoices['start']>;
 const START_KINDS: Start[] = ['describe', 'report', 'template', 'explore'];
-type Template = { dashboard: string; title: string } | { starter: string };
+/** A dashboard of the team, a template another team shares with it, or a common layout. */
+type Template = { dashboard: string; title: string } | { shared: string; title: string; team: string } | { starter: string };
 
 const ACCEPT = '.xlsx,.csv,.pdf,image/png,image/jpeg,image/gif,image/webp';
 const MAX_FILE = 10 * 1024 * 1024;
@@ -109,15 +110,20 @@ const HIDDEN_TOOLS = new Set(['submit_plan', 'submit_proposals']);
 export function CreateWizard({
   conversation,
   initial,
+  template,
   theme,
 }: {
   conversation: string | null;
   /** A description written elsewhere (the question box on the home page), to start from. */
   initial?: string | null | undefined;
+  /** A template another team shares, chosen in the library, to start from. */
+  template?: string | null | undefined;
   theme: 'light' | 'dark';
 }) {
   const navigate = useNavigate();
   const [restored] = useState(() => load(conversation));
+  /** Another team's template to start from, for a new wizard only (the page is drawn anew for another one). */
+  const startTemplate = useRef(restored ? null : (template ?? null));
   const [s, setS] = useState<Saved>(() => restored ?? { ...fresh(), text: (initial ?? '').slice(0, 4000) });
   const set = (patch: Partial<Saved>) => setS((cur) => ({ ...cur, ...patch }));
   const [file, setFile] = useState<File | null>(null);
@@ -147,7 +153,12 @@ export function CreateWizard({
     chat.createOptions().then(
       (o) => {
         setOptions(o);
-        setS((cur) => (cur.connection || !o.connections[0] ? cur : { ...cur, connection: o.connections[0].name }));
+        setS((cur) => {
+          const next = cur.connection || !o.connections[0] ? cur : { ...cur, connection: o.connections[0].name };
+          // Opened from another team's template in the library: it is the start, while nothing else was chosen.
+          const shared = startTemplate.current ? o.shared_templates.find((x) => x.id === startTemplate.current) : undefined;
+          return shared && next.step === 'start' && !next.template ? { ...next, start: 'template', template: { shared: shared.id, title: shared.title, team: shared.team } } : next;
+        });
       },
       (err: Error) => setError(err.message),
     );
@@ -216,7 +227,9 @@ export function CreateWizard({
     phase,
     start: s.start,
     ...(s.connection ? { connection: s.connection } : {}),
-    ...(s.start === 'template' && s.template ? { template: 'dashboard' in s.template ? { dashboard: s.template.dashboard } : { starter: s.template.starter } } : {}),
+    ...(s.start === 'template' && s.template
+      ? { template: 'dashboard' in s.template ? { dashboard: s.template.dashboard } : 'shared' in s.template ? { shared: s.template.shared } : { starter: s.template.starter } }
+      : {}),
     ...(phase === 'build' ? { look: s.look } : {}),
   });
 
@@ -332,7 +345,7 @@ export function CreateWizard({
     if (s.start === 'describe') return note;
     if (s.start === 'report') return note || t('wizard.msg.report');
     if (s.start === 'template' && s.template) {
-      const name = 'dashboard' in s.template ? s.template.title : t(`wizard.starter.${s.template.starter}` as MessageKey);
+      const name = 'starter' in s.template ? t(`wizard.starter.${s.template.starter}` as MessageKey) : s.template.title;
       return note ? `${t('wizard.msg.template', { name })} ${note}` : t('wizard.msg.template', { name });
     }
     const p = s.chosen !== null ? s.proposals?.[s.chosen] : undefined;
@@ -548,6 +561,26 @@ export function CreateWizard({
                         >
                           <strong>{d.title}</strong>
                           <span className="muted small">{d.area && d.visibility !== 'area' ? d.area.name : audienceLabel(d)}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+                {(options?.shared_templates.length ?? 0) > 0 && (
+                  <div className="stack">
+                    <h3 className="subhead">{t('wizard.template.shared')}</h3>
+                    <div className="choice-grid" role="radiogroup" aria-label={t('wizard.template.shared')}>
+                      {options!.shared_templates.map((x) => (
+                        <button
+                          key={x.id}
+                          type="button"
+                          role="radio"
+                          className="choice compact"
+                          aria-checked={!!s.template && 'shared' in s.template && s.template.shared === x.id}
+                          onClick={() => set({ template: { shared: x.id, title: x.title, team: x.team } })}
+                        >
+                          <strong>{x.title}</strong>
+                          <span className="muted small">{t('wizard.template.from', { team: x.team })}</span>
                         </button>
                       ))}
                     </div>

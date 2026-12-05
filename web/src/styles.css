@@ -1318,6 +1318,16 @@ svg.lucide.md-link-ico { width: 12px; height: 12px; }
 .access-table th, .access-table td { padding: 8px 4px; font-size: 13px; }
 .access-table td:first-child { min-width: 0; overflow-wrap: anywhere; }
 .access-table select { max-width: 116px; font-size: 13px; }
+/* Other teams of the organization it is shared with, under who sees it. */
+.team-share-panel { padding-bottom: var(--space-3); border-bottom: 1px solid var(--line); }
+.team-share-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.team-share-list li { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; padding: 10px 0; border-top: 1px solid var(--line); font-size: 13px; }
+.team-share-form fieldset { border: 0; margin: 0; padding: 0; }
+.team-share-form legend { padding: 0; margin-bottom: 6px; font-size: 12px; font-weight: 500; color: var(--muted); }
+.team-share-form .radio { align-items: flex-start; font-size: 13px; line-height: 18px; }
+.team-share-form .radio input { margin-top: 2px; }
+/* A dashboard another team shared, inside the app: the same page as a share link's. */
+.team-share .dash-body { max-width: none; }
 /* Deliveries by email, between who sees it and the share links. */
 .schedule-panel { padding-bottom: var(--space-3); border-bottom: 1px solid var(--line); }
 .schedule-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }

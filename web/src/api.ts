@@ -247,6 +247,40 @@ export const sharing = {
     getJson<DashboardData>(`/api/shared/${enc(token)}/data?${params.toString()}`, key, signal),
 };
 
+/** How a dashboard is shared with another team: with its data (read-only, as whoever shared it) or as a template. */
+export type TeamShareMode = 'data' | 'template';
+
+/** A dashboard another team of the organization shares with the team the person works in. */
+export interface ReceivedShare {
+  id: string;
+  title: string;
+  /** The team it comes from. */
+  team: string;
+  mode: TeamShareMode;
+  shared_by: string;
+  shared_at: string;
+}
+
+/** The other teams a dashboard is shared with, for those who may share it. */
+export interface DashboardTeams {
+  /** Published for the team or an area: it can be shared with other teams. */
+  can_share: boolean;
+  published: boolean;
+  visibility: Visibility;
+  /** The other teams of the organization. */
+  teams: { ref: string; name: string }[];
+  /** working: false while it may not be shared (made private, unpublished, or whoever shared it can no longer share it). */
+  shares: { team: string; team_name: string; mode: TeamShareMode; shared_by: string; shared_at: string; working: boolean }[];
+}
+
+export const teamSharing = {
+  forDashboard: (name: string) => request<DashboardTeams>('GET', `/api/dashboards/${enc(name)}/teams`),
+  share: (name: string, team: string, mode: TeamShareMode) => request<DashboardTeams>('POST', `/api/dashboards/${enc(name)}/teams`, { team, mode }),
+  unshare: (name: string, team: string) => request<DashboardTeams>('DELETE', `/api/dashboards/${enc(name)}/teams/${team.split('/').map(enc).join('/')}`),
+  received: () => request<{ shares: ReceivedShare[] }>('GET', '/api/team-shares'),
+  open: (id: string) => getJson<SharedDashboard>(`/api/team-shares/${enc(id)}`),
+};
+
 export interface Me {
   user: { name: string; email: string };
   admin: {
@@ -738,7 +772,7 @@ export interface WizardChoices {
   phase: 'propose' | 'plan' | 'build';
   start?: 'describe' | 'report' | 'template' | 'explore';
   connection?: string;
-  template?: { dashboard: string } | { starter: string };
+  template?: { dashboard: string } | { shared: string } | { starter: string };
   look?: Look;
 }
 
@@ -748,6 +782,8 @@ export interface CreateOptions {
   certified: number;
   can_save_datasets: boolean;
   starters: string[];
+  /** Templates other teams of the organization share with this one. */
+  shared_templates: { id: string; title: string; team: string }[];
 }
 
 export interface UploadedFile {

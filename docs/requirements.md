@@ -210,7 +210,7 @@ The assumptions the assistant made (CRE-5) and the plan it explains before build
 | ID | Requirement | Scope | Status |
 |---|---|---|---|
 | VIS-1 | **Private** dashboard (only its author) or **team** dashboard (all members). | Core | Done |
-| VIS-7 | "My dashboards", "My team's" and "Shared with me" views, with search. | Core | Done. "Shared with me" lists the dashboards someone gave you access to (VIS-4); other teams' arrive with VIS-5 |
+| VIS-7 | "My dashboards", "My team's" and "Shared with me" views, with search. | Core | Done. "Shared with me" lists the dashboards someone gave you access to (VIS-4) and what other teams share with yours (VIS-5) |
 | TAB-11 | CSV of any table or chart. | Core | Done |
 | VIS-8 | Delete, duplicate, move between areas, archive and restore a dashboard. | Core | Done. An archived dashboard leaves the lists and cannot change; only an archived one can be deleted, by its owner or a team lead |
 | SHR-1 (new) | Share by link: a published report opens, read-only and with its filters, for someone outside the team or outside the platform. The link can expire, be revoked and ask for a password; each one is logged, and an organization can turn the feature off. | Core | Done. Queries run as the link's author; the page shows no dataset names, and data errors reach outsiders without server details |
@@ -220,8 +220,8 @@ The assumptions the assistant made (CRE-5) and the plan it explains before build
 | SHR-5 (new) | Alerts when a figure crosses a threshold, and reconciliation checks. | Later | Not started |
 | VIS-2 | **Area** dashboard (only the area's members). | Support | Done. Published for its area, it is seen by the area's members and the team's leads; the area's editors edit it |
 | VIS-4 | Per-dashboard permissions that restrict or extend those of the role. | Support | Done. The owner or a lead gives a person view or edit access (a viewer who edits still cannot publish), or keeps editing to the people listed; access ends when the person leaves the team, and each change is logged |
-| VIS-5 | **Share with another team.** Whoever shares chooses: "with this dashboard's data" (the other team sees the same as the author, only in that dashboard) or "as a template" (the other team receives a copy and connects it to its own databases). | Support | Not started |
-| VIS-6 | Sharing with the data requires share permission, is logged and can be revoked. | Support | Not started |
+| VIS-5 | **Share with another team.** Whoever shares chooses: "with this dashboard's data" (the other team sees the same as the author, only in that dashboard) or "as a template" (the other team receives a copy and connects it to its own databases). | Support | Done. With its data, the other team's members open the published version read-only, read as whoever shared it, without reaching its datasets or queries. As a template, the other team starts from it in the creation wizard, where the assistant keeps its layout and plans it with that team's data |
+| VIS-6 | Sharing with the data requires share permission, is logged and can be revoked. | Support | Done. The owner or a lead shares a dashboard published for the team or an area; it stops while that is no longer so or while whoever shared it can no longer share it, is revoked by anyone who may share it, and both are logged |
 
 Also later, without identifiers yet: export to Excel, data typed in by hand, and git sync.
 
@@ -303,7 +303,7 @@ Core requirements, by step of the loop:
 | Sign-in and tokens | 2 | 0 | 0 |
 | **Core, total (61)** | **56** | **4** | **1** |
 
-Around the core: 31 of the 33 support requirements are done; the two that are not are about sharing between teams (VIS-5, VIS-6). Of the 38 later requirements, 3 are done (FUE-9, IA-10, SHR-3), 4 are partly covered and the rest are not started.
+Around the core: the 33 support requirements are done. Of the 38 later requirements, 3 are done (FUE-9, IA-10, SHR-3), 4 are partly covered and the rest are not started.
 
 So the loop from creating a report to delivering it is built, and a first report no longer needs a database: a file or the sample data is enough. What is left in the core is the open source basics and a few parts of the page.
 
@@ -328,7 +328,7 @@ In this order. Each item closes a gap in the core.
 5. **Open source basics** (OSS-1): license, contribution guide and public repository are done; the name is still the owner's decision.
 6. **Components from real reports** (CMP-6): add the ones that actual reports ask for, starting with combo charts, sparklines, progress toward a goal and pivot tables.
 
-After the core, in the order they are most likely to matter: the dashboard screenshot for the assistant (IA-9), design systems (TAB-16), sharing between teams (VIS-5, VIS-6), SSO (AUT-3), custom components and the plugin kit (CMP-7, CMP-8), and application connectors over MCP (MCP-2 to MCP-10).
+After the core, in the order they are most likely to matter: the dashboard screenshot for the assistant (IA-9), design systems (TAB-16), SSO (AUT-3), custom components and the plugin kit (CMP-7, CMP-8), and application connectors over MCP (MCP-2 to MCP-10).
 
 What has been delivered so far is described in the README: the MCP server and the data layer, the page format with its components and plugins, administration, the Docker installation, the assistant next to the dashboard, the creation wizard, editing by selecting and touching, version history, the analysis assistant, guides, certified datasets, the audit log, and the regional and currency settings.
 

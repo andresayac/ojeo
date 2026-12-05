@@ -101,6 +101,7 @@ function tabWidth(title: string, on: boolean): number {
 export function tabKey(url: string): string {
   const path = pathOf(url);
   if (path.startsWith('/d/')) return `d:${safeDecode(path.slice(3))}`;
+  if (path.startsWith('/from/')) return `from:${safeDecode(path.slice(6))}`;
   if (path.startsWith('/admin')) return 'admin';
   if (path === '/new' || path === '/assistant' || path === '/analysis' || path === '/files' || path === '/connect') return path.slice(1);
   return 'home';
@@ -120,6 +121,7 @@ function defaultTitle(url: string, team: string): string {
     const name = safeDecode(path.slice(3));
     return recentDashboards(team).find((r) => r.name === name)?.title ?? name;
   }
+  if (path.startsWith('/from/')) return t('teamShare.tab');
   if (path === '/new') return t('wizard.title');
   if (path === '/assistant') return t('chat.title');
   if (path === '/analysis') return t('ana.title');

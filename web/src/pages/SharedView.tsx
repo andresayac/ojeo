@@ -1,9 +1,10 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { RefreshCw } from 'lucide-react';
-import { downloadFile, errorText, isApiError, sharing, type FilterValues, type SharedDashboard } from '../api';
+import { downloadFile, errorText, getJson, isApiError, sharing, teamSharing, type DashboardData, type FilterValues, type SharedDashboard } from '../api';
 import { relativeTime, t } from '../i18n';
 import { ErrorText, Icon, LanguageSelect } from '../ui';
 import { useLocation } from '../router';
+import { useTabTitle } from '../tabs';
 import { DrillPanel } from './dashboard/DrillPanel';
 import { FilterBar, filterValuesFrom, toParams, updatedText } from './dashboard/filters';
 import { DashboardFrame, type FrameCommand, type FrameRequest } from './dashboard/frame';
@@ -11,10 +12,14 @@ import { frameWrapClass, own, useFramePayload, type PageData } from './dashboard
 import { downloadDataUrl, exportName } from './exportPage';
 
 /**
- * A dashboard opened with a share link: the published version, read-only,
- * with its filters, downloads and detail lists. No account is needed; the
- * platform runs its queries as the person who created the link.
+ * A dashboard shared read-only: the published version, with its filters,
+ * downloads and detail lists, its queries run as whoever shared it. Opened
+ * with a share link (no account needed, its own page), or shared with the
+ * person's team by another team of the organization (inside the app).
  */
+
+/** Where it comes from: a link anyone holding it opens, or another team that shared it with this one. */
+export type SharedSource = { kind: 'link'; token: string } | { kind: 'team'; id: string };
 
 const KEY = (token: string) => `share-key:${token}`;
 
@@ -37,9 +42,12 @@ function forgetKey(token: string) {
 /** How long a filter waits for the next one before asking for data. */
 const DATA_DEBOUNCE = 250;
 
-export function SharedView({ token, theme }: { token: string; theme: 'light' | 'dark' }) {
+export function SharedView({ source, theme }: { source: SharedSource; theme: 'light' | 'dark' }) {
   const { query } = useLocation();
-  const [key, setKey] = useState<string | undefined>(() => savedKey(token));
+  const fromTeam = source.kind === 'team';
+  // A team's share has no link, password or key: the session says who may open it.
+  const token = source.kind === 'link' ? source.token : '';
+  const [key, setKey] = useState<string | undefined>(() => (fromTeam ? undefined : savedKey(token)));
   /** gone: the link does not work (404). failed: it could not be read now, and can be tried again. */
   const [dash, setDash] = useState<SharedDashboard | null | 'gone' | 'password' | { failed: string }>(null);
   const [attempt, setAttempt] = useState(0);
@@ -54,7 +62,8 @@ export function SharedView({ token, theme }: { token: string; theme: 'light' | '
   const [snapshotting, setSnapshotting] = useState(false);
   const [command, setCommand] = useState<FrameCommand | null>(null);
   const [frameError, setFrameError] = useState<string | null>(null);
-  const base = `/api/shared/${encodeURIComponent(token)}`;
+  const base = source.kind === 'link' ? `/api/shared/${encodeURIComponent(token)}` : `/api/team-shares/${encodeURIComponent(source.id)}`;
+  const sourceKey = source.kind === 'link' ? `link:${source.token}` : `team:${source.id}`;
 
   /** The unlock key stopped working (it lasts 12 hours, and not past a restart of the server): the password again. */
   const locked = () => {
@@ -65,15 +74,14 @@ export function SharedView({ token, theme }: { token: string; theme: 'light' | '
 
   useEffect(() => {
     let live = true;
-    sharing.open(token, key).then(
+    (source.kind === 'link' ? sharing.open(source.token, key) : teamSharing.open(source.id)).then(
       (d) => {
         if (!live) return;
         setDash(d);
-        document.title = `${d.title} · ${t('app.name')}`;
       },
       (err: unknown) => {
         if (!live) return;
-        if (isApiError(err, 401)) {
+        if (isApiError(err, 401) && !fromTeam) {
           if (key) forgetKey(token);
           setDash('password');
         } else if (isApiError(err, 404)) setDash('gone');
@@ -83,9 +91,12 @@ export function SharedView({ token, theme }: { token: string; theme: 'light' | '
     return () => {
       live = false;
     };
-  }, [token, key, attempt]);
+    // The source by its key: the same link or share as a new object reads nothing again.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sourceKey, key, attempt]);
 
   const page = dash && typeof dash === 'object' && !('failed' in dash) ? dash : null;
+  useTabTitle(page?.title);
   const tabs = page ? (page.doc.tabs ?? []) : [];
   const activeTab = tabs.some((x) => x.id === tab) ? tab : tabs[0]?.id;
   const valuesKey = JSON.stringify(values);
@@ -101,8 +112,7 @@ export function SharedView({ token, theme }: { token: string; theme: 'light' | '
     const forTab = activeTab;
     const timer = setTimeout(
       () => {
-        sharing
-          .data(token, params, key, controller.signal)
+        getJson<DashboardData>(`${base}/data?${params.toString()}`, key, controller.signal)
           .then((d) => {
             if (!controller.signal.aborted) setData({ ...d, tab: forTab, version: shown });
           })
@@ -117,11 +127,13 @@ export function SharedView({ token, theme }: { token: string; theme: 'light' | '
       },
       data ? DATA_DEBOUNCE : 0,
     );
-    // The filters stay in the address, so the link can be passed on as it is seen.
-    const url = toParams(values);
-    if (activeTab && activeTab !== tabs[0]?.id) url.set('tab', activeTab);
-    const qs = url.toString();
-    history.replaceState(null, '', `/s/${encodeURIComponent(token)}${qs ? `?${qs}` : ''}`);
+    // The filters stay in a link's address, so it can be passed on as it is seen.
+    if (!fromTeam) {
+      const url = toParams(values);
+      if (activeTab && activeTab !== tabs[0]?.id) url.set('tab', activeTab);
+      const qs = url.toString();
+      history.replaceState(null, '', `/s/${encodeURIComponent(token)}${qs ? `?${qs}` : ''}`);
+    }
     return () => {
       clearTimeout(timer);
       controller.abort();
@@ -159,7 +171,11 @@ export function SharedView({ token, theme }: { token: string; theme: 'light' | '
     });
   };
 
-  const header = (
+  // Inside the app (another team's share), the app's bar and landmarks are around it.
+  const wrap = fromTeam ? 'page wide team-share' : 'shared-page';
+  const Main = fromTeam ? 'div' : 'main';
+  // Inside the app, the app's own bar is above it.
+  const header = fromTeam ? null : (
     <header className="shared-top">
       <span className="shared-brand">
         <span className="shared-brand-mark" aria-hidden="true" />
@@ -171,7 +187,7 @@ export function SharedView({ token, theme }: { token: string; theme: 'light' | '
 
   if (dash === null) {
     return (
-      <div className="shared-page">
+      <div className={wrap}>
         {header}
         <p className="muted page">{t('app.loading')}</p>
       </div>
@@ -179,7 +195,7 @@ export function SharedView({ token, theme }: { token: string; theme: 'light' | '
   }
   if (typeof dash === 'object' && 'failed' in dash) {
     return (
-      <div className="shared-page">
+      <div className={wrap}>
         {header}
         <div className="empty">
           <ErrorText
@@ -205,18 +221,18 @@ export function SharedView({ token, theme }: { token: string; theme: 'light' | '
   }
   if (dash === 'gone') {
     return (
-      <div className="shared-page">
+      <div className={wrap}>
         {header}
         <div className="empty">
-          <h2>{t('shared.gone.title')}</h2>
-          <p className="muted">{t('shared.gone.body')}</p>
+          <h2>{t(fromTeam ? 'teamShare.gone.title' : 'shared.gone.title')}</h2>
+          <p className="muted">{t(fromTeam ? 'teamShare.gone.body' : 'shared.gone.body')}</p>
         </div>
       </div>
     );
   }
   if (dash === 'password') {
     return (
-      <div className="shared-page">
+      <div className={wrap}>
         {header}
         <form className="login-card shared-unlock" onSubmit={(e) => void unlock(e)}>
           <h1>{t('shared.password.title')}</h1>
@@ -235,13 +251,13 @@ export function SharedView({ token, theme }: { token: string; theme: 'light' | '
   }
 
   return (
-    <div className="shared-page">
+    <div className={wrap}>
       {header}
-      <main>
+      <Main>
         <section className="dash-body">
           <div className="dash-head">
             <h1>{dash.title}</h1>
-            <p className="dash-meta">{t('shared.meta', { team: dash.team, when: relativeTime(dash.version.saved_at) })}</p>
+            <p className="dash-meta">{t(fromTeam ? 'teamShare.meta' : 'shared.meta', { team: dash.team, when: relativeTime(dash.version.saved_at) })}</p>
             {dash.description && <p className="dash-desc">{dash.description}</p>}
           </div>
 
@@ -311,9 +327,9 @@ export function SharedView({ token, theme }: { token: string; theme: 'light' | '
               onClose={() => setDrill(null)}
             />
           )}
-          <p className="muted small shared-foot">{t('shared.foot')}</p>
+          <p className="muted small shared-foot">{t(fromTeam ? 'teamShare.foot' : 'shared.foot', { team: dash.team })}</p>
         </section>
-      </main>
+      </Main>
     </div>
   );
 }

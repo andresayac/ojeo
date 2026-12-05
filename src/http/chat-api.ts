@@ -9,6 +9,7 @@ import { aiCredentials, teamUsage, type AiCredentials } from '../ai/settings.js'
 import { openAiCompatibleModel } from '../ai/openai-compatible.js';
 import type { Principal } from '../auth.js';
 import { Dashboards } from '../dashboards/service.js';
+import { TeamShares } from '../dashboards/team-shares.js';
 import { UserError } from '../errors.js';
 import type { McpServices } from '../mcp.js';
 import type { Session } from '../sessions.js';
@@ -184,6 +185,10 @@ export function chatRoutes(app: ApiApp, services: McpServices, options: ChatApiO
       // Only a dashboard this person can see.
       const d = await new Dashboards(services, who).get(t['dashboard']).catch(() => null);
       if (d) wizard.template = { dashboard: d.name, title: d.doc.title };
+    } else if (t && typeof t['shared'] === 'string') {
+      // Only a template another team shares with this one now.
+      const shared = await new TeamShares(services, who).template(t['shared']).catch(() => null);
+      if (shared) wizard.template = { shared: shared.id, title: shared.title, team: shared.team };
     }
     const look = cleanLook(w['look']);
     if (Object.keys(look).length) wizard.look = look;
@@ -202,6 +207,8 @@ export function chatRoutes(app: ApiApp, services: McpServices, options: ChatApiO
         certified: info.datasets.filter((d) => d.certified).length,
         can_save_datasets: info.can_save_datasets,
         starters: STARTER_NAMES,
+        // Templates other teams of the organization share with this one.
+        shared_templates: (await new TeamShares(services, ctx.who).received()).filter((s) => s.mode === 'template').map(({ id, title, team }) => ({ id, title, team })),
       });
     } catch (err) {
       return fail(c, err);

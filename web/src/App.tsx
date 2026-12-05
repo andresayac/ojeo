@@ -48,7 +48,7 @@ const AdminTeam = lazy(() => pageFiles.adminTeam().then((m) => ({ default: m.Adm
 
 /** The file of the page at an address, the first that matches; any other address is the library. */
 const pageAt: [match: (path: string) => boolean, file: () => Promise<unknown>][] = [
-  [(p) => p.startsWith('/s/'), pageFiles.shared],
+  [(p) => p.startsWith('/s/') || p.startsWith('/from/'), pageFiles.shared],
   [(p) => p.startsWith('/invite/') || p.startsWith('/reset/') || p === '/forgot', pageFiles.account],
   [(p) => p === '/login', pageFiles.login],
   [(p) => p.startsWith('/d/'), pageFiles.dashboard],
@@ -225,10 +225,20 @@ export function App({ first }: { first?: Promise<FirstMe> | undefined }) {
         );
       }
       if (path.startsWith('/d/')) return <DashboardView key={`${team.id}${path}`} name={safeDecode(path.slice(3))} me={me} team={team} theme={theme.resolved} />;
+      // A dashboard another team shared with this one, with its data: read-only.
+      if (path.startsWith('/from/')) return <SharedView key={path} source={{ kind: 'team', id: safeDecode(path.slice(6)) }} theme={theme.resolved} />;
       if (path === '/connect') return <Connect key={team.id} team={team} />;
       if (path === '/files') return <FilesPage key={team.id} />;
       if (path === '/new') {
-        return <CreateWizard key={`${team.id}:${query.get('chat') ?? ''}:${query.get('q') ?? ''}`} conversation={query.get('chat')} initial={query.get('q')} theme={theme.resolved} />;
+        return (
+          <CreateWizard
+            key={`${team.id}:${query.get('chat') ?? ''}:${query.get('q') ?? ''}:${query.get('template') ?? ''}`}
+            conversation={query.get('chat')}
+            initial={query.get('q')}
+            template={query.get('template')}
+            theme={theme.resolved}
+          />
+        );
       }
       if (path === '/assistant') return <AssistantPage key={`${team.id}:${query.get('chat') ?? ''}`} conversation={query.get('chat')} />;
       if (path === '/analysis') {
@@ -253,7 +263,7 @@ export function App({ first }: { first?: Promise<FirstMe> | undefined }) {
 
   // Pages opened from links work signed in or out.
   // A shared dashboard opens for anyone with the link, signed in or not.
-  if (path.startsWith('/s/')) return loaded(<SharedView token={safeDecode(path.slice(3))} theme={theme.resolved} />);
+  if (path.startsWith('/s/')) return loaded(<SharedView source={{ kind: 'link', token: safeDecode(path.slice(3)) }} theme={theme.resolved} />);
   if (path.startsWith('/invite/')) return loaded(<AcceptInvitation token={safeDecode(path.slice(8))} onJoined={load} />);
   if (path === '/forgot') return loaded(<ForgotPassword />);
   if (path.startsWith('/reset/')) return loaded(<ResetPassword token={safeDecode(path.slice(7))} onDone={load} />);

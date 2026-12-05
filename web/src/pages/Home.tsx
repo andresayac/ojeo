@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState, type FormEvent, type KeyboardEvent } from 'react';
-import { AppWindow, ArrowRight, Eye, LayoutDashboard, LayoutGrid, LayoutList, Plus, Search, Sparkles, X } from 'lucide-react';
-import { api, audienceLabel, chat, errorText, type DashboardSummary, type Me } from '../api';
+import { AppWindow, ArrowRight, Eye, LayoutDashboard, LayoutGrid, LayoutList, LayoutTemplate, Plus, Search, Sparkles, X } from 'lucide-react';
+import { api, audienceLabel, chat, errorText, teamSharing, type DashboardSummary, type Me, type ReceivedShare } from '../api';
 import { plural, relativeTime, t, type MessageKey } from '../i18n';
 import { Link, useLocation, useNavigate } from '../router';
 import { areaColor, areasOf, recentDashboards } from '../shell';
@@ -11,6 +11,7 @@ import { GettingStarted } from './GettingStarted';
 /**
  * The library: every dashboard the person can open in the team, the ones
  * opened lately first, then all of them grouped by area, as a list or a gallery.
+ * What other teams of the organization share with this one is under "Shared with me".
  */
 
 type Scope = 'all' | 'mine' | 'team' | 'shared' | 'drafts' | 'archived';
@@ -105,6 +106,7 @@ export function Home({ team }: { team: Me['teams'][number] }) {
   const area = query.get('area') ?? '';
   const [search, setSearch] = useState(query.get('q') ?? '');
   const [items, setItems] = useState<Entry[] | null>(null);
+  const [received, setReceived] = useState<ReceivedShare[]>([]);
   const [error, setError] = useState('');
   const [assistant, setAssistant] = useState(false);
   const [view, setView] = useState<View>(() => {
@@ -142,6 +144,10 @@ export function Home({ team }: { team: Me['teams'][number] }) {
         setItems([...all.values()].sort((a, b) => b.updated_at.localeCompare(a.updated_at)));
       })
       .catch((e: unknown) => live && setError(errorText(e, t('app.error'))));
+    teamSharing.received().then(
+      (r) => live && setReceived(r.shares),
+      () => live && setReceived([]),
+    );
     return () => {
       live = false;
     };
@@ -179,6 +185,9 @@ export function Home({ team }: { team: Me['teams'][number] }) {
   const inArea = (d: Entry) => !area || d.area?.id === area;
   const counts = Object.fromEntries(SCOPES.map((s) => [s, everything.filter((d) => inArea(d) && inScope(d, s)).length])) as Record<Scope, number>;
   const words = fold(search.trim()).split(/\s+/).filter(Boolean);
+  // Other teams' dashboards have no area of this team: they show while no area is chosen.
+  const fromTeams = area ? [] : received.filter((r) => words.every((w) => fold(`${r.title} ${r.team} ${r.shared_by}`).includes(w)));
+  if (!area) counts.shared += received.length;
   const shown = everything.filter(
     (d) =>
       inScope(d, scope) &&
@@ -291,7 +300,9 @@ export function Home({ team }: { team: Me['teams'][number] }) {
         </section>
       )}
 
-      {items !== null && shown.length === 0 && <Empty scope={scope} team={team.name} search={search} total={all.length} assistant={assistant} />}
+      {items !== null && shown.length === 0 && !(scope === 'shared' && fromTeams.length > 0) && (
+        <Empty scope={scope} team={team.name} search={search} total={all.length} assistant={assistant} />
+      )}
 
       {shown.length > 0 && view === 'list' && (
         <div className="table-wrap">
@@ -382,6 +393,41 @@ export function Home({ team }: { team: Me['teams'][number] }) {
           ))}
         </div>
       )}
+      {scope === 'shared' && fromTeams.length > 0 && <FromTeams shares={fromTeams} />}
+    </section>
+  );
+}
+
+/**
+ * What other teams share with this one: a dashboard with its data opens
+ * read-only; a template starts a dashboard of this team's own in the wizard.
+ */
+function FromTeams({ shares }: { shares: ReceivedShare[] }) {
+  return (
+    <section className="lib-section" aria-labelledby="lib-from-teams">
+      <h2 id="lib-from-teams" className="lib-heading">
+        {t('home.fromTeams')} · {shares.length}
+      </h2>
+      <ul className="lib-gallery">
+        {shares.map((r) => (
+          <li key={r.id}>
+            <Link
+              className="lib-card"
+              href={r.mode === 'data' ? `/from/${encodeURIComponent(r.id)}` : `/new?template=${encodeURIComponent(r.id)}`}
+              style={{ ['--area' as string]: 'var(--chart-neutral)' }}
+            >
+              <span className="lib-card-ico" aria-hidden="true">
+                <Icon icon={r.mode === 'data' ? LayoutDashboard : LayoutTemplate} />
+              </span>
+              <span className="lib-card-title">{r.title}</span>
+              <span className="lib-card-meta">
+                <span className="tag">{t(r.mode === 'data' ? 'home.fromTeams.data' : 'home.fromTeams.template')}</span>
+                <span className="muted small">{t('home.fromTeams.meta', { team: r.team, name: r.shared_by, when: relativeTime(r.shared_at) })}</span>
+              </span>
+            </Link>
+          </li>
+        ))}
+      </ul>
     </section>
   );
 }

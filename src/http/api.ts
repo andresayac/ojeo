@@ -17,6 +17,7 @@ import {
   resetPassword,
 } from '../access.js';
 import { Dashboards, type VersionRef, type Visibility } from '../dashboards/service.js';
+import { TeamShares } from '../dashboards/team-shares.js';
 import type { Principal } from '../auth.js';
 import { Schedules } from '../schedules/service.js';
 import { resetMail, trySend, type Mailer } from '../mail.js';
@@ -571,7 +572,7 @@ export function apiRoutes(root: Hono, services: McpServices, options: ApiOptions
    */
   const UNAVAILABLE = 'These figures cannot be loaded right now. Try again later.';
   const sharedFail = (c: Ctx, err: unknown) => {
-    if (err instanceof UserError && err.code && /^(share|dashboard)\./.test(err.code)) return fail(c, err);
+    if (err instanceof UserError && err.code && /^(share|team_share|dashboard)\./.test(err.code)) return fail(c, err);
     if (!(err instanceof UserError)) console.error('[shared]', err);
     return c.json({ error: UNAVAILABLE, code: 'share.unavailable' }, 503);
   };
@@ -590,38 +591,117 @@ export function apiRoutes(root: Hono, services: McpServices, options: ApiOptions
     }
   };
 
-  app.get('/api/shared/:token', async (c) => {
+  /**
+   * A dashboard shared read-only: by link (anyone holding it) or with another
+   * team (its members, signed in). What it reaches is the same: the published
+   * version, its data, its downloads and detail lists, read as whoever shared it.
+   */
+  interface SharedPage {
+    slug: string;
+    dashboards: Dashboards;
+    /** The team it comes from. */
+    team: string;
+    /** Counts a visit (links only). */
+    opened?: () => Promise<void>;
+  }
+
+  const sharedRoutes = (prefix: string, resolve: (c: Ctx) => Promise<SharedPage | Response>) => {
+    app.get(prefix, async (c) => {
+      const s = await resolve(c);
+      if (s instanceof Response) return s;
+      try {
+        const d = await s.dashboards.get(s.slug, 'published');
+        const region = await s.dashboards.regionOf(d.doc);
+        await s.opened?.();
+        const doc = d.doc;
+        return c.json({
+          title: doc.title,
+          description: doc.description ?? '',
+          version: { number: d.version.number, saved_at: d.version.saved_at },
+          team: s.team,
+          // Only what drawing and filtering need: not which datasets or parameters are behind it.
+          doc: {
+            title: doc.title,
+            ...(doc.description ? { description: doc.description } : {}),
+            ...(doc.filters ? { filters: doc.filters } : {}),
+            ...(doc.tabs ? { tabs: doc.tabs } : {}),
+            ...(doc.look ? { look: doc.look } : {}),
+            data: Object.fromEntries(Object.entries(doc.data ?? {}).map(([k, v]) => [k, { label: v.label ?? k }])),
+            drill: Object.fromEntries(Object.entries(doc.drill ?? {}).map(([k, v]) => [k, { label: v.label ?? k, inputs: v.inputs }])),
+            html: doc.html,
+          },
+          frame_html: numberNodes(doc.html),
+          frame_plugins: await s.dashboards.pluginScripts(),
+          locale: region.locale,
+          currency: region.currency,
+        });
+      } catch (err) {
+        return sharedFail(c, err);
+      }
+    });
+
+    app.get(`${prefix}/data`, async (c) => {
+      const s = await resolve(c);
+      if (s instanceof Response) return s;
+      const q = dataQuery(c);
+      try {
+        const result = await s.dashboards.data(s.slug, 'published', q.values, c.req.raw.signal, { tab: q.tab });
+        for (const [source, value] of Object.entries(result.data)) if ('error' in value) result.data[source] = { error: UNAVAILABLE };
+        return c.json(result);
+      } catch (err) {
+        return sharedFail(c, err);
+      }
+    });
+
+    app.get(`${prefix}/csv/:source`, async (c) => {
+      const s = await resolve(c);
+      if (s instanceof Response) return s;
+      const q = dataQuery(c);
+      try {
+        const r = await s.dashboards.sourceRows(s.slug, 'published', q.values, c.req.param('source'), c.req.raw.signal);
+        const { locale } = await s.dashboards.regionOf({});
+        return csvResponse(c, csvFileName(s.slug, r.label, new Date().toISOString().slice(0, 10)), r.columns, r.rows, r.truncated, locale);
+      } catch (err) {
+        return sharedFail(c, err);
+      }
+    });
+
+    app.get(`${prefix}/drill/:drill`, async (c) => {
+      const s = await resolve(c);
+      if (s instanceof Response) return s;
+      const q = dataQuery(c);
+      try {
+        const r = await s.dashboards.drill(s.slug, 'published', q.values, c.req.param('drill'), q.inputs, c.req.raw.signal);
+        return c.json({
+          label: r.label,
+          columns: r.columns.map(({ name, type }) => ({ name, type, title: r.headers[name] ?? name })),
+          rows: r.rows,
+          truncated: r.truncated,
+        });
+      } catch (err) {
+        return sharedFail(c, err);
+      }
+    });
+
+    app.get(`${prefix}/drill/:drill/csv`, async (c) => {
+      const s = await resolve(c);
+      if (s instanceof Response) return s;
+      const q = dataQuery(c);
+      try {
+        const r = await s.dashboards.drill(s.slug, 'published', q.values, c.req.param('drill'), q.inputs, c.req.raw.signal, { limit: 5_000 });
+        const columns = r.columns.map((col) => ({ name: r.headers[col.name] ?? col.name }));
+        const { locale } = await s.dashboards.regionOf({});
+        return csvResponse(c, csvFileName(s.slug, r.label, new Date().toISOString().slice(0, 10)), columns, r.rows, r.truncated, locale);
+      } catch (err) {
+        return sharedFail(c, err);
+      }
+    });
+  };
+
+  sharedRoutes('/api/shared/:token', async (c) => {
     const s = await shared(c);
     if (s instanceof Response) return s;
-    try {
-      const d = await s.dashboards.get(s.opened.slug, 'published');
-      const region = await s.dashboards.regionOf(d.doc);
-      await countShareUse(db, s.opened.link.id);
-      const doc = d.doc;
-      return c.json({
-        title: doc.title,
-        description: doc.description ?? '',
-        version: { number: d.version.number, saved_at: d.version.saved_at },
-        team: s.opened.who.teamName,
-        // Only what drawing and filtering need: not which datasets or parameters are behind it.
-        doc: {
-          title: doc.title,
-          ...(doc.description ? { description: doc.description } : {}),
-          ...(doc.filters ? { filters: doc.filters } : {}),
-          ...(doc.tabs ? { tabs: doc.tabs } : {}),
-          ...(doc.look ? { look: doc.look } : {}),
-          data: Object.fromEntries(Object.entries(doc.data ?? {}).map(([k, v]) => [k, { label: v.label ?? k }])),
-          drill: Object.fromEntries(Object.entries(doc.drill ?? {}).map(([k, v]) => [k, { label: v.label ?? k, inputs: v.inputs }])),
-          html: doc.html,
-        },
-        frame_html: numberNodes(doc.html),
-        frame_plugins: await s.dashboards.pluginScripts(),
-        locale: region.locale,
-        currency: region.currency,
-      });
-    } catch (err) {
-      return sharedFail(c, err);
-    }
+    return { slug: s.opened.slug, dashboards: s.dashboards, team: s.opened.who.teamName, opened: () => countShareUse(db, s.opened.link.id) };
   });
 
   app.post('/api/shared/:token/unlock', async (c) => {
@@ -634,60 +714,60 @@ export function apiRoutes(root: Hono, services: McpServices, options: ApiOptions
     }
   });
 
-  app.get('/api/shared/:token/data', async (c) => {
-    const s = await shared(c);
-    if (s instanceof Response) return s;
-    const q = dataQuery(c);
+  // ---- other teams: a dashboard shared with its data, or as a template ----
+
+  /** What other teams share with the team the person is working in. */
+  app.get('/api/team-shares', async (c) => {
+    const ctx = withTeam(c);
+    if (ctx.error) return ctx.error;
     try {
-      const result = await s.dashboards.data(s.opened.slug, 'published', q.values, c.req.raw.signal, { tab: q.tab });
-      for (const [source, value] of Object.entries(result.data)) if ('error' in value) result.data[source] = { error: UNAVAILABLE };
-      return c.json(result);
+      return c.json({ shares: await new TeamShares(services, ctx.session.principal!).received() });
     } catch (err) {
-      return sharedFail(c, err);
+      return fail(c, err);
     }
   });
 
-  app.get('/api/shared/:token/csv/:source', async (c) => {
-    const s = await shared(c);
-    if (s instanceof Response) return s;
-    const q = dataQuery(c);
+  // A dashboard another team shared with its data, for the members of the team it was shared with.
+  sharedRoutes('/api/team-shares/:id', async (c) => {
+    const ctx = withTeam(c);
+    if (ctx.error) return ctx.error;
     try {
-      const r = await s.dashboards.sourceRows(s.opened.slug, 'published', q.values, c.req.param('source'), c.req.raw.signal);
-      const { locale } = await s.dashboards.regionOf({});
-      return csvResponse(c, csvFileName(s.opened.slug, r.label, new Date().toISOString().slice(0, 10)), r.columns, r.rows, r.truncated, locale);
+      const opened = await new TeamShares(services, ctx.session.principal!).open(c.req.param('id') ?? '');
+      c.header('cache-control', 'no-store');
+      return opened;
     } catch (err) {
-      return sharedFail(c, err);
+      return fail(c, err);
     }
   });
 
-  app.get('/api/shared/:token/drill/:drill', async (c) => {
-    const s = await shared(c);
-    if (s instanceof Response) return s;
-    const q = dataQuery(c);
+  app.get('/api/dashboards/:name/teams', async (c) => {
+    const ctx = withTeam(c);
+    if (ctx.error) return ctx.error;
     try {
-      const r = await s.dashboards.drill(s.opened.slug, 'published', q.values, c.req.param('drill'), q.inputs, c.req.raw.signal);
-      return c.json({
-        label: r.label,
-        columns: r.columns.map(({ name, type }) => ({ name, type, title: r.headers[name] ?? name })),
-        rows: r.rows,
-        truncated: r.truncated,
-      });
+      return c.json(await new TeamShares(services, ctx.session.principal!).forDashboard(c.req.param('name')));
     } catch (err) {
-      return sharedFail(c, err);
+      return fail(c, err);
     }
   });
 
-  app.get('/api/shared/:token/drill/:drill/csv', async (c) => {
-    const s = await shared(c);
-    if (s instanceof Response) return s;
-    const q = dataQuery(c);
+  app.post('/api/dashboards/:name/teams', async (c) => {
+    const ctx = withTeam(c);
+    if (ctx.error) return ctx.error;
     try {
-      const r = await s.dashboards.drill(s.opened.slug, 'published', q.values, c.req.param('drill'), q.inputs, c.req.raw.signal, { limit: 5_000 });
-      const columns = r.columns.map((col) => ({ name: r.headers[col.name] ?? col.name }));
-      const { locale } = await s.dashboards.regionOf({});
-      return csvResponse(c, csvFileName(s.opened.slug, r.label, new Date().toISOString().slice(0, 10)), columns, r.rows, r.truncated, locale);
+      const b = await body(c);
+      return c.json(await new TeamShares(services, ctx.session.principal!).share(c.req.param('name'), { team: b['team'], mode: b['mode'] }));
     } catch (err) {
-      return sharedFail(c, err);
+      return fail(c, err);
+    }
+  });
+
+  app.delete('/api/dashboards/:name/teams/:org/:team', async (c) => {
+    const ctx = withTeam(c);
+    if (ctx.error) return ctx.error;
+    try {
+      return c.json(await new TeamShares(services, ctx.session.principal!).unshare(c.req.param('name'), `${c.req.param('org')}/${c.req.param('team')}`));
+    } catch (err) {
+      return fail(c, err);
     }
   });
 
