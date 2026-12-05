@@ -1,20 +1,32 @@
 /**
- * The small part of Markdown the assistant writes: paragraphs, headings,
- * lists (nested, numbered from any number) and tables. The result is a tree
- * that the web app draws as elements, never as HTML.
+ * The part of Markdown the assistant writes and team guides use: paragraphs,
+ * headings of six levels, lists (nested, numbered from any number), tables,
+ * fenced code blocks, block quotes, horizontal rules, emphasis, inline code
+ * and links. The result is a tree that the web app draws as elements, never
+ * as HTML. Each block knows the line it starts on, so a page can go to a line.
  */
 
 export type Align = 'left' | 'right' | 'center' | null;
 
 export type MdBlock =
-  | { kind: 'paragraph'; lines: string[] }
-  | { kind: 'heading'; text: string }
-  | { kind: 'list'; ordered: boolean; start: number; items: MdItem[] }
-  | { kind: 'table'; head: string[]; align: Align[]; rows: string[][] };
+  | { kind: 'paragraph'; lines: string[]; line: number }
+  | { kind: 'heading'; level: number; text: string; line: number }
+  | { kind: 'list'; ordered: boolean; start: number; items: MdItem[]; line: number }
+  | { kind: 'table'; head: string[]; align: Align[]; rows: string[][]; line: number }
+  /** line is the opening fence's; the code starts on the next one. lang is the first word after the fence, or ''. */
+  | { kind: 'code'; lang: string; text: string; line: number }
+  | { kind: 'quote'; blocks: MdBlock[]; line: number }
+  | { kind: 'rule'; line: number };
 
 export interface MdItem {
   text: string;
   children: MdBlock[];
+  line: number;
+}
+
+export interface MdOptions {
+  /** A YAML header between --- lines at the very top is a code block, not a rule and a paragraph. */
+  frontMatter?: boolean;
 }
 
 const ITEM = /^(\s*)([-*+]|\d+[.)])\s+(.*)$/;
@@ -23,19 +35,64 @@ const ITEM = /^(\s*)([-*+]|\d+[.)])\s+(.*)$/;
  * linear in the length of the line: no two quantifiers can match the same
  * characters. Whatever would need that is done with a loop instead.
  */
-const HEADING_START = /^\s{0,3}#{1,6}[ \t]+(.*)$/;
+const HEADING_START = /^\s{0,3}(#{1,6})[ \t]+(.*)$/;
 const RULE_CELL = /^:?-{2,}:?$/;
 
-/** The text of a heading line ("## Title ##" gives "Title"), or null when the line is not a heading. */
-function headingText(line: string): string | null {
+/** A heading line's level and text ("## Title ##" gives 2 and "Title"), or null when the line is not a heading. */
+function headingOf(line: string): { level: number; text: string } | null {
   const m = HEADING_START.exec(line);
   if (!m) return null;
-  let text = m[1]!.trimEnd();
+  let text = m[2]!.trimEnd();
   // A closing run of # goes when a space comes before it (or it is all there is).
   let end = text.length;
   while (end > 0 && text[end - 1] === '#') end--;
   if (end < text.length && (end === 0 || text[end - 1] === ' ' || text[end - 1] === '\t')) text = text.slice(0, end).trimEnd();
-  return text;
+  return { level: m[1]!.length, text };
+}
+
+/** Up to three spaces, then three or more ` or ~: the start of a fenced code block, with the word after it. */
+function fenceOf(line: string): { mark: string; size: number; lang: string } | null {
+  let at = 0;
+  while (at < 3 && line[at] === ' ') at++;
+  const mark = line[at];
+  if (mark !== '`' && mark !== '~') return null;
+  let end = at;
+  while (line[end] === mark) end++;
+  if (end - at < 3) return null;
+  const info = line.slice(end).trim();
+  // A backtick fence's words never hold a backtick (that line is inline code).
+  if (mark === '`' && info.includes('`')) return null;
+  return { mark, size: end - at, lang: info.split(/\s/)[0] ?? '' };
+}
+
+/** Whether a line closes a fence: the same mark, at least as many, and nothing after them. */
+function closesFence(line: string, fence: { mark: string; size: number }): boolean {
+  const s = line.trim();
+  if (s.length < fence.size || line.length - line.trimStart().length > 3) return false;
+  for (const ch of s) if (ch !== fence.mark) return false;
+  return true;
+}
+
+/** Three or more -, * or _ (the same one), maybe with spaces between: a horizontal rule. */
+function isRule(line: string): boolean {
+  const s = line.trim();
+  const mark = s[0];
+  if (mark !== '-' && mark !== '*' && mark !== '_') return false;
+  let count = 0;
+  for (const ch of s) {
+    if (ch === mark) count++;
+    else if (ch !== ' ' && ch !== '\t') return false;
+  }
+  return count >= 3;
+}
+
+/** A line of a block quote: up to three spaces, then ">". */
+const isQuote = (line: string) => line.trimStart().startsWith('>') && line.length - line.trimStart().length <= 3;
+
+/** A quote line without its ">" and the one space after it. */
+function unquote(line: string): string {
+  const s = line.trimStart().slice(1);
+  return s.startsWith(' ') ? s.slice(1) : s;
 }
 
 /** The line under a table's head: cells of dashes, each maybe with a colon at either end. */
@@ -86,16 +143,53 @@ function numericAlign(align: Align[], rows: string[][]): Align[] {
 
 const indentOf = (line: string) => (/^\s*/.exec(line)?.[0] ?? '').replace(/\t/g, '    ').length;
 
-export function parseMarkdown(text: string): MdBlock[] {
+/** Removes up to n columns of indentation (a tab counts four): a fenced block inside a list item keeps its own. */
+function dedent(line: string, n: number): string {
+  let at = 0;
+  let width = 0;
+  while (at < line.length && width < n && (line[at] === ' ' || line[at] === '\t')) width += line[at++] === '\t' ? 4 : 1;
+  return line.slice(at);
+}
+
+/** Whether a line starts a block of its own, ending the paragraph before it. */
+function startsBlock(line: string): boolean {
+  return Boolean(ITEM.exec(line)) || headingOf(line) !== null || line.trim().startsWith('|') || fenceOf(line) !== null || isQuote(line) || isRule(line);
+}
+
+export function parseMarkdown(text: string, options: MdOptions = {}): MdBlock[] {
   const lines = text.replace(/\r\n?/g, '\n').split('\n');
+  if (options.frontMatter && lines[0]?.trim() === '---') {
+    const close = lines.findIndex((l, j) => j > 0 && l.trim() === '---');
+    if (close > 0) {
+      const header: MdBlock = { kind: 'code', lang: 'yaml', text: lines.slice(1, close).join('\n'), line: 1 };
+      return [header, ...parseLines(lines.slice(close + 1), close + 1)];
+    }
+  }
+  return parseLines(lines, 0);
+}
+
+/** The blocks of some lines; offset is the number of lines before the first one, so each block knows its line. */
+function parseLines(lines: string[], offset: number): MdBlock[] {
   const blocks: MdBlock[] = [];
   let i = 0;
+  const lineNo = (index: number) => index + 1 + offset;
+
+  /** Reads a fenced code block from its opening line at i; its lines lose up to indent spaces. Unclosed, it runs to the end. */
+  const readFence = (indent: number): Extract<MdBlock, { kind: 'code' }> => {
+    const fence = fenceOf(dedent(lines[i]!, indent))!;
+    const start = i;
+    const code: string[] = [];
+    i++;
+    while (i < lines.length && !closesFence(dedent(lines[i]!, indent), fence)) code.push(dedent(lines[i++]!, indent));
+    if (i < lines.length) i++;
+    return { kind: 'code', lang: fence.lang, text: code.join('\n'), line: lineNo(start) };
+  };
 
   /** Reads a list starting at line i whose items are indented `indent` spaces. */
   const readList = (indent: number): Extract<MdBlock, { kind: 'list' }> => {
     const first = ITEM.exec(lines[i]!)!;
     const ordered = /\d/.test(first[2]!);
-    const list: Extract<MdBlock, { kind: 'list' }> = { kind: 'list', ordered, start: ordered ? parseInt(first[2]!, 10) : 1, items: [] };
+    const list: Extract<MdBlock, { kind: 'list' }> = { kind: 'list', ordered, start: ordered ? parseInt(first[2]!, 10) : 1, items: [], line: lineNo(i) };
     while (i < lines.length) {
       const line = lines[i]!;
       if (!line.trim()) {
@@ -114,13 +208,14 @@ export function parseMarkdown(text: string): MdBlock[] {
       const lineIndent = indentOf(line);
       if (m && lineIndent === indent) {
         if (/\d/.test(m[2]!) !== ordered) break;
-        list.items.push({ text: m[3]!, children: [] });
+        list.items.push({ text: m[3]!, children: [], line: lineNo(i) });
         i++;
         continue;
       }
       const item = list.items.at(-1);
       if (!item || lineIndent <= indent) break;
       if (m) item.children.push(readList(lineIndent));
+      else if (fenceOf(line.trimStart())) item.children.push(readFence(lineIndent));
       else {
         item.text += `\n${line.trim()}`;
         i++;
@@ -135,27 +230,46 @@ export function parseMarkdown(text: string): MdBlock[] {
       i++;
       continue;
     }
-    const heading = headingText(line);
+    const heading = headingOf(line);
     if (heading !== null) {
-      blocks.push({ kind: 'heading', text: heading });
+      blocks.push({ kind: 'heading', level: heading.level, text: heading.text, line: lineNo(i) });
+      i++;
+      continue;
+    }
+    if (fenceOf(line)) {
+      blocks.push(readFence(indentOf(line)));
+      continue;
+    }
+    if (isQuote(line)) {
+      const start = i;
+      const inner: string[] = [];
+      while (i < lines.length && isQuote(lines[i]!)) inner.push(unquote(lines[i++]!));
+      blocks.push({ kind: 'quote', blocks: parseLines(inner, start + offset), line: lineNo(start) });
+      continue;
+    }
+    // Before lists: "- - -" and "* * *" are rules, not items.
+    if (isRule(line)) {
+      blocks.push({ kind: 'rule', line: lineNo(i) });
       i++;
       continue;
     }
     if (line.trim().startsWith('|') && isTableRule(lines[i + 1] ?? '')) {
+      const start = i;
       const head = cells(line);
       const align = cells(lines[i + 1]!).map(alignOf);
       const rows: string[][] = [];
       i += 2;
       while (i < lines.length && lines[i]!.trim().startsWith('|')) rows.push(cells(lines[i++]!));
-      blocks.push({ kind: 'table', head, align: numericAlign(align, rows), rows });
+      blocks.push({ kind: 'table', head, align: numericAlign(align, rows), rows, line: lineNo(start) });
       continue;
     }
     if (ITEM.exec(line)) {
       blocks.push(readList(indentOf(line)));
       continue;
     }
+    const start = i;
     const para: string[] = [];
-    while (i < lines.length && lines[i]!.trim() && !ITEM.exec(lines[i]!) && headingText(lines[i]!) === null && !lines[i]!.trim().startsWith('|')) {
+    while (i < lines.length && lines[i]!.trim() && !startsBlock(lines[i]!)) {
       para.push(lines[i]!.trim());
       i++;
     }
@@ -164,26 +278,57 @@ export function parseMarkdown(text: string): MdBlock[] {
       para.push(line.trim());
       i++;
     }
-    blocks.push({ kind: 'paragraph', lines: para });
+    blocks.push({ kind: 'paragraph', lines: para, line: lineNo(start) });
   }
   return blocks;
 }
 
-export type MdSpan = { kind: 'text' | 'strong' | 'em' | 'code'; text: string };
+export type MdSpan =
+  | { kind: 'text' | 'strong' | 'em' | 'code'; text: string }
+  /** [text](href), or ![text](href) for a picture, which is never loaded: only linked to. */
+  | { kind: 'link'; text: string; href: string; image?: boolean };
 
-/** Bold, italic and inline code inside a line. */
+/*
+ * Inline marks, earliest first. A link's text holds no brackets and its address
+ * no parentheses or spaces, so each part stops at the first character that
+ * could start the next match: the scan stays linear.
+ */
+const INLINE = /(\*\*[^*\n]+?\*\*|__[^_\n]+?__|`[^`\n]+`|!?\[[^[\]\n]+\]\([^()\s]+\)|\*(?![\s*])[^*\n]+?(?<!\s)\*|(?<![\w])_(?!\s)[^_\n]+?(?<!\s)_(?![\w]))/g;
+
+/** Bold, italic, inline code and links inside a line. */
 export function parseInline(text: string): MdSpan[] {
   const out: MdSpan[] = [];
-  const re = /(\*\*[^*\n]+?\*\*|__[^_\n]+?__|`[^`\n]+`|\*(?![\s*])[^*\n]+?(?<!\s)\*|(?<![\w])_(?!\s)[^_\n]+?(?<!\s)_(?![\w]))/g;
   let last = 0;
-  for (const m of text.matchAll(re)) {
+  for (const m of text.matchAll(INLINE)) {
     const token = m[0];
     if (m.index > last) out.push({ kind: 'text', text: text.slice(last, m.index) });
     if (token.startsWith('**') || token.startsWith('__')) out.push({ kind: 'strong', text: token.slice(2, -2) });
     else if (token.startsWith('`')) out.push({ kind: 'code', text: token.slice(1, -1) });
-    else out.push({ kind: 'em', text: token.slice(1, -1) });
+    else if (token.startsWith('[') || token.startsWith('![')) {
+      const image = token.startsWith('!');
+      const close = token.indexOf('](');
+      out.push({ kind: 'link', text: token.slice(image ? 2 : 1, close), href: token.slice(close + 2, -1), ...(image ? { image } : {}) });
+    } else out.push({ kind: 'em', text: token.slice(1, -1) });
     last = m.index + token.length;
   }
   if (last < text.length) out.push({ kind: 'text', text: text.slice(last) });
   return out;
+}
+
+/** A link's address when it is a web page (http or https), to open in a new tab; null for anything else (javascript:, data:, mailto:…). */
+export function webAddress(href: string): string | null {
+  if (!/^https?:\/\//i.test(href)) return null;
+  try {
+    const url = new URL(href);
+    return url.protocol === 'http:' || url.protocol === 'https:' ? url.href : null;
+  } catch {
+    return null;
+  }
+}
+
+/** A span's words without its marks: what an outline or a search shows of a heading. */
+export function plainText(text: string): string {
+  return parseInline(text)
+    .map((s) => s.text)
+    .join('');
 }

@@ -7,7 +7,7 @@ import { noticeText } from '../notices';
 import { Link, useNavigate } from '../router';
 import { hueStyle } from '../shell';
 import { useTabActive, useTabBusy, useTabTitle } from '../tabs';
-import { parseInline, parseMarkdown, type MdBlock } from '../markdown';
+import { parseInline, parseMarkdown, webAddress, type MdBlock } from '../markdown';
 import { ArrowUp, Check, ChevronRight, Eye, History, Plus, ScanSearch, Sparkles, Square, TriangleAlert, X } from 'lucide-react';
 import { ErrorText, formatUsd, Icon, Popover } from '../ui';
 
@@ -101,6 +101,17 @@ function Inline({ text }: { text: string }) {
         if (span.kind === 'strong') return <strong key={i}>{span.text}</strong>;
         if (span.kind === 'em') return <em key={i}>{span.text}</em>;
         if (span.kind === 'code') return <code key={i}>{span.text}</code>;
+        if (span.kind === 'link') {
+          // Only a web page opens, in a new tab; any other address (javascript:, data:…) is just its words.
+          const href = webAddress(span.href);
+          return href ? (
+            <a key={i} href={href} target="_blank" rel="noopener noreferrer">
+              {span.text}
+            </a>
+          ) : (
+            <Fragment key={i}>{span.text}</Fragment>
+          );
+        }
         return <Fragment key={i}>{span.text}</Fragment>;
       })}
     </>
@@ -183,6 +194,20 @@ function Blocks({ blocks }: { blocks: MdBlock[] }) {
                 </table>
               </div>
             );
+          case 'code':
+            return (
+              <pre key={i} className="chat-code">
+                <code>{b.text}</code>
+              </pre>
+            );
+          case 'quote':
+            return (
+              <blockquote key={i} className="chat-quote">
+                <Blocks blocks={b.blocks} />
+              </blockquote>
+            );
+          case 'rule':
+            return <hr key={i} className="chat-rule" />;
         }
       })}
     </>

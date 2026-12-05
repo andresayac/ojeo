@@ -55,12 +55,12 @@ describe('markdown in the assistant panel', () => {
 
   it('starts a numbered list where the text starts it, and reads headings', () => {
     const blocks = parseMarkdown('## Resumen\n\n3. Tercero\n4. Cuarto');
-    expect(blocks[0]).toEqual({ kind: 'heading', text: 'Resumen' });
+    expect(blocks[0]).toEqual({ kind: 'heading', level: 2, text: 'Resumen', line: 1 });
     expect(blocks[1]).toMatchObject({ kind: 'list', ordered: true, start: 3 });
   });
 
   it('keeps a line that only looks like a table as text', () => {
-    expect(parseMarkdown('| not a table')).toEqual([{ kind: 'paragraph', lines: ['| not a table'] }]);
+    expect(parseMarkdown('| not a table')).toEqual([{ kind: 'paragraph', lines: ['| not a table'], line: 1 }]);
   });
 
   it('reads bold, italic and code, and leaves the rest as plain text', () => {

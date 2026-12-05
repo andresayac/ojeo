@@ -468,6 +468,11 @@ svg.lucide.chat-mark { width: 14px; height: 14px; }
 .chat-table th, .chat-table td { padding: 5px 10px 5px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
 .chat-table th { font-weight: 600; color: var(--muted); white-space: nowrap; }
 .chat-table .num { white-space: nowrap; }
+.chat-text pre.chat-code { margin: 0 0 8px; padding: 8px 10px; overflow-x: auto; background: var(--sunken); border-radius: var(--radius-md); font-size: 12px; line-height: 1.5; }
+.chat-text pre.chat-code code { padding: 0; background: none; }
+.chat-quote { margin: 0 0 6px; padding-left: 10px; border-left: 2px solid var(--line); color: var(--muted); }
+.chat-rule { margin: 10px 0; border: 0; border-top: 1px solid var(--line); }
+.chat-text a { color: var(--accent); text-underline-offset: 2px; }
 
 /* Selecting part of the dashboard */
 .sel-card { flex: 0 1 auto; max-height: 55%; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; padding: 12px 14px; background: var(--surface); border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--line)); border-radius: var(--radius-lg); }
