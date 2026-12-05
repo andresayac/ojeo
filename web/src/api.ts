@@ -413,11 +413,49 @@ export interface DashboardAccess {
   members: { email: string; name: string; role: Role; owner: boolean; in_area: boolean; grant: 'view' | 'edit' | null; sees: boolean; edits: boolean }[];
 }
 
-/** How often a delivery goes out: every day, Monday to Friday, one day a week or one day a month. */
-export type Frequency = 'daily' | 'weekdays' | 'weekly' | 'monthly';
+/** How often a delivery goes out: every day, Monday to Friday, one day a week or one day a month; an alert may be checked every hour. */
+export type Frequency = 'hourly' | 'daily' | 'weekdays' | 'weekly' | 'monthly';
 
 /** Why a delivery's last run failed. */
-export type ScheduleError = 'owner_left' | 'no_access' | 'unpublished' | 'no_recipients' | 'send_failed' | 'data_failed' | 'pdf_failed';
+export type ScheduleError = 'owner_left' | 'no_access' | 'unpublished' | 'no_recipients' | 'send_failed' | 'data_failed' | 'pdf_failed' | 'figure_failed';
+
+export type Aggregate = 'sum' | 'avg' | 'min' | 'max' | 'count' | 'first' | 'last';
+export type AlertOperator = 'above' | 'at_least' | 'below' | 'at_most' | 'equals' | 'not_equals';
+
+/** A figure an alert watches: an aggregate of a column (none: the rows, counted) of one of the dashboard's sources. */
+export interface FigureRef {
+  source: string;
+  column: string | null;
+  aggregate: Aggregate;
+  /** The page's label, for one of its key figures. */
+  label: string | null;
+  /** Its format on the page, such as money:EUR. */
+  format: string | null;
+  /** Rows in the order of this column first (a trend's x). */
+  order: string | null;
+}
+
+/** What makes a delivery an alert: a figure against a threshold, or two figures that should match (a reconciliation check). */
+export type AlertCondition =
+  | { kind: 'threshold'; figure: FigureRef; op: AlertOperator; value: number; repeat: boolean; recovery: boolean }
+  | { kind: 'match'; figure: FigureRef; other: FigureRef; tolerance: number; unit: 'percent' | 'absolute'; repeat: boolean; recovery: boolean };
+
+/** A figure as a check read it; problem says why it has no value. */
+export interface FigureValue {
+  label: string | null;
+  value: number | null;
+  text: string;
+  problem: 'source_failed' | 'no_column' | 'no_value' | null;
+  missing?: string;
+}
+
+/** A condition checked against the data: whether it holds (null: it could not be told), the figures, the threshold as they show it. */
+export interface AlertCheck {
+  values: FigureValue[];
+  holds: boolean | null;
+  difference: { text: string; percent: string | null } | null;
+  limit: string;
+}
 
 /** A scheduled delivery of a dashboard by email. */
 export interface Schedule {
@@ -442,8 +480,13 @@ export interface Schedule {
   can_change: boolean;
   next_run_at: string | null;
   last_run_at: string | null;
-  last_status: 'sent' | 'failed' | null;
+  /** checked: an alert was checked and nothing called for an email. */
+  last_status: 'sent' | 'failed' | 'checked' | null;
   last_error: ScheduleError | null;
+  /** Null for a plain delivery. */
+  condition: AlertCondition | null;
+  /** An alert's state: what its last check found (null: not checked yet), since when, and when it last went out. */
+  alert: { state: 'ok' | 'firing' | null; since: string | null; check: AlertCheck | null; sent_at: string | null } | null;
 }
 
 /** A dashboard's deliveries and what scheduling one needs. */
@@ -462,6 +505,10 @@ export interface DashboardSchedules {
   presets: string[];
   /** Email domains outside the team a delivery may go to, as the organization approves them; none: members only. */
   outside_domains: string[];
+  /** The page's key figures, which an alert can watch. */
+  figures: FigureRef[];
+  /** Its data sources, for an alert on another figure. */
+  sources: { name: string; label: string }[];
   schedules: Schedule[];
 }
 
@@ -474,6 +521,7 @@ export interface ScheduleInput {
   recipients: string[];
   attach_csv: boolean;
   attach_pdf: boolean;
+  condition: AlertCondition | null;
 }
 
 /** A dashboard's versions, newest first, and what each changed. */
@@ -1264,7 +1312,10 @@ export const api = {
   deleteSchedule: (id: string) => request<{ ok: true }>('DELETE', `/api/schedules/${encodeURIComponent(id)}`),
   /** Sends a delivery now to the person asking only. */
   /** pdf_failed: the test went without the PDF, which could not be made. */
-  testSchedule: (id: string) => request<{ sent: true; to: string; pdf_failed?: true }>('POST', `/api/schedules/${encodeURIComponent(id)}/test`),
+  testSchedule: (id: string) => request<{ sent: true; to: string; pdf_failed?: true; holds?: boolean | null }>('POST', `/api/schedules/${encodeURIComponent(id)}/test`),
+  /** While an alert is set: the columns of the sources it may read (null: could not be read), and its condition checked now. */
+  checkAlert: (name: string, input: { filters: Record<string, string | string[]>; sources: string[]; condition: AlertCondition | null }, signal?: AbortSignal) =>
+    request<{ columns: Record<string, string[] | null>; check: AlertCheck | null }>('POST', `/api/dashboards/${encodeURIComponent(name)}/schedules/check`, input, { signal }),
   tokens: () =>
     request<{ tokens: { prefix: string; name: string; created_at: string; last_used_at: string | null }[] }>('GET', '/api/tokens'),
   createToken: (name: string) => request<{ token: string; prefix: string; mcp_url: string }>('POST', '/api/tokens', { name }),

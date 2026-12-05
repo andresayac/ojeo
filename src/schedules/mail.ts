@@ -1,5 +1,6 @@
 import type { MailAttachment, MailLocale, MailMessage } from '../mail.js';
-import type { DatePreset, DateRange } from '../shared/template.js';
+import type { Aggregate, DatePreset, DateRange } from '../shared/template.js';
+import type { AlertCondition, Check, FigureRef, FigureValue, Operator } from './alerts.js';
 import type { Figure } from './figures.js';
 import type { When } from './when.js';
 
@@ -13,7 +14,20 @@ import type { When } from './when.js';
  * People outside the team cannot open the dashboard, so their email has no
  * button: what it shows is all they get. Every email has a link to stop
  * receiving it, also in the headers mail programs use for "Unsubscribe".
+ *
+ * An alert's email starts with its condition: that it holds (with the
+ * warning sign), that it no longer does, or, in a test, how it stands now,
+ * with the figures it read.
  */
+
+/** What an alert's email says about its condition. quiet and unknown are for tests: it does not hold, or could not be checked. */
+export interface AlertMail {
+  event: 'firing' | 'resolved' | 'quiet' | 'unknown';
+  condition: AlertCondition;
+  check: Check;
+  /** The names of the dashboard's data sources, for figures without a label. */
+  sources: Record<string, string>;
+}
 
 export interface Delivery {
   to: string;
@@ -37,6 +51,8 @@ export interface Delivery {
   outside?: boolean | undefined;
   /** The person's link to stop receiving it; none for a test. */
   stopUrl?: string | null | undefined;
+  /** It is an alert's. */
+  alert?: AlertMail | null | undefined;
 }
 
 type Lang = 'en' | 'es';
@@ -66,6 +82,22 @@ const TEXT = {
     stop: 'Stop receiving it',
     test: 'This is a test you asked for: the scheduled delivery goes to the people chosen, at its time.',
     testSubject: 'Test',
+    alert: {
+      ops: { above: 'is above', at_least: 'is at or above', below: 'is below', at_most: 'is at or below', equals: 'is', not_equals: 'is not' } as Record<Operator, string>,
+      aggs: { sum: 'Sum', avg: 'Average', min: 'Minimum', max: 'Maximum', count: 'Count', first: 'First', last: 'Last' } as Record<Aggregate, string>,
+      figure: (agg: string, column: string, source: string) => `${agg} of ${column} (${source})`,
+      rows: (source: string) => `Rows (${source})`,
+      noMatch: (a: string, b: string) => `${a} and ${b} do not match`,
+      resolved: 'Resolved',
+      difference: 'Difference',
+      allowed: 'allowed',
+      quiet: 'Right now this does not hold:',
+      unknown: 'It could not be checked now:',
+      problem: { source_failed: 'its data could not be read', no_column: (c: string) => `its data has no column "${c}"`, no_value: 'nothing to work it out from' },
+      why: (who: string, team: string, when: string) => `Checked ${when}, because ${who} set this alert in ${team}. To change it, open the dashboard and go to Share.`,
+      whyOutside: (who: string, team: string, when: string) => `Checked ${when}, because ${who} (${team}) added you to this alert.`,
+      test: 'This is a test you asked for: the alert goes to the people chosen when its condition starts to hold.',
+    },
   },
   es: {
     asOf: 'Datos a',
@@ -85,6 +117,22 @@ const TEXT = {
     stop: 'Dejar de recibirlo',
     test: 'Es una prueba que pediste: el envío programado llega a las personas elegidas, a su hora.',
     testSubject: 'Prueba',
+    alert: {
+      ops: { above: 'supera', at_least: 'llega a', below: 'está por debajo de', at_most: 'no pasa de', equals: 'es', not_equals: 'no es' } as Record<Operator, string>,
+      aggs: { sum: 'Suma', avg: 'Media', min: 'Mínimo', max: 'Máximo', count: 'Recuento', first: 'Primero', last: 'Último' } as Record<Aggregate, string>,
+      figure: (agg: string, column: string, source: string) => `${agg} de ${column} (${source})`,
+      rows: (source: string) => `Filas (${source})`,
+      noMatch: (a: string, b: string) => `${a} y ${b} no cuadran`,
+      resolved: 'Resuelta',
+      difference: 'Diferencia',
+      allowed: 'permitida',
+      quiet: 'Ahora mismo no se cumple:',
+      unknown: 'No se pudo comprobar ahora:',
+      problem: { source_failed: 'sus datos no se pudieron leer', no_column: (c: string) => `sus datos no tienen la columna «${c}»`, no_value: 'no hay de qué calcularla' },
+      why: (who: string, team: string, when: string) => `Se comprueba ${when}, porque ${who} creó esta alerta en ${team}. Para cambiarla, abre el tablero y ve a Compartir.`,
+      whyOutside: (who: string, team: string, when: string) => `Se comprueba ${when}, porque ${who} (${team}) te añadió a esta alerta.`,
+      test: 'Es una prueba que pediste: la alerta llega a las personas elegidas cuando su condición empieza a cumplirse.',
+    },
   },
 } as const;
 
@@ -101,7 +149,9 @@ export function describeWhen(when: When, timeZone: string, l: MailLocale): strin
   const lang = langOf(l);
   const day = when.weekday ? weekdayName(when.weekday, lang === 'es' ? 'es' : 'en') : '';
   let text: string;
-  if (lang === 'es') {
+  if (when.frequency === 'hourly') {
+    text = lang === 'es' ? 'Cada hora' : 'Every hour';
+  } else if (lang === 'es') {
     text =
       when.frequency === 'daily'
         ? `Todos los días a las ${at}`
@@ -171,16 +221,70 @@ const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replac
 
 const TONE = { good: '#047857', bad: '#b45309', flat: '#6b7280' } as const;
 
+/** A figure's name: its label on the page, or what it adds up and from where. */
+export function figureName(ref: FigureRef, sources: Record<string, string>, l: MailLocale): string {
+  if (ref.label) return ref.label;
+  const A = TEXT[langOf(l)].alert;
+  const source = sources[ref.source] ?? ref.source;
+  return ref.column ? A.figure(A.aggs[ref.aggregate], ref.column, source) : A.rows(source);
+}
+
+/** "Sales is below 100", "Orders and Invoices do not match". */
+export function conditionSentence(a: Pick<AlertMail, 'condition' | 'check' | 'sources'>, l: MailLocale): string {
+  const A = TEXT[langOf(l)].alert;
+  const c = a.condition;
+  if (c.kind === 'match') return A.noMatch(figureName(c.figure, a.sources, l), figureName(c.other, a.sources, l));
+  return `${figureName(c.figure, a.sources, l)} ${A.ops[c.op]} ${a.check.limit}`;
+}
+
+/** The figures an alert read, one line each, and for a match how far apart they are. */
+function alertLines(a: AlertMail, l: MailLocale): string[] {
+  const A = TEXT[langOf(l)].alert;
+  const shown = (v: FigureValue) =>
+    v.problem === null ? v.text : v.problem === 'no_column' ? A.problem.no_column(v.missing ?? '') : A.problem[v.problem];
+  const refs = a.condition.kind === 'match' ? [a.condition.figure, a.condition.other] : [a.condition.figure];
+  const lines = a.check.values.map((v, i) => `${figureName(refs[i]!, a.sources, l)}: ${shown(v)}`);
+  const d = a.check.difference;
+  if (d) lines.push(`${A.difference}: ${d.text}${d.percent ? ` (${d.percent})` : ''} · ${A.allowed}: ${a.check.limit}`);
+  return lines;
+}
+
+const BANNER = {
+  firing: { color: '#92400e', background: '#fffbeb', border: '#fcd34d' },
+  resolved: { color: '#065f46', background: '#ecfdf5', border: '#6ee7b7' },
+  quiet: { color: '#374151', background: '#f9fafb', border: '#e5e7eb' },
+  unknown: { color: '#374151', background: '#f9fafb', border: '#e5e7eb' },
+} as const;
+
+/** The first line of an alert's email: what happened to its condition. */
+function alertHeading(a: AlertMail, l: MailLocale): string {
+  const A = TEXT[langOf(l)].alert;
+  const sentence = conditionSentence(a, l);
+  if (a.event === 'firing') return `⚠ ${sentence}`;
+  if (a.event === 'resolved') return `✓ ${A.resolved}: ${sentence}`;
+  return `${a.event === 'quiet' ? A.quiet : A.unknown} ${sentence}`;
+}
+
+const lowerFirst = (s: string) => s.charAt(0).toLowerCase() + s.slice(1);
+
 export function deliveryMail(d: Delivery, l: MailLocale): MailMessage {
   const lang = langOf(l);
   const T = TEXT[lang];
   const periods = d.periods.map((p) => (d.periods.length > 1 ? `${p.label}: ` : '') + periodText(p, l));
-  const subject = `${d.test ? `[${T.testSubject}] ` : ''}${d.title}${d.periods[0] ? ` · ${PRESETS[lang][d.periods[0].preset] ?? d.periods[0].preset}` : ''}`;
+  const alert = d.alert ?? null;
+  const subject = `${d.test ? `[${T.testSubject}] ` : ''}${
+    alert
+      ? `${alert.event === 'firing' || alert.event === 'resolved' ? alertHeading(alert, l) : conditionSentence(alert, l)} · ${d.title}`
+      : `${d.title}${d.periods[0] ? ` · ${PRESETS[lang][d.periods[0].preset] ?? d.periods[0].preset}` : ''}`
+  }`;
   const asOf = `${T.asOf} ${moment(d.loadedAt, l, d.timeZone)}`;
   const shown = (f: Figure) => (f.failed ? T.failed : f.mixed ? T.mixed : f.value);
   const changeText = (f: Figure) => (f.change ? `${f.change.text}${f.change.tone === 'good' ? ' ✓' : f.change.tone === 'bad' ? ' ⚠' : ''} ${f.change.against === 'first' ? T.first : T.previous}` : '');
   const when = describeWhen(d.when, d.timeZone, l);
-  const why = d.test ? T.test : d.outside ? T.whyOutside(d.scheduledBy, d.team, when) : T.why(d.scheduledBy, d.team, when);
+  const said = alert ? { test: T.alert.test, why: T.alert.why, whyOutside: T.alert.whyOutside, when: lowerFirst(when) } : { test: T.test, why: T.why, whyOutside: T.whyOutside, when };
+  const why = d.test ? said.test : d.outside ? said.whyOutside(d.scheduledBy, d.team, said.when) : said.why(d.scheduledBy, d.team, said.when);
+  const heading = alert ? alertHeading(alert, l) : '';
+  const lines = alert ? alertLines(alert, l) : [];
   const attached = attachedText(d.attachments, lang);
   const noFigures = d.outside ? T.noFiguresOutside : T.noFigures;
   const someFailed = d.outside ? T.someFailedOutside : T.someFailed;
@@ -189,8 +293,10 @@ export function deliveryMail(d: Delivery, l: MailLocale): MailMessage {
     d.title,
     ...periods,
     asOf,
+    ...(alert ? ['', heading, ...lines] : []),
     '',
-    ...(d.figures.length ? d.figures.map((f) => `${f.label}: ${shown(f)}${f.change ? ` (${changeText(f)})` : ''}`) : [noFigures]),
+    // An alert's email is about its condition: without key figures it says nothing more.
+    ...(d.figures.length ? d.figures.map((f) => `${f.label}: ${shown(f)}${f.change ? ` (${changeText(f)})` : ''}`) : alert ? [] : [noFigures]),
     ...(d.failedSources ? ['', someFailed(d.failedSources)] : []),
     ...(attached ? ['', attached] : []),
     ...(d.outside ? [] : ['', `${T.open}: ${d.url}`]),
@@ -220,13 +326,29 @@ ${f.change ? `<div style="font-size:12px;margin-top:4px;color:${TONE[f.change.to
 <body style="margin:0;padding:24px;background:#f3f4f6;font-family:-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#111827;">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:640px;margin:0 auto;background:#ffffff;border-radius:12px;">
 <tr><td style="padding:24px 24px 8px;">
-${d.test ? `<p style="margin:0 0 12px;padding:8px 12px;background:#ecfdf5;border-radius:6px;font-size:13px;color:#065f46;">${esc(T.test)}</p>` : ''}
+${d.test ? `<p style="margin:0 0 12px;padding:8px 12px;background:#ecfdf5;border-radius:6px;font-size:13px;color:#065f46;">${esc(said.test)}</p>` : ''}
 <h1 style="margin:0 0 6px;font-size:22px;line-height:28px;">${esc(d.title)}</h1>
 ${periods.map((p) => `<p style="margin:0;font-size:14px;color:#374151;">${esc(p)}</p>`).join('\n')}
 <p style="margin:4px 0 0;font-size:12px;color:#6b7280;">${esc(asOf)}</p>
 </td></tr>
+${
+  alert
+    ? `<tr><td style="padding:12px 24px 0;">
+<div style="padding:12px 14px;border:1px solid ${BANNER[alert.event].border};background:${BANNER[alert.event].background};border-radius:8px;color:${BANNER[alert.event].color};">
+<div style="font-size:15px;font-weight:700;line-height:21px;">${esc(heading)}</div>
+${lines.map((x) => `<div style="font-size:13px;margin-top:4px;">${esc(x)}</div>`).join('\n')}
+</div>
+</td></tr>`
+    : ''
+}
 <tr><td style="padding:12px 20px;">
-${d.figures.length ? `<table role="presentation" width="100%" cellpadding="0" cellspacing="6">${rows.join('\n')}</table>` : `<p style="margin:0 4px;font-size:14px;color:#374151;">${esc(noFigures)}</p>`}
+${
+  d.figures.length
+    ? `<table role="presentation" width="100%" cellpadding="0" cellspacing="6">${rows.join('\n')}</table>`
+    : alert
+      ? ''
+      : `<p style="margin:0 4px;font-size:14px;color:#374151;">${esc(noFigures)}</p>`
+}
 ${d.failedSources ? `<p style="margin:12px 4px 0;font-size:13px;color:#b45309;">⚠ ${esc(someFailed(d.failedSources))}</p>` : ''}
 ${attached ? `<p style="margin:12px 4px 0;font-size:13px;color:#374151;">${esc(attached)}</p>` : ''}
 </td></tr>

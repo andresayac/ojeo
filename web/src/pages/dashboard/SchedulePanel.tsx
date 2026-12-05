@@ -1,8 +1,9 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { Mail, TriangleAlert } from 'lucide-react';
+import { Bell, Mail, TriangleAlert } from 'lucide-react';
 import { api, errorText, isApiError, type DashboardSchedules, type Frequency, type Schedule, type ScheduleInput } from '../../api';
 import { currentLanguage, relativeTime, t, type MessageKey } from '../../i18n';
 import { confirmAction, ErrorText, Icon, Notice } from '../../ui';
+import { AlertFields, checkText, conditionOf, conditionText, draftOf, type AlertKind } from './AlertFields';
 
 const pad = (n: number) => String(n).padStart(2, '0');
 const WEEKDAYS = [1, 2, 3, 4, 5, 6, 7];
@@ -14,6 +15,7 @@ function weekdayName(day: number): string {
 
 /** "Every Monday at 08:00". */
 export function scheduleText(s: Pick<Schedule, 'frequency' | 'weekday' | 'month_day' | 'hour'>): string {
+  if (s.frequency === 'hourly') return t('schedule.when.hourly');
   const at = `${pad(s.hour)}:00`;
   if (s.frequency === 'weekly') return t('schedule.when.weekly', { day: weekdayName(s.weekday ?? 1), at });
   if (s.frequency === 'monthly') return t('schedule.when.monthly', { day: s.month_day ?? 1, at });
@@ -39,17 +41,41 @@ function attachedText(s: Pick<Schedule, 'attach_pdf' | 'attach_csv'>): string {
   return s.attach_csv ? t('schedule.withCsv') : '';
 }
 
+/** What an alert's last check found: that it holds (with the warning sign), that it does not, or nothing yet. */
+function AlertState({ s, page }: { s: Schedule & { condition: NonNullable<Schedule['condition']> }; page: DashboardSchedules }) {
+  const alert = s.alert;
+  const now = alert?.check && alert.check.holds !== null ? ` · ${checkText(s.condition, alert.check, page.sources)}` : '';
+  return (
+    <>
+      {alert?.state === 'firing' ? (
+        <span className="schedule-error small">
+          <Icon icon={TriangleAlert} />
+          {t('alert.state.firing', { when: alert.since ? relativeTime(alert.since) : '' })}
+          {now}
+        </span>
+      ) : (
+        <span className="muted small">
+          {t(alert?.state === 'ok' ? 'alert.state.ok' : 'alert.state.unchecked')}
+          {alert?.state === 'ok' && now}
+        </span>
+      )}
+      {alert?.sent_at && <span className="muted small">{t('alert.lastSent', { when: relativeTime(alert.sent_at) })}</span>}
+    </>
+  );
+}
+
 /**
  * Scheduled delivery by email, in the share tab: the dashboard's deliveries
- * (when, to whom, how the last one went) and a form to add or change one. The
- * published version goes out, read as whoever scheduled it, to members who
- * can see it. Hidden from people who cannot schedule it.
+ * and alerts (when, to whom, how the last one went) and a form to add or
+ * change one. The published version goes out, read as whoever scheduled it, to
+ * members who can see it; an alert only when its condition calls for it.
+ * Hidden from people who cannot schedule it.
  */
 export function SchedulePanel({ name, published, me }: { name: string; published: boolean; me: string }) {
   const [page, setPage] = useState<DashboardSchedules | null>(null);
   const [hidden, setHidden] = useState(false);
   const [error, setError] = useState('');
-  const [editing, setEditing] = useState<Schedule | 'new' | null>(null);
+  const [editing, setEditing] = useState<Schedule | 'new' | 'alert' | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ text: string; tone: 'good' | 'warn' } | null>(null);
 
@@ -108,24 +134,28 @@ export function SchedulePanel({ name, published, me }: { name: string; published
   };
 
   const remove = async (s: Schedule) => {
-    if (!(await confirmAction(t('schedule.deleteConfirm', { when: scheduleText(s) }), { confirm: t('schedule.delete'), danger: true }))) return;
+    const asked = s.condition ? t('alert.deleteConfirm', { what: conditionText(s.condition, page.sources, s.alert?.check?.limit) }) : t('schedule.deleteConfirm', { when: scheduleText(s) });
+    if (!(await confirmAction(asked, { confirm: t('schedule.delete'), danger: true }))) return;
     await act(s.id, () => api.deleteSchedule(s.id));
   };
 
   if (editing) {
+    const fresh = editing === 'new' || editing === 'alert';
     return (
       <section className="schedule-panel stack">
-        <h3 className="subhead">{t(editing === 'new' ? 'schedule.new' : 'schedule.edit')}</h3>
+        <h3 className="subhead">{t(editing === 'alert' ? 'alert.new' : editing === 'new' ? 'schedule.new' : 'schedule.edit')}</h3>
         <ScheduleForm
+          name={name}
           page={page}
           me={me}
-          schedule={editing === 'new' ? null : editing}
+          schedule={fresh ? null : editing}
+          kind={editing === 'alert' ? 'threshold' : fresh ? 'always' : (editing.condition?.kind ?? 'always')}
           onCancel={() => setEditing(null)}
           onSave={async (input) => {
-            if (editing === 'new') await api.createSchedule(name, input);
+            if (fresh) await api.createSchedule(name, input);
             else await api.updateSchedule(editing.id, input);
             setEditing(null);
-            setNotice({ text: t('schedule.saved'), tone: 'good' });
+            setNotice({ text: t(input.condition ? 'alert.saved' : 'schedule.saved'), tone: 'good' });
             await load();
           }}
         />
@@ -155,19 +185,38 @@ export function SchedulePanel({ name, published, me }: { name: string; published
           {page.schedules.map((s) => (
             <li key={s.id} className={s.paused ? 'paused' : undefined}>
               <div className="stack-tight">
-                <span className="strong">
-                  {scheduleText(s)}
-                  {period(s) && <span className="muted"> · {period(s)}</span>}
-                </span>
+                {s.condition ? (
+                  <span className="strong schedule-alert">
+                    <Icon icon={Bell} />
+                    <span>
+                      {conditionText(s.condition, page.sources, s.alert?.check?.limit)}
+                      <span className="muted">
+                        {' '}
+                        · {scheduleText(s)}
+                        {period(s) && ` · ${period(s)}`}
+                      </span>
+                    </span>
+                  </span>
+                ) : (
+                  <span className="strong">
+                    {scheduleText(s)}
+                    {period(s) && <span className="muted"> · {period(s)}</span>}
+                  </span>
+                )}
                 <span className="muted small">
                   {t('schedule.to', { names: names([...s.recipients, ...s.outside.map((o) => ({ name: o.email }))]) })}
                   {attachedText(s) && ` · ${attachedText(s)}`}
                 </span>
+                {s.condition && <AlertState s={{ ...s, condition: s.condition }} page={page} />}
                 <span className="muted small">
-                  {s.paused ? t('schedule.paused') : s.next_run_at ? t('schedule.next', { when: nextText(s.next_run_at, page.time_zone) }) : ''}
+                  {s.paused
+                    ? t('schedule.paused')
+                    : s.next_run_at
+                      ? t(s.condition ? 'alert.nextCheck' : 'schedule.next', { when: nextText(s.next_run_at, page.time_zone) })
+                      : ''}
                   {!s.mine && ` · ${t('schedule.by', { name: s.created_by })}`}
                 </span>
-                {s.last_status === 'sent' && s.last_run_at && <span className="muted small">{t('schedule.lastSent', { when: relativeTime(s.last_run_at) })}</span>}
+                {!s.condition && s.last_status === 'sent' && s.last_run_at && <span className="muted small">{t('schedule.lastSent', { when: relativeTime(s.last_run_at) })}</span>}
                 {s.outside.some((o) => !o.allowed) && (
                   <span className="schedule-error small">
                     <Icon icon={TriangleAlert} />
@@ -221,19 +270,36 @@ export function SchedulePanel({ name, published, me }: { name: string; published
         </Notice>
       )}
       {page.can_create && (
-        <div>
+        <div className="row">
           <button type="button" className="btn" onClick={() => setEditing('new')}>
             {t('schedule.add')}
           </button>
+          {page.sources.length > 0 && (
+            <button type="button" className="btn" onClick={() => setEditing('alert')}>
+              <Icon icon={Bell} />
+              {t('alert.add')}
+            </button>
+          )}
         </div>
       )}
     </section>
   );
 }
 
-function ScheduleForm(props: { page: DashboardSchedules; me: string; schedule: Schedule | null; onCancel: () => void; onSave: (input: ScheduleInput) => Promise<void> }) {
+function ScheduleForm(props: {
+  name: string;
+  page: DashboardSchedules;
+  me: string;
+  schedule: Schedule | null;
+  kind: AlertKind | 'always';
+  onCancel: () => void;
+  onSave: (input: ScheduleInput) => Promise<void>;
+}) {
   const { page, schedule, me } = props;
-  const [frequency, setFrequency] = useState<Frequency>(schedule?.frequency ?? 'weekly');
+  const [kind, setKind] = useState<AlertKind | 'always'>(props.kind);
+  const [draft, setDraft] = useState(() => draftOf(schedule?.condition ?? null, page));
+  // A new alert is checked every hour to start with.
+  const [frequency, setFrequency] = useState<Frequency>(schedule?.frequency ?? (props.kind === 'always' ? 'weekly' : 'hourly'));
   const [weekday, setWeekday] = useState(schedule?.weekday ?? 1);
   const [monthDay, setMonthDay] = useState(schedule?.month_day ?? 1);
   const [hour, setHour] = useState(schedule?.hour ?? 8);
@@ -250,9 +316,24 @@ function ScheduleForm(props: { page: DashboardSchedules; me: string; schedule: S
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
+  const condition = kind === 'always' ? null : conditionOf(kind, draft, page);
+  // List filters the delivery had (set through the API) stay as they were.
+  const kept = Object.fromEntries(Object.entries(schedule?.filters ?? {}).filter(([k]) => !dateFilters.some((f) => f.name === k)));
+  const filters = { ...kept, ...periods };
+
+  /** Only an alert is checked every hour: a delivery that stops being one goes back to once a week. */
+  const chooseKind = (next: AlertKind | 'always') => {
+    setKind(next);
+    if (next === 'always' && frequency === 'hourly') setFrequency('weekly');
+  };
+
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     const guests = outsideField ? addresses(outside) : [];
+    if (kind !== 'always' && !condition) {
+      setError(t('alert.incomplete'));
+      return;
+    }
     if (!recipients.size && !guests.length) {
       setError(t('schedule.form.noRecipients'));
       return;
@@ -260,17 +341,16 @@ function ScheduleForm(props: { page: DashboardSchedules; me: string; schedule: S
     setBusy(true);
     setError('');
     try {
-      // List filters the delivery had (set through the API) stay as they were.
-      const kept = Object.fromEntries(Object.entries(schedule?.filters ?? {}).filter(([k]) => !dateFilters.some((f) => f.name === k)));
       await props.onSave({
         frequency,
         weekday: frequency === 'weekly' ? weekday : null,
         month_day: frequency === 'monthly' ? monthDay : null,
-        hour,
-        filters: { ...kept, ...periods },
+        hour: frequency === 'hourly' ? 0 : hour,
+        filters,
         recipients: [...recipients, ...guests],
         attach_csv: csv,
         attach_pdf: pdf,
+        condition,
       });
     } catch (err) {
       setError(errorText(err, t('app.error')));
@@ -287,9 +367,22 @@ function ScheduleForm(props: { page: DashboardSchedules; me: string; schedule: S
 
   return (
     <form className="stack schedule-form" onSubmit={(e) => void submit(e)}>
+      {page.sources.length > 0 && (
+        <fieldset className="stack-tight">
+          <legend>{t('schedule.kind')}</legend>
+          {(['always', 'threshold', 'match'] as const).map((k) => (
+            <label key={k} className="check">
+              <input type="radio" name="schedule-kind" checked={kind === k} onChange={() => chooseKind(k)} />
+              {t(`schedule.kind.${k}`)}
+            </label>
+          ))}
+        </fieldset>
+      )}
+      {kind !== 'always' && <AlertFields name={props.name} page={page} kind={kind} draft={draft} filters={filters} onChange={setDraft} />}
       <label className="field">
-        <span>{t('schedule.form.frequency')}</span>
+        <span>{t(kind === 'always' ? 'schedule.form.frequency' : 'alert.frequency')}</span>
         <select value={frequency} onChange={(e) => setFrequency(e.target.value as Frequency)}>
+          {kind !== 'always' && <option value="hourly">{t('schedule.frequency.hourly')}</option>}
           <option value="daily">{t('schedule.frequency.daily')}</option>
           <option value="weekdays">{t('schedule.frequency.weekdays')}</option>
           <option value="weekly">{t('schedule.frequency.weekly')}</option>
@@ -321,18 +414,20 @@ function ScheduleForm(props: { page: DashboardSchedules; me: string; schedule: S
             </select>
           </label>
         )}
-        <label className="field grow">
-          <span>{t('schedule.form.hour')}</span>
-          <select value={hour} onChange={(e) => setHour(Number(e.target.value))}>
-            {Array.from({ length: 24 }, (_, h) => h).map((h) => (
-              <option key={h} value={h}>
-                {pad(h)}:00
-              </option>
-            ))}
-          </select>
-        </label>
+        {frequency !== 'hourly' && (
+          <label className="field grow">
+            <span>{t('schedule.form.hour')}</span>
+            <select value={hour} onChange={(e) => setHour(Number(e.target.value))}>
+              {Array.from({ length: 24 }, (_, h) => h).map((h) => (
+                <option key={h} value={h}>
+                  {pad(h)}:00
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
       </div>
-      <p className="muted small hint">{t('schedule.form.timeZone', { zone: page.time_zone })}</p>
+      <p className="muted small hint">{t(frequency === 'hourly' ? 'alert.hourlyHint' : 'schedule.form.timeZone', { zone: page.time_zone })}</p>
       {dateFilters.map((f) => (
         <label key={f.name} className="field">
           <span>{f.label}</span>
@@ -395,7 +490,7 @@ function ScheduleForm(props: { page: DashboardSchedules; me: string; schedule: S
           {t('schedule.form.cancel')}
         </button>
         <button type="submit" className="btn btn-primary" disabled={busy}>
-          {busy ? t('schedule.form.saving') : t(schedule ? 'schedule.form.save' : 'schedule.form.create')}
+          {busy ? t('schedule.form.saving') : t(schedule ? 'schedule.form.save' : kind === 'always' ? 'schedule.form.create' : 'alert.create')}
         </button>
       </div>
     </form>

@@ -1147,7 +1147,8 @@ export class Dashboards {
     kind: VersionRef | undefined,
     values: FilterValues,
     signal?: AbortSignal,
-    options: { fresh?: boolean; tab?: string | undefined } = {},
+    /** only: these sources and no others; also: these besides the tab's (an alert's, wherever they are). */
+    options: { fresh?: boolean; tab?: string | undefined; only?: string[]; also?: string[] } = {},
   ) {
     const { dashboard, pins } = await this.#load(name, kind);
     const { filters, run } = await this.#filtersOf(dashboard.doc, pins, values, signal, Boolean(options.fresh));
@@ -1156,7 +1157,8 @@ export class Dashboards {
     // The team's own components name data sources too.
     const everything = this.#s.plugins.components(this.#s.plugins.list().map((p) => p.name));
     for (const spec of await this.#own.specs('draft')) if (!everything.has(spec.tag)) everything.set(spec.tag, spec);
-    const needed = sourcesForTab(dashboard.doc, options.tab, everything);
+    const needed = options.only ? new Set(options.only) : sourcesForTab(dashboard.doc, options.tab, everything);
+    if (needed) for (const source of options.also ?? []) needed.add(source);
     const entries = Object.entries(dashboard.doc.data ?? {}).filter(([source]) => !needed || needed.has(source));
     const results = await Promise.allSettled(entries.map(([source, entry]) => run(source, entry)));
     const data: Record<string, { columns: { name: string; type: string }[]; rows: unknown[][]; truncated: boolean } | { error: string }> = Object.create(null);

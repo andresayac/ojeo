@@ -3,10 +3,11 @@ import { UserError } from '../errors.js';
 /**
  * When a scheduled delivery goes out: every day, on weekdays (Monday to
  * Friday), one day a week or one day a month, at an hour of the team's time
- * zone. Days of the month stop at 28 so that every month has them.
+ * zone. Days of the month stop at 28 so that every month has them. An alert
+ * may also be checked every hour, at the start of each hour.
  */
 
-export const FREQUENCIES = ['daily', 'weekdays', 'weekly', 'monthly'] as const;
+export const FREQUENCIES = ['hourly', 'daily', 'weekdays', 'weekly', 'monthly'] as const;
 export type Frequency = (typeof FREQUENCIES)[number];
 
 export interface When {
@@ -15,7 +16,7 @@ export interface When {
   weekday: number | null;
   /** 1 to 28, for monthly. */
   month_day: number | null;
-  /** 0 to 23, in the team's time zone. */
+  /** 0 to 23, in the team's time zone; 0 and unused for hourly. */
   hour: number;
 }
 
@@ -27,6 +28,7 @@ export function parseWhen(input: { frequency?: unknown; weekday?: unknown; month
   if (typeof frequency !== 'string' || !(FREQUENCIES as readonly string[]).includes(frequency)) {
     throw new UserError(`frequency must be one of: ${FREQUENCIES.join(', ')}.`, 'invalid', 'schedule.bad_frequency');
   }
+  if (frequency === 'hourly') return { frequency, weekday: null, month_day: null, hour: 0 };
   const hour = int(input.hour, 0, 23);
   if (hour === null) throw new UserError('hour must be a whole number from 0 to 23.', 'invalid', 'schedule.bad_hour');
   const when: When = { frequency: frequency as Frequency, weekday: null, month_day: null, hour };
@@ -86,6 +88,7 @@ export function zonedInstant(year: number, month: number, day: number, hour: num
 function dueOn(when: When, year: number, month: number, day: number): boolean {
   const weekday = ((new Date(Date.UTC(year, month - 1, day)).getUTCDay() + 6) % 7) + 1;
   switch (when.frequency) {
+    case 'hourly':
     case 'daily':
       return true;
     case 'weekdays':
@@ -99,6 +102,12 @@ function dueOn(when: When, year: number, month: number, day: number): boolean {
 
 /** The next time a delivery goes out, strictly after a moment. */
 export function nextRun(when: When, timeZone: string, after: Date): Date {
+  if (when.frequency === 'hourly') {
+    // The start of the next hour on the zone's clock (half-hour zones too); across a change of clocks, an hour later.
+    const minute = Math.floor(after.getTime() / 60_000) * 60_000;
+    const hourStart = minute - localOf(minute, timeZone).minute * 60_000;
+    return new Date(hourStart + 3_600_000);
+  }
   const start = localOf(after.getTime(), timeZone);
   for (let i = 0; i < 62; i++) {
     const d = new Date(Date.UTC(start.year, start.month - 1, start.day + i));

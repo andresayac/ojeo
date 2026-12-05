@@ -217,7 +217,7 @@ The assumptions the assistant made (CRE-5) and the plan it explains before build
 | SHR-2 (new) | Export a report as PDF and as an image, as it looks with the filters on screen. | Core | Done. The PDF goes through the browser's print dialog; the image uses the system's fonts |
 | SHR-3 (new) | Scheduled delivery: send a report by email on a schedule, as a link or a PDF, with relative filters such as "last week". | Later | Done. Every day, Monday to Friday, weekly or monthly at an hour of the team's time zone, with relative periods. The email carries the key figures with their change, a link that opens the dashboard with the same filters and, if chosen, the dashboard as a PDF (printed on the server by a headless Chromium, as the page looks; with tabs, the first one) and the data as CSV. It goes to members who can see the published version and, in the email domains the organization approves (none by default), to addresses outside the team, whose email has no button to open the dashboard. Every email has a link to stop receiving it. It reads the data as whoever scheduled it |
 | SHR-4 (new) | Embed a report in another site. | Later | Not started |
-| SHR-5 (new) | Alerts when a figure crosses a threshold, and reconciliation checks. | Later | Not started |
+| SHR-5 (new) | Alerts when a figure crosses a threshold, and reconciliation checks. | Later | Done. A delivery with a condition: a figure (one of the page's key figures, or an aggregate of a column of a source) against a threshold, or two figures that should match within an amount or a %. Checked every hour or on a delivery's schedule, as whoever set it; the email goes when it starts to hold, and as chosen while it holds and when it stops. The form shows how it stands now |
 | VIS-2 | **Area** dashboard (only the area's members). | Support | Done. Published for its area, it is seen by the area's members and the team's leads; the area's editors edit it |
 | VIS-4 | Per-dashboard permissions that restrict or extend those of the role. | Support | Done. The owner or a lead gives a person view or edit access (a viewer who edits still cannot publish), or keeps editing to the people listed; access ends when the person leaves the team, and each change is logged |
 | VIS-5 | **Share with another team.** Whoever shares chooses: "with this dashboard's data" (the other team sees the same as the author, only in that dashboard) or "as a template" (the other team receives a copy and connects it to its own databases). | Support | Done. With its data, the other team's members open the published version read-only, read as whoever shared it, without reaching its datasets or queries. As a template, the other team starts from it in the creation wizard, where the assistant keeps its layout and plans it with that team's data |
@@ -303,7 +303,7 @@ Core requirements, by step of the loop:
 | Sign-in and tokens | 2 | 0 | 0 |
 | **Core, total (61)** | **60** | **1** | **0** |
 
-Around the core: the 33 support requirements are done. Of the 38 later requirements, 8 are done (AUT-3, CMP-7, CMP-8, FUE-9, IA-9, IA-10, SHR-3, TAB-16), 4 are partly covered and the rest are not started.
+Around the core: the 33 support requirements are done. Of the 38 later requirements, 9 are done (AUT-3, CMP-7, CMP-8, FUE-9, IA-9, IA-10, SHR-3, SHR-5, TAB-16), 4 are partly covered and the rest are not started.
 
 So the loop from creating a report to delivering it is built, and a first report no longer needs a database: a file or the sample data is enough. What is left in the core is the product's name (OSS-1).
 
@@ -328,9 +328,9 @@ In this order. Each item closes a gap in the core.
 5. **Open source basics** (OSS-1): license, contribution guide and public repository are done; the name is still the owner's decision.
 6. **Components from real reports** (CMP-6): done, with dependent and search filters (TAB-13).
 
-After the core, in the order they are most likely to matter: alerts when a figure crosses a threshold (SHR-5), plugins for connectors, themes and formats (CMP-9), and application connectors over MCP (MCP-2 to MCP-10).
+After the core, in the order they are most likely to matter: plugins for connectors, themes and formats (CMP-9), application connectors over MCP (MCP-2 to MCP-10), and embedding a report in another site (SHR-4).
 
-What has been delivered so far is described in the README: the MCP server and the data layer, the page format with its components and plugins, administration, the Docker installation, the assistant next to the dashboard, the creation wizard, editing by selecting and touching, version history, the analysis assistant, guides, certified datasets, the audit log, the regional and currency settings, the controls to edit a component by hand, the design systems, the assistant looking at the dashboard, single sign-on, the team's own components and the plugin kit.
+What has been delivered so far is described in the README: the MCP server and the data layer, the page format with its components and plugins, administration, the Docker installation, the assistant next to the dashboard, the creation wizard, editing by selecting and touching, version history, the analysis assistant, guides, certified datasets, the audit log, the regional and currency settings, the controls to edit a component by hand, the design systems, the assistant looking at the dashboard, single sign-on, the team's own components, the plugin kit, and alerts with reconciliation checks.
 
 ## 8. The model
 

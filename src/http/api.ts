@@ -1072,6 +1072,7 @@ export function apiRoutes(root: Hono, services: McpServices, options: ApiOptions
     attach_pdf: boolean;
     attach_csv: boolean;
     paused: boolean;
+    condition: unknown;
   }) => ({
     frequency: s.frequency,
     ...(s.weekday ? { weekday: s.weekday } : {}),
@@ -1084,6 +1085,8 @@ export function apiRoutes(root: Hono, services: McpServices, options: ApiOptions
     // Files with the team's data that leave the platform by email.
     ...(s.attach_pdf || s.attach_csv ? { attachments: [...(s.attach_pdf ? ['pdf'] : []), ...(s.attach_csv ? ['csv'] : [])] } : {}),
     paused: s.paused,
+    // An alert: what it checks.
+    ...(s.condition ? { condition: s.condition } : {}),
   });
   const scheduleAudit = async (who: Principal, action: string, target: string, details: Record<string, unknown>) =>
     audit(db, { organizationId: who.organizationId, teamId: who.teamId, actorId: who.userId, action, target, details });
@@ -1093,6 +1096,17 @@ export function apiRoutes(root: Hono, services: McpServices, options: ApiOptions
     if (ctx.error) return ctx.error;
     try {
       return c.json(await schedulesOf(ctx.session.principal!).forDashboard(c.req.param('name')));
+    } catch (err) {
+      return fail(c, err);
+    }
+  });
+
+  /** While an alert is being set: the columns it may read, and its condition checked against the data now. */
+  app.post('/api/dashboards/:name/schedules/check', async (c) => {
+    const ctx = withTeam(c);
+    if (ctx.error) return ctx.error;
+    try {
+      return c.json(await schedulesOf(ctx.session.principal!).check(c.req.param('name'), await body(c)));
     } catch (err) {
       return fail(c, err);
     }

@@ -1429,6 +1429,11 @@ svg.lucide.md-link-ico { width: 12px; height: 12px; }
 .schedule-list li.paused .strong { color: var(--muted); }
 .schedule-actions { gap: 6px; }
 .schedule-error { display: inline-flex; align-items: center; gap: 6px; color: var(--warn); }
+/* An alert in the list, after its bell; how its condition stands now while it is set (orange, with its sign, when it holds). */
+.schedule-alert { display: inline-flex; align-items: flex-start; gap: 6px; }
+.schedule-alert > svg, .alert-live > svg { flex: none; margin-top: 2px; }
+.alert-live { display: flex; align-items: flex-start; gap: 6px; margin: 0; }
+.alert-live.warn { color: var(--warn); }
 .schedule-form fieldset { border: 0; margin: 0; padding: 0; }
 .schedule-form legend { padding: 0; margin-bottom: 6px; font-size: 12px; font-weight: 500; color: var(--muted); }
 /* Files removed from a guide that its next import leaves out. */

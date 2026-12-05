@@ -13,8 +13,9 @@ import type { McpServices } from '../mcp.js';
 import { paperFor, type PageRenderer } from '../render.js';
 import { DATE_PRESETS, type DatePreset, type DateRange } from '../shared/template.js';
 import { teamRegion } from '../workspace.js';
+import { alertEvent, checkCondition, conditionSources, figuresIn, pageFigures, parseCondition, type AlertCondition, type Check } from './alerts.js';
 import { figuresOf } from './figures.js';
-import { deliveryMail, pdfText } from './mail.js';
+import { deliveryMail, pdfText, type AlertMail } from './mail.js';
 import { deliveryDomains, domainOf, isEmail } from './outside.js';
 import { nextRun, parseWhen, type Frequency, type When } from './when.js';
 
@@ -28,6 +29,10 @@ import { nextRun, parseWhen, type Frequency, type When } from './when.js';
  * dashboard. Each run is claimed by moving next_run_at in one statement, so
  * with several server processes only one sends it. The email may carry the
  * dashboard as a PDF (printed on the server, see pdf.ts) and its data as CSV.
+ *
+ * A delivery with a condition is an alert (alerts.ts): at its time the
+ * condition is checked, and the email goes only when what it found calls for
+ * one. It may be checked every hour.
  */
 
 export const MAX_SCHEDULES_PER_DASHBOARD = 10;
@@ -44,7 +49,7 @@ const TEST_BRAKE = new Limiter('schedule-test', 5, 10 * 60_000);
 const RELATIVE_PRESETS = DATE_PRESETS.filter((p) => p !== 'custom');
 
 /** Why the last delivery failed: the web app says it in the person's language. */
-export type ScheduleError = 'owner_left' | 'no_access' | 'unpublished' | 'no_recipients' | 'send_failed' | 'data_failed' | 'pdf_failed';
+export type ScheduleError = 'owner_left' | 'no_access' | 'unpublished' | 'no_recipients' | 'send_failed' | 'data_failed' | 'pdf_failed' | 'figure_failed';
 
 interface ScheduleRow {
   id: string;
@@ -63,8 +68,14 @@ interface ScheduleRow {
   paused: boolean;
   next_run_at: Date | string;
   last_run_at: Date | string | null;
-  last_status: 'sent' | 'failed' | null;
+  last_status: 'sent' | 'failed' | 'checked' | null;
   last_error: string | null;
+  /** Null for a plain delivery. */
+  condition: AlertCondition | null;
+  alert_state: 'ok' | 'firing' | null;
+  alert_since: Date | string | null;
+  alert_check: Check | null;
+  alert_sent_at: Date | string | null;
 }
 
 const SELECT = `SELECT s.*, d.slug, d.team_id, u.name AS created_by_name
@@ -117,6 +128,8 @@ export interface ScheduleInput {
   attach_csv?: unknown;
   attach_pdf?: unknown;
   paused?: unknown;
+  /** An alert's condition (alerts.ts); null for a plain delivery. */
+  condition?: unknown;
 }
 
 /** The filters a delivery sets: a relative period for each date filter, values for list filters. */
@@ -159,6 +172,25 @@ function periodsOf(doc: DashboardDoc, resolved: Record<string, FilterState>) {
 }
 
 /**
+ * The published dashboard and its data, read as `runAs` with a delivery's
+ * filters: the first tab's sources, and an alert's wherever they are. Fresh
+ * to send (an email at 8:00 is about the data at 8:00, not a result kept from
+ * earlier), from the cache to look at it while setting one.
+ */
+async function readPublished(services: McpServices, runAs: Principal, slug: string, filters: FilterValues, options: { fresh: boolean; also?: string[]; only?: string[] }) {
+  const dashboards = new Dashboards(services, runAs);
+  const page = await dashboards.get(slug, 'published');
+  const result = await dashboards.data(slug, 'published', filters, undefined, options);
+  // Numbers and money as the page shows them: the team's format, the dashboard's currency.
+  const region = await dashboards.regionOf(page.doc);
+  return { dashboards, page, result, region, money: { locale: region.locale, currency: page.doc.currency ?? region.currency } };
+}
+type Published = Awaited<ReturnType<typeof readPublished>>;
+
+/** The names of a dashboard's data sources, for an alert's figures without a label. */
+const sourceNames = (doc: DashboardDoc) => Object.fromEntries(Object.entries(doc.data ?? {}).map(([name, e]) => [name, e.label ?? name]));
+
+/**
  * The emails of one delivery, read as `runAs`: one per person, so nobody sees
  * who else gets it. The PDF is printed once and goes to all of them; when it
  * cannot be made, the emails go without it.
@@ -166,16 +198,12 @@ function periodsOf(doc: DashboardDoc, resolved: Record<string, FilterState>) {
 async function compose(
   services: McpServices,
   runAs: Principal,
-  input: { slug: string; filters: FilterValues; attachCsv: boolean; attachPdf: boolean; when: When; scheduledBy: string; test: boolean },
+  read: Published,
+  input: { slug: string; filters: FilterValues; attachCsv: boolean; attachPdf: boolean; when: When; scheduledBy: string; test: boolean; alert?: AlertMail },
   to: Addressee[],
   pdf: PageRenderer | undefined,
 ): Promise<{ messages: MailMessage[]; failedSources: number; pdfFailed: boolean }> {
-  const dashboards = new Dashboards(services, runAs);
-  const page = await dashboards.get(input.slug, 'published');
-  // Fresh data: an email at 8:00 is about the data at 8:00, not a result kept from earlier.
-  const result = await dashboards.data(input.slug, 'published', input.filters, undefined, { fresh: true });
-  // Numbers and money as the page shows them: the team's format, the dashboard's currency.
-  const region = await dashboards.regionOf(page.doc);
+  const { dashboards, page, result, region } = read;
   const sources = Object.entries(result.data);
   const failedSources = sources.filter(([, s]) => 'error' in s).length;
   const periods = periodsOf(page.doc, result.filters);
@@ -239,6 +267,7 @@ async function compose(
     failedSources,
     attachments,
     test: input.test,
+    alert: input.alert ?? null,
   };
   const messages = to.map((r) =>
     deliveryMail(
@@ -324,7 +353,41 @@ export class Schedules {
       last_run_at: iso(r.last_run_at),
       last_status: r.last_status,
       last_error: r.last_error as ScheduleError | null,
+      condition: r.condition,
+      // What the last check found, when it began to, and when the alert last went out.
+      alert: r.condition ? { state: r.alert_state, since: iso(r.alert_since), check: r.alert_check, sent_at: iso(r.alert_sent_at) } : null,
     };
+  }
+
+  /**
+   * An alert's condition read from a request, and checked once against the
+   * data as it is: a column its figures name must be there. A source that
+   * cannot be read now is let through; each check reads it again.
+   */
+  async #condition(name: string, doc: DashboardDoc, input: unknown, filters: FilterValues, when: When): Promise<AlertCondition | null> {
+    const condition = parseCondition(doc, input);
+    if (!condition) {
+      if (when.frequency === 'hourly') {
+        throw new UserError('Only alerts are checked every hour; a delivery goes out once a day at most.', 'invalid', 'schedule.hourly_alerts');
+      }
+      return null;
+    }
+    const read = await readPublished(this.#s, this.#who, name, filters, { fresh: false, only: conditionSources(condition) });
+    for (const ref of figuresIn(condition)) {
+      const data = read.result.data[ref.source];
+      if (!data || 'error' in data) continue;
+      for (const column of [ref.column, ref.order]) {
+        if (column && !data.columns.some((c) => c.name === column)) {
+          throw new UserError(
+            `The data source "${ref.source}" has no column "${column}". Its columns: ${data.columns.map((c) => c.name).join(', ')}.`,
+            'invalid',
+            'schedule.no_column',
+            { p1: ref.source, p2: column, p3: data.columns.map((c) => c.name).join(', ') },
+          );
+        }
+      }
+    }
+    return condition;
   }
 
   /**
@@ -408,6 +471,9 @@ export class Schedules {
           : { name: f.name, label: f.label ?? f.name, type: f.type },
       ),
       presets: RELATIVE_PRESETS,
+      // What an alert can watch: the page's key figures, and its data sources for any other.
+      figures: doc ? pageFigures(doc) : [],
+      sources: doc ? Object.entries(sourceNames(doc)).map(([n, label]) => ({ name: n, label })) : [],
       // Email domains outside the team a delivery may go to; none: members only.
       outside_domains: domains,
       schedules: rows.map((r) => this.#view(r, people.get(r.id)!, d.can_manage_all, domains)),
@@ -423,6 +489,7 @@ export class Schedules {
     const when = parseWhen(input);
     const doc = (await dashboards.get(name, 'published')).doc;
     const filters = parseFilters(doc, input.filters);
+    const condition = await this.#condition(name, doc, input.condition, filters, when);
     const recipients = await this.#recipients(name, input.recipients);
     const attachPdf = await this.#attachPdf(input.attach_pdf, false);
     const region = await teamRegion(this.#s, this.#who.teamId);
@@ -435,9 +502,22 @@ export class Schedules {
         throw new UserError(`"${name}" already has ${MAX_SCHEDULES_PER_DASHBOARD} deliveries; remove one first.`, 'invalid', 'schedule.too_many', { p1: name, p2: MAX_SCHEDULES_PER_DASHBOARD });
       }
       await tx.query(
-        `INSERT INTO dashboard_schedules (id, dashboard_id, created_by, frequency, weekday, month_day, hour, filters, attach_csv, attach_pdf, next_run_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
-        [id, d.id, this.#who.userId, when.frequency, when.weekday, when.month_day, when.hour, JSON.stringify(filters), input.attach_csv === true, attachPdf, nextRun(when, region.timeZone, new Date())],
+        `INSERT INTO dashboard_schedules (id, dashboard_id, created_by, frequency, weekday, month_day, hour, filters, attach_csv, attach_pdf, next_run_at, condition)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+        [
+          id,
+          d.id,
+          this.#who.userId,
+          when.frequency,
+          when.weekday,
+          when.month_day,
+          when.hour,
+          JSON.stringify(filters),
+          input.attach_csv === true,
+          attachPdf,
+          nextRun(when, region.timeZone, new Date()),
+          condition ? JSON.stringify(condition) : null,
+        ],
       );
       await saveRecipients(tx, id, recipients);
     });
@@ -479,7 +559,13 @@ export class Schedules {
     const attachPdf = await this.#attachPdf(input.attach_pdf, r.attach_pdf);
     const timing = ['frequency', 'weekday', 'month_day', 'hour'].some((k) => input[k as keyof ScheduleInput] !== undefined);
     const when = timing ? parseWhen({ ...whenOf(r), ...input }) : whenOf(r);
-    const filters = input.filters !== undefined ? parseFilters((await this.#dashboards().get(r.slug, 'published')).doc, input.filters) : r.filters;
+    const doc = input.filters !== undefined || input.condition !== undefined || timing ? (await this.#dashboards().get(r.slug, 'published')).doc : null;
+    const filters = input.filters !== undefined ? parseFilters(doc!, input.filters) : r.filters;
+    // Read again where what it checks, or how often, changes: an hourly check is for alerts only.
+    const condition =
+      input.condition !== undefined || input.filters !== undefined || timing ? await this.#condition(r.slug, doc!, input.condition === undefined ? r.condition : input.condition, filters, when) : r.condition;
+    // Checking something else starts over: the first check says how it stands.
+    const fresh = JSON.stringify(condition) !== JSON.stringify(r.condition) || JSON.stringify(filters) !== JSON.stringify(r.filters);
     const recipients = input.recipients !== undefined ? await this.#recipients(r.slug, input.recipients) : null;
     if (input.paused !== undefined && typeof input.paused !== 'boolean') throw new UserError('paused must be true or false.', 'invalid', 'schedule.bad_paused');
     const paused = input.paused ?? r.paused;
@@ -488,9 +574,24 @@ export class Schedules {
     await this.#s.db.transaction(async (tx) => {
       await tx.query(
         `UPDATE dashboard_schedules SET frequency = $2, weekday = $3, month_day = $4, hour = $5, filters = $6, attach_csv = $7, paused = $8, next_run_at = $9, attach_pdf = $10,
-                last_error = CASE WHEN $8 THEN last_error ELSE NULL END
+                last_error = CASE WHEN $8 THEN last_error ELSE NULL END, condition = $11,
+                alert_state = CASE WHEN $12 THEN NULL ELSE alert_state END, alert_since = CASE WHEN $12 THEN NULL ELSE alert_since END,
+                alert_check = CASE WHEN $12 THEN NULL ELSE alert_check END
           WHERE id = $1`,
-        [id, when.frequency, when.weekday, when.month_day, when.hour, JSON.stringify(filters), input.attach_csv === undefined ? r.attach_csv : input.attach_csv === true, paused, next, attachPdf],
+        [
+          id,
+          when.frequency,
+          when.weekday,
+          when.month_day,
+          when.hour,
+          JSON.stringify(filters),
+          input.attach_csv === undefined ? r.attach_csv : input.attach_csv === true,
+          paused,
+          next,
+          attachPdf,
+          condition ? JSON.stringify(condition) : null,
+          fresh,
+        ],
       );
       if (recipients) await saveRecipients(tx, id, recipients);
     });
@@ -510,10 +611,18 @@ export class Schedules {
     if (!(await TEST_BRAKE.take(this.#s.db, this.#who.userId))) {
       throw new UserError('You sent several tests in a row. Wait a few minutes before the next one.', 'invalid', 'schedule.test_limit');
     }
+    const read = await readPublished(this.#s, this.#who, r.slug, r.filters, { fresh: true, also: r.condition ? conditionSources(r.condition) : [] });
+    // An alert's test says how its condition stands now, whatever it is.
+    let alert: AlertMail | undefined;
+    if (r.condition) {
+      const check = checkCondition(r.condition, read.result.data, read.money);
+      alert = { event: check.holds === null ? 'unknown' : check.holds ? 'firing' : 'quiet', condition: r.condition, check, sources: sourceNames(read.page.doc) };
+    }
     const { messages, pdfFailed } = await compose(
       this.#s,
       this.#who,
-      { slug: r.slug, filters: r.filters, attachCsv: r.attach_csv, attachPdf: r.attach_pdf, when: whenOf(r), scheduledBy: r.created_by_name, test: true },
+      read,
+      { slug: r.slug, filters: r.filters, attachCsv: r.attach_csv, attachPdf: r.attach_pdf, when: whenOf(r), scheduledBy: r.created_by_name, test: true, ...(alert ? { alert } : {}) },
       // As a member gets it, without a link to stop it: the person asking is not on its list.
       [{ email: this.#who.email, stop: null, outside: false }],
       this.#pdf,
@@ -525,22 +634,64 @@ export class Schedules {
       throw new UserError('The mail server did not accept the message. Check the email settings of the installation.', 'invalid', 'schedule.send_failed');
     }
     // Sent all the same without the PDF; the person is told it is missing.
-    return { sent: true, to: this.#who.email, ...(pdfFailed ? { pdf_failed: true } : {}) };
+    return { sent: true, to: this.#who.email, ...(pdfFailed ? { pdf_failed: true } : {}), ...(alert ? { holds: alert.check.holds } : {}) };
+  }
+
+  /**
+   * While an alert is being set: the columns of the sources it may read, and
+   * its condition checked against the data as it is now (from the cache), as
+   * the person setting it sees it. Nothing is saved.
+   */
+  async check(name: string, input: { filters?: unknown; condition?: unknown; sources?: unknown }) {
+    const d = await this.#dashboards().forSchedules(name);
+    if (!d.can_schedule && !d.can_manage_all) {
+      throw new UserError(`Only people who edit "${name}" schedule its delivery.`, 'forbidden', 'schedule.forbidden', { p1: name });
+    }
+    if (!d.published) throw new UserError(`Publish "${name}" first: a delivery sends the published version.`, 'invalid', 'schedule.unpublished', { p1: name });
+    const doc = (await this.#dashboards().get(name, 'published')).doc;
+    const filters = parseFilters(doc, input.filters);
+    const condition = parseCondition(doc, input.condition);
+    const asked = Array.isArray(input.sources) ? input.sources.filter((x): x is string => typeof x === 'string' && Object.hasOwn(doc.data ?? {}, x)) : [];
+    const sources = [...new Set([...asked, ...(condition ? conditionSources(condition) : [])])].slice(0, 4);
+    if (!sources.length) return { columns: {}, check: null };
+    const read = await readPublished(this.#s, this.#who, name, filters, { fresh: false, only: sources });
+    return {
+      // Null for a source that could not be read.
+      columns: Object.fromEntries(
+        sources.map((s) => {
+          const data = read.result.data[s];
+          return [s, data && !('error' in data) ? data.columns.map((c) => c.name) : null];
+        }),
+      ),
+      check: condition ? checkCondition(condition, read.result.data, read.money) : null,
+    };
   }
 }
 
 /** Marks how the last run went; some failures also pause the delivery until someone looks at it. */
-async function record(services: McpServices, id: string, status: 'sent' | 'failed', error: ScheduleError | null, pause = false) {
+async function record(services: McpServices, id: string, status: 'sent' | 'failed' | 'checked', error: ScheduleError | null, pause = false) {
   await services.db.query(
     `UPDATE dashboard_schedules SET last_run_at = now(), last_status = $2, last_error = $3, paused = paused OR $4 WHERE id = $1`,
     [id, status, error, pause],
   );
 }
 
+/** Keeps what an alert's check found: its state, since when, the figures it read, and when it last went out. */
+async function settle(services: McpServices, id: string, check: Check, sent: boolean) {
+  const state = check.holds ? 'firing' : 'ok';
+  await services.db.query(
+    `UPDATE dashboard_schedules SET alert_state = $2, alert_since = CASE WHEN alert_state IS DISTINCT FROM $2 THEN now() ELSE alert_since END,
+            alert_check = $3, alert_sent_at = CASE WHEN $4 THEN now() ELSE alert_sent_at END
+      WHERE id = $1`,
+    [id, state, JSON.stringify(check), sent],
+  );
+}
+
 /**
  * Sends the deliveries whose time came. Each is claimed first (its next time
  * moved forward in one statement), so another process that saw it due too
- * skips it. A delivery missed while the server was off goes out once.
+ * skips it. A delivery missed while the server was off goes out once. An
+ * alert is checked, and sent only when what it found calls for an email.
  */
 export async function runDueSchedules(services: McpServices, mailer: Mailer, now = new Date(), pdf?: PageRenderer): Promise<{ sent: number; failed: number }> {
   const due = await services.db.query<ScheduleRow>(`${SELECT} WHERE NOT s.paused AND s.next_run_at <= $1 ORDER BY s.next_run_at LIMIT 20`, [now]);
@@ -609,10 +760,29 @@ export async function runDueSchedules(services: McpServices, mailer: Mailer, now
         await fail('no_recipients');
         continue;
       }
+      const read = await readPublished(services, who, r.slug, r.filters, { fresh: true, also: r.condition ? conditionSources(r.condition) : [] });
+      let alert: AlertMail | undefined;
+      if (r.condition) {
+        const check = checkCondition(r.condition, read.result.data, read.money);
+        if (check.holds === null) {
+          // Nothing is known: the state stays as it was, and the next check tries again.
+          await services.db.query('UPDATE dashboard_schedules SET alert_check = $2 WHERE id = $1', [r.id, JSON.stringify(check)]);
+          await fail('figure_failed');
+          continue;
+        }
+        const event = alertEvent(r.condition, r.alert_state, check.holds);
+        if (!event) {
+          await settle(services, r.id, check, false);
+          await record(services, r.id, 'checked', null);
+          continue;
+        }
+        alert = { event, condition: r.condition, check, sources: sourceNames(read.page.doc) };
+      }
       const { messages, failedSources, pdfFailed } = await compose(
         services,
         who,
-        { slug: r.slug, filters: r.filters, attachCsv: r.attach_csv, attachPdf: r.attach_pdf, when: whenOf(r), scheduledBy: r.created_by_name, test: false },
+        read,
+        { slug: r.slug, filters: r.filters, attachCsv: r.attach_csv, attachPdf: r.attach_pdf, when: whenOf(r), scheduledBy: r.created_by_name, test: false, ...(alert ? { alert } : {}) },
         to,
         pdf,
       );
@@ -626,9 +796,12 @@ export async function runDueSchedules(services: McpServices, mailer: Mailer, now
         }
       }
       if (!delivered) {
+        // An alert keeps its state: the next check sends it again.
+        if (alert) await services.db.query('UPDATE dashboard_schedules SET alert_check = $2 WHERE id = $1', [r.id, JSON.stringify(alert.check)]);
         await fail('send_failed');
         continue;
       }
+      if (alert) await settle(services, r.id, alert.check, true);
       sent++;
       await record(services, r.id, 'sent', delivered < messages.length ? 'send_failed' : failedSources ? 'data_failed' : pdfFailed ? 'pdf_failed' : null);
     } catch (err) {

@@ -28,11 +28,14 @@ export interface Call {
   options: QueryOptions;
 }
 
+/** Sales per campaign the stand-in answers with: campaign_0 to campaign_6, 0 to 60. A test may change them. */
+export const fakeSales = (): unknown[][] => Array.from({ length: 7 }, (_, i) => [`campaign_${i}`, i * 10]);
+
 /**
  * A stand-in for a database driver. It knows which credential it was opened
  * with, so tests can prove each team only reaches its own connection.
  */
-export function fakeFactory(calls: Call[]): ConnectorFactory {
+export function fakeFactory(calls: Call[], rows: (sql: string) => unknown[][] = fakeSales): ConnectorFactory {
   return (settings, password) => ({
     async listDatabases() {
       return password === 'secret-spain' ? ['sales_es', 'hr'] : ['sales_co'];
@@ -54,7 +57,7 @@ export function fakeFactory(calls: Call[]): ConnectorFactory {
     },
     async query(sql, options) {
       calls.push({ password, defaultDatabase: settings.defaultDatabase, sql, options });
-      const all = Array.from({ length: 7 }, (_, i) => [`campaign_${i}`, i * 10]);
+      const all = rows(sql);
       return {
         columns: [
           { name: 'campaign', type: 'String' },
@@ -84,13 +87,13 @@ export interface World {
  *   Spain:    Ana (lead), Luis (viewer)       connection to sales_es
  *   Colombia: Eva (editor), Ana (viewer)      connection to sales_co
  */
-export async function buildWorld(): Promise<World> {
+export async function buildWorld(options: { rows?: (sql: string) => unknown[][] } = {}): Promise<World> {
   const db = await openDb({ dataDir: 'memory' });
   const box = new SecretBox(randomBytes(32));
   const calls: Call[] = [];
   // Imported files live in a real file store, in a folder of its own for each world.
   const files = new FileStore(mkdtempSync(join(tmpdir(), 'platform-files-')));
-  const pool = new ConnectorPool({ clickhouse: fakeFactory(calls), files: (settings) => fileConnector(files, settings) }, box);
+  const pool = new ConnectorPool({ clickhouse: fakeFactory(calls, options.rows), files: (settings) => fileConnector(files, settings) }, box);
   const plugins = PluginRegistry.load(resolve('plugins'), () => undefined);
 
   await createOrganization(db, { name: 'Demo Company', slug: 'demo' });

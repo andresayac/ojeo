@@ -31,13 +31,27 @@ describe('the next delivery', () => {
     // 2:00 happens twice when they go back: the first time.
     expect(zonedInstant(2027, 10, 31, 2, 'Europe/Madrid').toISOString()).toBe('2027-10-31T00:00:00.000Z');
   });
+
+  it('comes at the start of the next hour for an alert checked every hour, on the zone’s clock', () => {
+    const hourly = { frequency: 'hourly' as const, hour: 0 };
+    expect(next(hourly, 'Europe/Madrid', '2026-12-05T10:20:00Z')).toBe('2026-12-05T11:00:00.000Z');
+    // Exactly at the hour is not "after".
+    expect(next(hourly, 'Europe/Madrid', '2026-12-05T10:00:00Z')).toBe('2026-12-05T11:00:00.000Z');
+    // Where the clock is half an hour off UTC, its hours start at half past.
+    expect(next(hourly, 'Asia/Kolkata', '2026-12-05T10:20:00Z')).toBe('2026-12-05T10:30:00.000Z');
+    // Across a change of clocks, an hour of real time.
+    expect(next(hourly, 'Europe/Madrid', '2027-03-28T00:59:00Z')).toBe('2027-03-28T01:00:00.000Z');
+    expect(next(hourly, 'Europe/Madrid', '2027-03-28T01:00:00Z')).toBe('2027-03-28T02:00:00.000Z');
+  });
 });
 
 describe('a schedule from a request', () => {
   it('keeps only what its frequency needs and refuses what does not fit', () => {
     expect(parseWhen({ frequency: 'daily', hour: 8, weekday: 3 })).toEqual(when({}));
     expect(parseWhen({ frequency: 'weekly', hour: 0, weekday: 7 })).toEqual(when({ frequency: 'weekly', hour: 0, weekday: 7 }));
-    expect(() => parseWhen({ frequency: 'hourly', hour: 8 })).toThrow(/frequency must be/);
+    // Every hour needs no hour.
+    expect(parseWhen({ frequency: 'hourly', hour: 8, weekday: 2 })).toEqual(when({ frequency: 'hourly', hour: 0 }));
+    expect(() => parseWhen({ frequency: 'twice', hour: 8 })).toThrow(/frequency must be/);
     expect(() => parseWhen({ frequency: 'daily', hour: 24 })).toThrow(/hour must be/);
     expect(() => parseWhen({ frequency: 'weekly', hour: 8 })).toThrow(/weekday must be/);
     expect(() => parseWhen({ frequency: 'monthly', hour: 8, month_day: 31 })).toThrow(/month_day must be/);

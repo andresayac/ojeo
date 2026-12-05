@@ -36,9 +36,9 @@ export const MAX_FIGURES = 12;
 
 const FIGURE_TAGS = new Set(['pt-kpi', 'pt-sparkline']);
 
-/** Figure elements outside repeated parts, of the first tab (or of a page without tabs). */
-function figureElements(doc: DashboardDoc): Element[] {
-  const firstTab = doc.tabs?.[0]?.id;
+/** Figure elements outside repeated parts, of the first tab (or of a page without tabs), or of every tab. */
+export function figureElements(doc: DashboardDoc, everyTab = false): Element[] {
+  const firstTab = everyTab ? undefined : doc.tabs?.[0]?.id;
   const out: Element[] = [];
   const walk = (nodes: ChildNode[], tab: string | undefined) => {
     for (const node of nodes) {
@@ -56,14 +56,14 @@ function figureElements(doc: DashboardDoc): Element[] {
 }
 
 /** A label as written, without bindings the email cannot fill. */
-const plain = (text: string | undefined) => (text ?? '').replace(/\{\{[^{}]*\}\}/g, '').replace(/\s+/g, ' ').trim();
+export const plain = (text: string | undefined) => (text ?? '').replace(/\{\{[^{}]*\}\}/g, '').replace(/\s+/g, ' ').trim();
 
-function objects(source: { columns: { name: string }[]; rows: unknown[][] }): Record<string, unknown>[] {
+export function objects(source: { columns: { name: string }[]; rows: unknown[][] }): Record<string, unknown>[] {
   return source.rows.map((r) => Object.fromEntries(source.columns.map((c, i) => [c.name, r[i]])));
 }
 
 /** A value in a figure's format; null when the rows it covers hold several currencies. */
-function formatted(value: unknown, spec: string | undefined, covered: Record<string, unknown>[], locale: string, currency: string): string | null {
+export function formatted(value: unknown, spec: string | undefined, covered: Record<string, unknown>[], locale: string, currency: string): string | null {
   const parsed = spec ? parseFormatSpec(spec) : null;
   if (!parsed) return formatValue(value, undefined, locale, currency);
   let code = currency;
@@ -91,7 +91,7 @@ function change(current: unknown, previous: unknown, better: string | undefined,
 const aggOf = (value: string | undefined, fallback: Aggregate): Aggregate => (value && isAggregate(value) ? value : fallback);
 
 /** Rows in the order of x: dates and numbers sorted, text as it came. */
-function inOrder(rows: Record<string, unknown>[], x: string): Record<string, unknown>[] {
+export function inOrder(rows: Record<string, unknown>[], x: string): Record<string, unknown>[] {
   const values = rows.map((r) => r[x]);
   if (values.every((v) => toNumber(v) !== null)) return [...rows].sort((a, b) => toNumber(a[x])! - toNumber(b[x])!);
   if (values.every((v) => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}/.test(v))) return [...rows].sort((a, b) => String(a[x]).localeCompare(String(b[x])));

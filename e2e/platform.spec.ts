@@ -199,6 +199,26 @@ test('a delivery by email is scheduled, and a test of it arrives with the dashbo
   expect(sent[0]!.text).toContain('The dashboard is attached as PDF, and its data as CSV.');
 });
 
+test('an alert is set on a key figure, says how it stands now, and its test says it holds', async () => {
+  const panel = page.getByRole('tabpanel', { name: 'Share' });
+  await panel.getByRole('button', { name: 'Set an alert' }).click();
+  await panel.getByRole('combobox', { name: 'Figure', exact: true }).selectOption({ label: 'Revenue' });
+  await panel.getByRole('combobox', { name: 'When it', exact: true }).selectOption('above');
+  await panel.getByRole('spinbutton', { name: 'Threshold', exact: true }).fill('0');
+  // Checked against the data as it is now, before it is saved.
+  await expect(panel.getByText(/^Now: Revenue: \$[\d,.]+ — it holds$/)).toBeVisible();
+  await panel.getByRole('button', { name: 'Set alert', exact: true }).click();
+  await expect(panel.getByText('Alert saved.')).toBeVisible();
+  const item = panel.getByRole('listitem').filter({ hasText: 'Revenue is above 0' });
+  await expect(item).toContainText('Every hour');
+  await expect(item).toContainText('Not checked yet');
+  await item.getByRole('button', { name: 'Send me a test' }).click();
+  await expect(panel.getByText('Test sent to your email.')).toBeVisible({ timeout: 30_000 });
+  const last = JSON.parse(readFileSync(OUTBOX, 'utf8').trim().split('\n').at(-1)!) as { to: string; subject: string; text: string };
+  expect(last).toMatchObject({ to: ADMIN_EMAIL, subject: '[Test] ⚠ Revenue is above $0 · Sample shop sales' });
+  expect(last.text).toMatch(/⚠ Revenue is above \$0\nRevenue: \$[\d,.]+/);
+});
+
 test('the link opens signed out: a wrong password is refused, the right one draws the page', async ({ browser }) => {
   expect(shareLink).not.toBe('');
   const outsider = await newContext(browser);
@@ -256,7 +276,15 @@ test('the assistant looks at the dashboard, drawn on the server, and its picture
   const picture = steps.getByRole('link', { name: /What the assistant saw \(1 of \d\)/ });
   await expect(picture).toBeVisible();
   // A real picture of the page, served to the person who owns the conversation.
-  await expect.poll(() => picture.locator('img').evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth)).toBe(1280);
+  await expect
+    .poll(() =>
+      picture.locator('img').evaluate((el) => {
+        // The e2e project has no DOM types: what an image says about itself.
+        const img = el as unknown as { complete: boolean; naturalWidth: number };
+        return img.complete && img.naturalWidth;
+      }),
+    )
+    .toBe(1280);
   await page.getByRole('button', { name: 'Assistant' }).click();
   await expect(input).toBeHidden();
 });
