@@ -499,9 +499,9 @@ describe('the analysis assistant', () => {
     expect(paramTypeOf('LowCardinality(String)')).toEqual({ type: 'string', nullable: false });
     expect(paramTypeOf('Map(String, UInt8)')).toBeNull();
     const sql = wrapQuery('SELECT brand, leads FROM t;', {
-      evidence: 'E1', kind: 'table', title: 'x', x: '', y: [], columns: ['brand'], where: ["brand == 'ADT'", 'leads >= 3'], sort_by: '', order: 'desc', limit: 0,
+      evidence: 'E1', kind: 'table', title: 'x', x: '', y: [], columns: ['brand'], where: ["brand == 'Acme'", 'leads >= 3'], sort_by: '', order: 'desc', limit: 0,
     });
-    expect(sql).toBe("SELECT `brand`\nFROM (\nSELECT brand, leads FROM t\n) AS pinned\nWHERE `brand` = 'ADT' AND `leads` >= 3");
+    expect(sql).toBe("SELECT `brand`\nFROM (\nSELECT brand, leads FROM t\n) AS pinned\nWHERE `brand` = 'Acme' AND `leads` >= 3");
   });
 
   it('sends back an answer that cites evidence that does not exist, or columns it does not have', async () => {

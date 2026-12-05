@@ -66,7 +66,7 @@ export const AnalysisAnswerSchema = z.object({
         where: z
           .array(z.string().max(160))
           .max(3)
-          .describe('Only rows that meet every condition, each like "valid_sales == 0", "spend > 100" or "brand == \'ADT\'". Empty: all rows.'),
+          .describe('Only rows that meet every condition, each like "valid_sales == 0", "spend > 100" or "brand == \'Acme\'". Empty: all rows.'),
         sort_by: z.string().max(120).describe('Column to sort the rows by. Empty: as the query returned them.'),
         order: z.enum(['desc', 'asc']),
         limit: z.number().int().min(0).max(200).describe('Rows to show at most, after filtering and sorting; 0: all. Keep charts to about 15 bars.'),
