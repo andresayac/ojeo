@@ -1,3 +1,5 @@
+import { guideContextLines } from '../shared/skill.js';
+
 /**
  * What the web app's assistant is told. The text is the same for every
  * conversation and never changes inside one, so it stays cached and the
@@ -97,10 +99,8 @@ export function contextMessage(c: ChatContext): string {
       `- The team works in the time zone ${r.timeZone}: today is ${r.today} there, and date filters count from that day (the database's today() may be another day). Its money is ${r.currency} unless a page or a row says another currency; numbers read as ${r.locale}.`,
     );
   }
-  if (c.guides?.length) {
-    lines.push("- The team's guides (read one with read_guide when it fits the request):");
-    for (const g of c.guides) lines.push(`  - ${g.name}: ${JSON.stringify(g.description)}`);
-  }
+  // The same lines the administration shows the leads as what the assistant sees of their guides.
+  lines.push(...guideContextLines(c.guides ?? []));
   const s = c.selection;
   if (s) {
     const component = s.tag.startsWith('pt-') ? ` (component ${s.tag})` : ` (a <${s.tag}> element)`;

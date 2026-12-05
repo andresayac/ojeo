@@ -169,4 +169,30 @@ Read references/order-rules.md first. Campaign notes are in references/campaigns
     expect((await req('GET', `${COLOMBIA}/orders-guide/search?q=refund`, undefined, eva)).json.total).toBe(0);
     expect((await req('GET', `${COLOMBIA}/orders-guide/search?q=refund`, undefined, ana)).status).toBe(404);
   });
+
+  it('counts, in the list of guides, the files nothing mentions, and counts again once the guide changes', async () => {
+    const counted = async (team: string, cookie: string) =>
+      ((await req('GET', `/api/admin/teams/demo/${team}`, undefined, cookie)).json.guides as { name: string; unmentioned: number; files: number }[]).find(
+        (g) => g.name === 'orders-guide',
+      );
+    // The handbook, the big query and the leftover notes; each team's guide of that name on its own.
+    expect(await counted('spain', ana)).toMatchObject({ files: 5, unmentioned: 3 });
+    expect(await counted('colombia', eva)).toMatchObject({ files: 1, unmentioned: 1 });
+    // The same count as the reader's filter.
+    const files = (await req('GET', `${SPAIN}/orders-guide/files`, undefined, ana)).json.files as { mentioned: boolean }[];
+    expect(files.filter((f) => !f.mentioned)).toHaveLength(3);
+
+    expect((await req('DELETE', `${SPAIN}/orders-guide/files/notes/leftover.md`, undefined, ana)).status).toBe(200);
+    expect(await counted('spain', ana)).toMatchObject({ files: 4, unmentioned: 2 });
+
+    // Instructions that now name the big query; then a new name, which keeps the count.
+    const guide = (await req('GET', `${SPAIN}/orders-guide`, undefined, ana)).json as { description: string; body: string };
+    const body = `${guide.body}\nLong runs are in sql/big.sql.`;
+    expect((await req('PUT', `${SPAIN}/orders-guide`, { name: 'orders-guide', description: guide.description, body }, ana)).status).toBe(200);
+    expect(await counted('spain', ana)).toMatchObject({ unmentioned: 1 });
+    expect((await req('PUT', `${SPAIN}/orders-guide`, { name: 'orders-rules', description: guide.description, body }, ana)).status).toBe(200);
+    const renamed = (await req('GET', '/api/admin/teams/demo/spain', undefined, ana)).json.guides.find((g: { name: string }) => g.name === 'orders-rules');
+    expect(renamed).toMatchObject({ files: 4, unmentioned: 1 });
+    expect(await counted('colombia', eva)).toMatchObject({ unmentioned: 1 });
+  });
 });

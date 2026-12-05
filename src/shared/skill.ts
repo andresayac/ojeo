@@ -185,6 +185,23 @@ export function skillFile(g: GuideText): string {
   return `---\nname: ${g.name}\ndescription: ${JSON.stringify(g.description)}\n---\n\n${g.body.trim()}\n`;
 }
 
+/**
+ * The lines that list the team's guides in the context message of every
+ * assistant turn (contextMessage in src/ai/prompt.ts): a header, then each
+ * guide's name and description. Shared with the administration, which shows
+ * the leads these exact lines and what they cost on every message.
+ */
+export const GUIDES_CONTEXT_HEADER = "- The team's guides (read one with read_guide when it fits the request):";
+
+export function guideContextLine(g: { name: string; description: string }): string {
+  return `  - ${g.name}: ${JSON.stringify(g.description)}`;
+}
+
+/** No lines at all when the team has no guides. */
+export function guideContextLines(guides: { name: string; description: string }[]): string[] {
+  return guides.length ? [GUIDES_CONTEXT_HEADER, ...guides.map(guideContextLine)] : [];
+}
+
 /** What is wrong with a guide, as message keys for the person; empty when it can be saved. */
 export function guideProblems(g: GuideText): ('guide.name' | 'guide.description' | 'guide.body')[] {
   const out: ('guide.name' | 'guide.description' | 'guide.body')[] = [];

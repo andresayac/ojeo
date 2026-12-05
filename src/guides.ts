@@ -70,18 +70,39 @@ export async function listGuides(db: Db, teamId: string): Promise<GuideSummary[]
   return db.query<GuideSummary>('SELECT name, description FROM team_guides WHERE team_id = $1 ORDER BY name', [teamId]);
 }
 
-/** The guides with who changed each and when, and their files, for the team's administration. */
+/**
+ * How many files of each guide nothing mentions, kept by guide and version.
+ * Counting means reading every file, so it is done once per version: a
+ * guide's updated_at moves with its instructions and with every file added
+ * or removed (saveGuide, importGuide, deleteGuideFile), and the next list
+ * counts that guide again. Each server process keeps its own few numbers.
+ */
+const unmentionedCounts = new Map<string, { version: string; count: number }>();
+const MAX_KEPT_COUNTS = 10_000;
+
+function keepUnmentioned(teamId: string, name: string, version: string, count: number) {
+  // Renamed and deleted guides leave entries behind: past a bound, they all go and are counted again.
+  if (unmentionedCounts.size >= MAX_KEPT_COUNTS) unmentionedCounts.clear();
+  unmentionedCounts.set(`${teamId}\n${name}`, { version, count });
+}
+
+/**
+ * The guides with who changed each and when, their files, and how many of
+ * those nothing mentions (the guide reader's "Not mentioned" filter), for the
+ * team's administration.
+ */
 export async function listGuidesForAdmin(db: Db, teamId: string) {
   const rows = await db.query<{
     name: string;
     description: string;
     size: number;
     updated_at: Date | string;
+    version: string;
     updated_by: string | null;
     files: number | string;
     files_size: number | string;
   }>(
-    `SELECT g.name, g.description, length(g.body) AS size, g.updated_at, u.name AS updated_by,
+    `SELECT g.name, g.description, length(g.body) AS size, g.updated_at, g.updated_at::text AS version, u.name AS updated_by,
             coalesce(f.files, 0) AS files, coalesce(f.size, 0) AS files_size
        FROM team_guides g
        LEFT JOIN users u ON u.id = g.updated_by
@@ -90,13 +111,26 @@ export async function listGuidesForAdmin(db: Db, teamId: string) {
       WHERE g.team_id = $1 ORDER BY g.name`,
     [teamId],
   );
-  return rows.map((r) => ({
-    ...r,
-    size: Number(r.size),
-    files: Number(r.files),
-    files_size: Number(r.files_size),
-    updated_at: new Date(r.updated_at).toISOString(),
-  }));
+  const out = [];
+  for (const { version, ...r } of rows) {
+    const files = Number(r.files);
+    let unmentioned = 0;
+    if (files > 0) {
+      const known = unmentionedCounts.get(`${teamId}\n${r.name}`);
+      unmentioned = known?.version === version ? known.count : await countUnmentioned(db, teamId, r.name, version);
+    }
+    out.push({ ...r, size: Number(r.size), files, files_size: Number(r.files_size), unmentioned, updated_at: new Date(r.updated_at).toISOString() });
+  }
+  return out;
+}
+
+/** Reads one guide's texts to count the files nothing mentions, and keeps the count for that version. */
+async function countUnmentioned(db: Db, teamId: string, name: string, version: string): Promise<number> {
+  const guide = await db.query<{ body: string }>('SELECT body FROM team_guides WHERE team_id = $1 AND name = $2', [teamId, name]);
+  const files = await db.query<{ path: string; body: string }>('SELECT path, body FROM team_guide_files WHERE team_id = $1 AND guide_name = $2', [teamId, name]);
+  const count = files.length - mentionedFiles(guide[0]?.body ?? '', files).size;
+  keepUnmentioned(teamId, name, version, count);
+  return count;
 }
 
 async function notFound(db: Db, teamId: string, name: string): Promise<UserError> {
@@ -327,7 +361,10 @@ async function insertFiles(tx: Db, teamId: string, guide: string, userId: string
  * page a lead opens now and then; the assistant's tools never do it.
  */
 export async function listGuideFiles(db: Db, teamId: string, name: string) {
-  const guide = await db.query<{ body: string }>('SELECT body FROM team_guides WHERE team_id = $1 AND name = $2', [teamId, name]);
+  const guide = await db.query<{ body: string; version: string }>('SELECT body, updated_at::text AS version FROM team_guides WHERE team_id = $1 AND name = $2', [
+    teamId,
+    name,
+  ]);
   if (!guide[0]) throw await notFound(db, teamId, name);
   const rows = await db.query<{ path: string; body: string; title: string; updated_at: Date | string; updated_by: string | null }>(
     `SELECT f.path, f.body, f.title, f.updated_at, u.name AS updated_by
@@ -336,6 +373,8 @@ export async function listGuideFiles(db: Db, teamId: string, name: string) {
     [teamId, name],
   );
   const mentioned = mentionedFiles(guide[0].body, rows);
+  // Counted anyway: the list of guides needs not read this version again.
+  keepUnmentioned(teamId, name, guide[0].version, rows.length - mentioned.size);
   return rows.map(({ body, ...r }) => ({
     ...r,
     size: body.length,

@@ -4,7 +4,7 @@ import { createApp } from '../src/app.js';
 import { authenticate } from '../src/auth.js';
 import { openToolBox } from '../src/ai/agent.js';
 import { contextMessage } from '../src/ai/prompt.js';
-import { guideProblems, parseSkillFile, skillFile } from '../src/shared/skill.js';
+import { guideContextLines, guideProblems, parseSkillFile, skillFile } from '../src/shared/skill.js';
 import { buildWorld, PASSWORD, type World } from './helpers.js';
 
 /** Guides the team's leads write for the assistant (Agent Skills format). */
@@ -78,7 +78,7 @@ describe('guides in the team administration, MCP and the assistant', () => {
 
     const team = await req('GET', '/api/admin/teams/demo/spain', undefined, ana);
     expect(team.json.guides).toEqual([
-      { name: 'sales-drop', description: GUIDE.description, size: GUIDE.body.length, updated_at: expect.any(String), updated_by: 'Ana', files: 0, files_size: 0 },
+      { name: 'sales-drop', description: GUIDE.description, size: GUIDE.body.length, updated_at: expect.any(String), updated_by: 'Ana', files: 0, files_size: 0, unmentioned: 0 },
     ]);
     const one = await req('GET', '/api/admin/teams/demo/spain/guides/sales-drop', undefined, ana);
     expect(one.json).toMatchObject({ ...GUIDE, updated_by: 'Ana' });
@@ -136,5 +136,12 @@ describe('guides in the team administration, MCP and the assistant', () => {
     const text = contextMessage({ language: 'es', guides: [{ name: 'sales-drop', description: 'When "sales" drop' }] });
     expect(text).toContain("- The team's guides (read one with read_guide when it fits the request):\n  - sales-drop: \"When \\\"sales\\\" drop\"");
     expect(contextMessage({ language: 'es' })).not.toContain('guides');
+    // The administration shows the leads these same lines, from the same function.
+    const guides = [
+      { name: 'campaign-review', description: 'When someone asks how a campaign did' },
+      { name: 'sales-drop', description: 'When "sales" drop\nby region' },
+    ];
+    expect(contextMessage({ language: 'en', guides })).toContain(`\n${guideContextLines(guides).join('\n')}`);
+    expect(guideContextLines([])).toEqual([]);
   });
 });
