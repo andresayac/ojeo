@@ -113,7 +113,7 @@ Datasets (the named, reusable queries behind every figure):
 | CON-1 | Dataset = SQL + typed parameters + output columns inferred when it runs. It belongs to a team and to a connection. | Core | Done |
 | CON-2 | Parameters bound safely; never string concatenation. | Core | Done |
 | CON-7 (new) | Delete or rename a dataset that no dashboard uses. | Core | Done. Team leads, in Administration |
-| CON-3 | Result cache per dataset and parameters, with configurable expiry. | Later | Partial. Results are kept 5 minutes from when they were fetched, shared by every server process on PostgreSQL, and **Refresh** replaces them; the time is not configurable |
+| CON-3 | Result cache per dataset and parameters, with configurable expiry. | Later | Done. Results are kept from when they were fetched, shared by every server process on PostgreSQL, and **Refresh** replaces them. A team lead chooses the time per dataset in **Administration › Datasets**: not at all (always live), 1 or 15 minutes, 1 or 6 hours, a day, or the default of 5 minutes; a new choice applies at once and is in the activity log. Where an element's data comes from says how long its results are kept |
 | CON-4 | A dataset can be based on another, so rules are not repeated. | Later | Not started |
 | CON-6 | Run history and combining results from several connections. | Later | Not started |
 
@@ -303,7 +303,7 @@ Core requirements, by step of the loop:
 | Sign-in and tokens | 2 | 0 | 0 |
 | **Core, total (61)** | **60** | **1** | **0** |
 
-Around the core: the 33 support requirements are done. Of the 38 later requirements, 11 are done (ANA-13, AUT-3, CMP-7, CMP-8, FUE-9, IA-9, IA-10, SHR-3, SHR-4, SHR-5, TAB-16), 6 are partly covered (ANA-12, AUT-4, CON-3, CRE-12, TAB-8, TAB-14) and the rest are not started.
+Around the core: the 33 support requirements are done. Of the 38 later requirements, 12 are done (ANA-13, AUT-3, CMP-7, CMP-8, CON-3, FUE-9, IA-9, IA-10, SHR-3, SHR-4, SHR-5, TAB-16), 5 are partly covered (ANA-12, AUT-4, CRE-12, TAB-8, TAB-14) and the rest are not started.
 
 So the loop from creating a report to delivering it is built, and a first report no longer needs a database: a file or the sample data is enough. What is left in the core is the product's name (OSS-1).
 
@@ -328,7 +328,7 @@ In this order. Each item closes a gap in the core.
 5. **Open source basics** (OSS-1): license, contribution guide and public repository are done; the name is still the owner's decision.
 6. **Components from real reports** (CMP-6): done, with dependent and search filters (TAB-13).
 
-After the core, in the order they are most likely to matter: plugins for connectors, themes and formats (CMP-9), application connectors over MCP (MCP-2 to MCP-10), and a cache whose time each dataset chooses (CON-3).
+After the core, in the order they are most likely to matter: plugins for connectors, themes and formats (CMP-9), and application connectors over MCP (MCP-2 to MCP-10).
 
 What has been delivered so far is described in the README: the MCP server and the data layer, the page format with its components and plugins, administration, the Docker installation, the assistant next to the dashboard, the creation wizard, editing by selecting and touching, version history, the analysis assistant, guides, certified datasets, the audit log, the regional and currency settings, the controls to edit a component by hand, the design systems, the assistant looking at the dashboard, single sign-on, the team's own components, the plugin kit, alerts with reconciliation checks, embedding in other sites, scheduled investigations, two-step sign-in, and investigations shared with the team.
 

@@ -6,14 +6,15 @@ import type { QueryResult } from './connectors/types.js';
 
 /**
  * Dashboard data kept between requests: the rows of a data source, per team,
- * dataset version and parameters, served for a few minutes counted from when
- * they were fetched. With the embedded database, which only one process opens,
- * a process keeps them in memory. On a PostgreSQL server, which several
+ * dataset version and parameters, served for a time counted from when they
+ * were fetched: five minutes, or what a team lead chose for the dataset. With
+ * the embedded database, which only one process opens, a process keeps them in
+ * memory. On a PostgreSQL server, which several
  * processes can share, they live in the database: every process serves the
  * same rows with the same fetch time, and a refresh replaces them for all.
  */
 
-/** How long a result is served, from when its rows were fetched. */
+/** How long a result is served, from when its rows were fetched, unless its dataset says otherwise. */
 export const RESULT_TTL_MS = 5 * 60_000;
 /** Results a process keeps in memory; the least recently used go first. */
 export const RESULTS_IN_MEMORY = 300;
@@ -39,8 +40,8 @@ export interface CachedResult extends QueryResult {
 export interface ResultCache {
   /** The result kept for `key`, unless it expired. */
   get(key: string): Promise<CachedResult | undefined>;
-  /** Keeps a result fetched now, in place of any other for `key`. Never throws: a result that cannot be kept is still returned. */
-  set(key: string, teamId: string, result: QueryResult): Promise<CachedResult>;
+  /** Keeps a result fetched now, in place of any other for `key`, for `ttlMs`. Never throws: a result that cannot be kept is still returned. */
+  set(key: string, teamId: string, result: QueryResult, ttlMs?: number): Promise<CachedResult>;
 }
 
 /** A map that keeps its most recently used entries, up to a number of them. */
@@ -69,7 +70,7 @@ class Recent<V> {
   }
 }
 
-const cached = (result: QueryResult, fetchedAt: Date): CachedResult => ({
+export const cached = (result: QueryResult, fetchedAt: Date): CachedResult => ({
   columns: result.columns,
   rows: result.rows,
   truncated: result.truncated,
@@ -89,9 +90,9 @@ export class MemoryResults implements ResultCache {
     return undefined;
   }
 
-  async set(key: string, _teamId: string, result: QueryResult): Promise<CachedResult> {
+  async set(key: string, _teamId: string, result: QueryResult, ttlMs = RESULT_TTL_MS): Promise<CachedResult> {
     const value = cached(result, new Date());
-    this.#entries.set(key, { value, expires: value.fetchedAt.getTime() + RESULT_TTL_MS });
+    this.#entries.set(key, { value, expires: value.fetchedAt.getTime() + ttlMs });
     return value;
   }
 }
@@ -158,7 +159,7 @@ export class SharedResults implements ResultCache {
     return undefined;
   }
 
-  async set(key: string, teamId: string, result: QueryResult): Promise<CachedResult> {
+  async set(key: string, teamId: string, result: QueryResult, ttlMs = RESULT_TTL_MS): Promise<CachedResult> {
     const keyHash = hashToken(key);
     try {
       const payload = await encode(result);
@@ -166,7 +167,7 @@ export class SharedResults implements ResultCache {
         // Kept here only. Whatever the database held for the key is older: no process serves it any longer.
         await this.db.query('DELETE FROM dataset_results WHERE key_hash = $1', [keyHash]);
         const value = cached(result, new Date());
-        this.#local.set(keyHash, { value, localUntil: value.fetchedAt.getTime() + RESULT_TTL_MS });
+        this.#local.set(keyHash, { value, localUntil: value.fetchedAt.getTime() + ttlMs });
         return value;
       }
       // Whole milliseconds, so the time read back in JavaScript is exactly the stored one.
@@ -177,7 +178,7 @@ export class SharedResults implements ResultCache {
            team_id = EXCLUDED.team_id, fetched_at = EXCLUDED.fetched_at, expires_at = EXCLUDED.expires_at,
            bytes = EXCLUDED.bytes, payload = EXCLUDED.payload
          RETURNING fetched_at`,
-        [keyHash, teamId, RESULT_TTL_MS, payload.length, payload],
+        [keyHash, teamId, ttlMs, payload.length, payload],
       );
       const value = cached(result, new Date(rows[0]!.fetched_at));
       this.#local.set(keyHash, { value });

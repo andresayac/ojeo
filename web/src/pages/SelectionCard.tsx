@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { api, type Dashboard, type DashboardData, type FrameSelection, type SourceInfo } from '../api';
-import { t, type MessageKey } from '../i18n';
+import { keptFor, t, type MessageKey } from '../i18n';
 import { ErrorText } from '../ui';
 
 /**
@@ -133,6 +133,7 @@ function Source({ dashboard, version, source, loadedAt }: { dashboard: Dashboard
             </p>
           )}
           {info?.description && <p className="small">{info.description}</p>}
+          {info && <p className="muted small">{info.cache_seconds === 0 ? t('sel.live') : t('sel.kept', { time: keptFor(info.cache_seconds ?? 300) })}</p>}
           {info && Object.keys(info.params).length > 0 && (
             <p className="muted small">
               {t('sel.params')}{' '}

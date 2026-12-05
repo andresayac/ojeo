@@ -108,6 +108,7 @@ const ADMIN_ACTIONS: [method: string, pattern: string, action: string][] = [
   ['DELETE', '/api/admin/teams/:org/:team/guides/:name/removed', 'guide.files_allowed'],
   ['PUT', '/api/admin/teams/:org/:team/datasets/:name/certified', 'dataset.certify'],
   ['DELETE', '/api/admin/teams/:org/:team/datasets/:name/certified', 'dataset.uncertify'],
+  ['PUT', '/api/admin/teams/:org/:team/datasets/:name/cache', 'dataset.cache'],
   ['DELETE', '/api/admin/teams/:org/:team/datasets/:name', 'dataset.delete'],
   ['PATCH', '/api/admin/teams/:org/:team/datasets/:name', 'dataset.rename'],
 ];

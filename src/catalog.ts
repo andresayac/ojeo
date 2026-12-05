@@ -79,9 +79,10 @@ export async function teamDatasets(db: Db, teamId: string) {
     updated_by: string | null;
     certified_at: Date | string | null;
     certified_by: string | null;
+    cache_seconds: number | null;
   }>(
     `SELECT d.name, d.description, c.name AS connection, d.parameters, d.columns, d.version, d.updated_at,
-            u.name AS updated_by, d.certified_at, cu.name AS certified_by
+            u.name AS updated_by, d.certified_at, cu.name AS certified_by, d.cache_seconds
        FROM datasets d
        JOIN connections c ON c.id = d.connection_id
        LEFT JOIN users u ON u.id = d.updated_by
@@ -104,6 +105,8 @@ export async function teamDatasets(db: Db, teamId: string) {
     certified: r.certified_at !== null,
     certified_at: r.certified_at ? new Date(r.certified_at).toISOString() : null,
     certified_by: r.certified_by,
+    // How long dashboards are served its results; null: the platform's default.
+    cache_seconds: r.cache_seconds,
   }));
 }
 
@@ -157,6 +160,22 @@ export async function renameDataset(db: Db, teamId: string, name: string, next: 
   const taken = await db.query('SELECT 1 FROM datasets WHERE team_id = $1 AND name = $2', [teamId, next]);
   if (taken.length) throw new UserError(`There is already a dataset "${next}" in this team.`, 'invalid', 'dataset.name_taken', { p1: next });
   await db.query('UPDATE datasets SET name = $3, updated_at = now() WHERE team_id = $1 AND name = $2', [teamId, name, next]);
+}
+
+/** How long a dataset's results may be kept: not at all, a minute, five (the default), fifteen, an hour, six hours, a day. */
+export const CACHE_CHOICES = [0, 60, 300, 900, 3600, 21600, 86400] as const;
+
+/**
+ * How long dashboards are served a dataset's results before its query runs
+ * again: longer for heavy queries on data that changes slowly, nothing for
+ * data that must always be live. Null goes back to the platform's default.
+ */
+export async function setDatasetCache(db: Db, teamId: string, name: string, seconds: unknown) {
+  if (seconds !== null && !(CACHE_CHOICES as readonly unknown[]).includes(seconds)) {
+    throw new UserError(`seconds must be one of ${CACHE_CHOICES.join(', ')}, or null for the default.`, 'invalid', 'dataset.bad_cache', { p1: CACHE_CHOICES.join(', ') });
+  }
+  const rows = await db.query('UPDATE datasets SET cache_seconds = $3 WHERE team_id = $1 AND name = $2 RETURNING name', [teamId, name, seconds]);
+  if (!rows.length) throw new UserError(`There is no dataset "${name}" in this team.`, 'not_found', 'dataset.not_found', { p1: name });
 }
 
 /** Certifies a dataset as the person (a lead), or removes the certification (userId null). */

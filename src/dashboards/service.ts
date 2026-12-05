@@ -716,6 +716,7 @@ export class Dashboards {
       certified_by: dataset?.certified_by ?? null,
       columns: dataset?.columns ?? [],
       sql: dataset?.sql ?? null,
+      cache_seconds: dataset?.cache_seconds ?? null,
     };
   }
 

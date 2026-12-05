@@ -68,7 +68,7 @@ import {
   searchGuides,
   searchWords,
 } from '../guides.js';
-import { deleteDataset, renameDataset, setCertified, teamDataset, teamDatasets } from '../catalog.js';
+import { deleteDataset, renameDataset, setCertified, setDatasetCache, teamDataset, teamDatasets } from '../catalog.js';
 import { shareLinksEnabled } from '../shares.js';
 import { parseDomains } from '../schedules/outside.js';
 import { deleteDesignSystem, listDesignSystems, saveDesignSystem, setTeamDesignSystem, teamDesignChoices } from '../design-systems.js';
@@ -770,6 +770,17 @@ export function adminRoutes(app: ApiApp, services: PlatformServices, options: Ad
       const team = await managedTeam(c, s.userId);
       await setCertified(db, team.id, c.req.param('name') ?? '', null);
       return c.json({ ok: true });
+    }),
+  );
+
+  // How long dashboards are served a dataset's results before its query runs again.
+  app.put(
+    '/api/admin/teams/:org/:team/datasets/:name/cache',
+    guarded(async (c, s) => {
+      const team = await managedTeam(c, s.userId);
+      const seconds = (await body(c))['seconds'];
+      await setDatasetCache(db, team.id, c.req.param('name') ?? '', seconds === undefined ? null : seconds);
+      return c.json({ seconds: seconds ?? null });
     }),
   );
 

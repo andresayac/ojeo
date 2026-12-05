@@ -10,7 +10,7 @@ import { UserError } from './errors.js';
 import { listGuides } from './guides.js';
 import { checkParamDefs, resolveParams, type ParamDef } from './params.js';
 import type { DatasetInfo } from './dashboards/validate.js';
-import { MemoryResults, type CachedResult, type ResultCache } from './results.js';
+import { cached, MemoryResults, RESULT_TTL_MS, type CachedResult, type ResultCache } from './results.js';
 import { checkFileSql, checkMysqlSql, checkPostgresSql, checkReadOnlySql, type SqlDialect } from './sql-guard.js';
 
 /** The SQL dialect of a kind of connection: imported files are read with DuckDB. */
@@ -198,6 +198,8 @@ interface DatasetVersionRow {
   /** Null when the connection was deleted (only possible for a version no published dashboard reads). */
   connection_name: string | null;
   connection_at: Date | string | null;
+  /** How long its results are served, as a team lead chose it; null: the platform's default. */
+  cache_seconds: number | null;
 }
 
 /** The version of a dataset that a published dashboard was published with. */
@@ -620,7 +622,7 @@ export class Workspace {
   /** A dataset as it runs: its latest version, or the version a published dashboard was published with. */
   async #datasetVersion(name: string, pin?: DatasetPin): Promise<DatasetVersionRow> {
     const rows = await this.#version<DatasetVersionRow>(
-      `SELECT d.id, d.name, v.version, v.sql, v.parameters, c.name AS connection_name, c.updated_at AS connection_at
+      `SELECT d.id, d.name, v.version, v.sql, v.parameters, c.name AS connection_name, c.updated_at AS connection_at, d.cache_seconds
          FROM datasets d
          JOIN dataset_versions v ON v.dataset_id = d.id
          LEFT JOIN connections c ON c.id = v.connection_id AND c.team_id = d.team_id`,
@@ -636,7 +638,8 @@ export class Workspace {
    * Where a dashboard's data source comes from, for the selection card: the
    * dataset's description, and the query and columns of the version that
    * runs. A certification covers the latest version only, so a published
-   * dashboard that reads an older one does not show it.
+   * dashboard that reads an older one does not show it. It also says how long
+   * its results are kept, which is why a number may not have moved yet.
    */
   async datasetSource(name: string, pin?: DatasetPin) {
     const rows = await this.#version<{
@@ -647,8 +650,9 @@ export class Workspace {
       columns: { name: string; type: string }[];
       certified_at: Date | string | null;
       certified_by_name: string | null;
+      cache_seconds: number | null;
     }>(
-      `SELECT d.description, d.version AS latest, v.version, v.sql, v.columns, d.certified_at, u.name AS certified_by_name
+      `SELECT d.description, d.version AS latest, v.version, v.sql, v.columns, d.certified_at, u.name AS certified_by_name, d.cache_seconds
          FROM datasets d
          JOIN dataset_versions v ON v.dataset_id = d.id
          LEFT JOIN users u ON u.id = d.certified_by`,
@@ -666,6 +670,7 @@ export class Workspace {
       certified_by: certified ? r.certified_by_name : null,
       columns: r.columns,
       sql: r.sql,
+      cache_seconds: r.cache_seconds,
     };
   }
 
@@ -726,19 +731,23 @@ export class Workspace {
     // stand for another's. A connection whose data was replaced (an imported file) is not served from the cache.
     const ds = await this.#datasetVersion(name, options.pin);
     const at = (v: Date | string | null) => (v === null ? '' : new Date(v).toISOString());
-    const key = `${this.who.teamId}|${ds.id}|${ds.version}|${at(ds.connection_at)}|${limit}|${JSON.stringify(params)}`;
+    // How long the dataset's results are kept is part of the key: a new choice applies at once.
+    const ttlMs = ds.cache_seconds === null ? RESULT_TTL_MS : ds.cache_seconds * 1000;
+    const key = `${this.who.teamId}|${ds.id}|${ds.version}|${at(ds.connection_at)}|${limit}|${ttlMs}|${JSON.stringify(params)}`;
     const results = this.#s.results ?? processResults;
     if (!options.fresh) {
-      const hit = await results.get(key);
+      const hit = ttlMs > 0 ? await results.get(key) : undefined;
       if (hit) return hit;
-      // Many people opening the same dashboard at once share one query.
+      // Many people opening the same dashboard at once share one query, also of a dataset that keeps nothing:
+      // rows still being fetched are not old ones.
       const running = inFlight.get(key);
       if (running) return running.join(signal);
     }
     // The result is kept as soon as it arrives, also when the person who started the query has gone.
     const shared: SharedRun<CachedResult> = new SharedRun(async () => {
       const { result } = await this.#run(ds, params, (max) => Math.min(limit, max), 'dashboard', shared.signal);
-      return results.set(key, this.who.teamId, result);
+      // A dataset that keeps nothing: the rows go to whoever asked, and every view runs its query.
+      return ttlMs > 0 ? results.set(key, this.who.teamId, result, ttlMs) : cached(result, new Date());
     });
     inFlight.set(key, shared);
     try {

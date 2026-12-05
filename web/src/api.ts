@@ -738,6 +738,8 @@ export interface SourceInfo {
   certified_by: string | null;
   columns: { name: string; type: string }[];
   sql: string | null;
+  /** How long its results are kept, in seconds: 0 not at all, null the default (five minutes). */
+  cache_seconds: number | null;
 }
 
 export interface DrillRows {
@@ -853,7 +855,12 @@ export interface TeamDataset {
   certified: boolean;
   certified_at: string | null;
   certified_by: string | null;
+  /** How long its results are kept for dashboards, in seconds: 0 not at all, null the default (five minutes). */
+  cache_seconds: number | null;
 }
+
+/** The lengths a lead can choose to keep a dataset's results for, in seconds. */
+export const CACHE_CHOICES = [0, 60, 300, 900, 3600, 21600, 86400] as const;
 
 export interface TeamDatasetDetail extends Omit<TeamDataset, 'parameters' | 'columns'> {
   sql: string;
@@ -1248,6 +1255,9 @@ export const admin = {
   dataset: (team: string, name: string) => request<TeamDatasetDetail>('GET', `${teamPath(team)}/datasets/${enc(name)}`),
   certifyDataset: (team: string, name: string, on: boolean) =>
     request<{ ok: true }>(on ? 'PUT' : 'DELETE', `${teamPath(team)}/datasets/${enc(name)}/certified`),
+  /** How long dashboards are served a dataset's results before its query runs again; null is the default. */
+  setDatasetCache: (team: string, name: string, seconds: number | null) =>
+    request<{ seconds: number | null }>('PUT', `${teamPath(team)}/datasets/${enc(name)}/cache`, { seconds }),
   guide: (team: string, name: string) => request<TeamGuide>('GET', `${teamPath(team)}/guides/${enc(name)}`),
   createGuide: (team: string, guide: { name: string; description: string; body: string }) =>
     request<{ name: string; status: 'created' }>('POST', `${teamPath(team)}/guides`, guide),

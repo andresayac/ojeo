@@ -132,6 +132,15 @@ export function plural(n: number, one: MessageKey, other: MessageKey, vars: Reco
   return t(new Intl.PluralRules(current).select(n) === 'one' ? one : other, { n, ...vars });
 }
 
+/** How long a dataset's results are kept, in words: null is the platform's default. */
+export function keptFor(seconds: number | null): string {
+  if (seconds === null) return t('team.datasets.keep.default');
+  if (seconds === 0) return t('team.datasets.keep.none');
+  if (seconds < 3600) return plural(seconds / 60, 'team.datasets.keep.minutes.one', 'team.datasets.keep.minutes.other');
+  if (seconds < 86400) return plural(seconds / 3600, 'team.datasets.keep.hours.one', 'team.datasets.keep.hours.other');
+  return plural(seconds / 86400, 'team.datasets.keep.days.one', 'team.datasets.keep.days.other');
+}
+
 /** A server error in the interface language, when there is a translation for its code. */
 export function translateError(message: string, code?: string, params?: Record<string, unknown>): string {
   const catalog = catalogs[current]?.errors;

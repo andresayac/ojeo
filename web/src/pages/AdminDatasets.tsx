@@ -1,13 +1,18 @@
 import { useRef, useState, type FormEvent } from 'react';
-import { admin, type TeamAdmin, type TeamDatasetDetail } from '../api';
-import { plural, relativeTime, t } from '../i18n';
+import { admin, CACHE_CHOICES, type TeamAdmin, type TeamDatasetDetail } from '../api';
+import { keptFor, plural, relativeTime, t } from '../i18n';
 import { Link } from '../router';
 import { confirmAction, ErrorText, useAction } from '../ui';
+
+/** The platform's own time: offered once, as the default, unless a lead chose it outright. */
+const DEFAULT_SECONDS = 300;
 
 /**
  * The team's datasets as its leads review them: where each one is used, who
  * changed it last, and its query. A lead certifies the ones whose rules they
- * checked; the assistant and Claude prefer those over writing new SQL.
+ * checked; the assistant and Claude prefer those over writing new SQL. For
+ * each, they choose how long dashboards are served its results before its
+ * query runs again.
  */
 export function Datasets({ team, data, reload }: { team: string; data: TeamAdmin; reload: () => Promise<void> }) {
   const [open, setOpen] = useState<string | null>(null);
@@ -46,6 +51,12 @@ export function Datasets({ team, data, reload }: { team: string; data: TeamAdmin
       if (open === name) await readDetail(name);
     });
   };
+
+  const keep = (name: string, seconds: number | null) =>
+    void action.run(async () => {
+      await admin.setDatasetCache(team, name, seconds);
+      await reload();
+    });
 
   const rename = (e: FormEvent) => {
     e.preventDefault();
@@ -123,6 +134,22 @@ export function Datasets({ team, data, reload }: { team: string; data: TeamAdmin
                   </span>
                 ))}
               </span>
+              <label className="field inline dataset-cache">
+                <span className="muted small">{t('team.datasets.keep')}</span>
+                <select
+                  aria-label={t('team.datasets.keepOf', { name: d.name })}
+                  value={d.cache_seconds === null ? '' : String(d.cache_seconds)}
+                  disabled={action.busy}
+                  onChange={(e) => keep(d.name, e.target.value === '' ? null : Number(e.target.value))}
+                >
+                  <option value="">{t('team.datasets.keep.default')}</option>
+                  {CACHE_CHOICES.filter((s) => s !== DEFAULT_SECONDS || d.cache_seconds === s).map((s) => (
+                    <option key={s} value={s}>
+                      {keptFor(s)}
+                    </option>
+                  ))}
+                </select>
+              </label>
             </div>
             <span className="row">
               <button type="button" className="btn btn-small btn-ghost" aria-expanded={open === d.name} onClick={() => toggle(d.name)}>
