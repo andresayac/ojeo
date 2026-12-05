@@ -3,6 +3,7 @@ import { chat, errorText, type AiUsage, type ChatChange, type ChatContext, type 
 import { AnalysisAnswer, EvidenceBody, EvidenceChip, EvidenceDialog } from './AnalysisAnswer';
 import { PlanCard, ProposalList } from './PlanCard';
 import { currentLanguage, plural, relativeTime, t, translateError, type MessageKey } from '../i18n';
+import { noticeText } from '../notices';
 import { Link, useNavigate } from '../router';
 import { hueStyle } from '../shell';
 import { useTabActive, useTabBusy, useTabTitle } from '../tabs';
@@ -88,8 +89,6 @@ const TOOL_KEYS = new Set([
   'read_guide',
   'list_dashboard_versions',
 ]);
-
-const NOTICES = new Set(['refusal', 'limit', 'max_steps', 'truncated', 'stopped', 'fallback', 'budget', 'model_changed', 'long_conversation', 'compacted', 'context_full']);
 
 export function toolLabel(name: string): string {
   return TOOL_KEYS.has(name) ? t(`chat.tool.${name}` as MessageKey) : name;
@@ -598,7 +597,7 @@ export function ChatPanel(props: ChatPanelProps) {
         setUsage((u) => ({ enabled: true, default_limit: u?.default_limit ?? true, used_usd: e.used_usd, limit_usd: e.limit_usd }));
         return;
       case 'notice': {
-        const message = NOTICES.has(e.code) ? t(`chat.notice.${e.code}` as MessageKey) : e.message;
+        const message = noticeText(e.code, e.message);
         setItems((prev) => [...prev, { kind: 'notice', turn: now, code: e.code, message }]);
         return;
       }

@@ -14,6 +14,7 @@ import {
   type WizardChoices,
 } from '../api';
 import { currentLanguage, t, translateError, type MessageKey } from '../i18n';
+import { noticeText } from '../notices';
 import { Link, useNavigate } from '../router';
 import { useTab, useTabBusy } from '../tabs';
 import { AppWindow, Check, TriangleAlert } from 'lucide-react';
@@ -103,7 +104,6 @@ interface Live {
 }
 const idle = (): Live => ({ steps: [], progress: '', text: '', notices: [], error: '' });
 const HIDDEN_TOOLS = new Set(['submit_plan', 'submit_proposals']);
-const NOTICES = new Set(['refusal', 'limit', 'max_steps', 'truncated', 'stopped', 'fallback', 'budget', 'model_changed', 'long_conversation', 'compacted', 'context_full']);
 
 export function CreateWizard({
   conversation,
@@ -294,7 +294,7 @@ export function CreateWizard({
           setUsage((u) => (u ? { ...u, used_usd: e.used_usd, limit_usd: e.limit_usd } : u));
           return;
         case 'notice':
-          setLive((l) => ({ ...l, notices: [...l.notices, NOTICES.has(e.code) ? t(`chat.notice.${e.code}` as MessageKey) : e.message] }));
+          setLive((l) => ({ ...l, notices: [...l.notices, noticeText(e.code, e.message)] }));
           return;
         case 'error':
           setLive((l) => ({ ...l, error: translateError(e.message, e.code, e.params) }));
