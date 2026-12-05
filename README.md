@@ -45,6 +45,7 @@ Creating a report with the assistant, adjusting it, trusting its numbers and get
 
 **Trust the numbers**
 
+- **How to read it.** **How to read this dashboard**, under the title, opens the dashboard's description and, block by block, what each one measures and the rules the page follows, in words ("“Sales” in green when sales ≥ 30", "“Below plan” shows only when …"). A block's description also opens from the ⓘ on the block, in share links and embeds too; it is left out of PDFs. The assistant describes each block it writes; editors of the draft write or change a description by hand (here or in **Edit › Block**) and switch any rule off and on again: a rule switched off stays in the page, so it can come back, and each change is a new draft that can be undone.
 - **Assumptions in view.** What the assistant assumed (which rows count, which source it used) is kept with the draft and shown to editors above it until each one is marked as checked.
 - **Version history.** Editors open **History** next to a dashboard: every version with who saved it, how (by hand, with the assistant, with Claude over MCP) and which blocks it added, changed or removed (stored with each version when it is saved, so the history opens without reading the pages). Any version can be viewed with its data and brought back as the new draft.
 - **Versions over MCP.** Saving a page identical to the latest draft adds no version. `list_dashboard_versions` lists who saved each version, how and what it changed, and `get_dashboard` reads an earlier version by number (editors only).

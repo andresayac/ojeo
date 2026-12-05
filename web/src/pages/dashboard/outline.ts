@@ -10,6 +10,8 @@ export interface OutlineBlock {
   kind: string;
   width: Width;
   tab: string | null;
+  /** What it measures and how to read it (data-description). */
+  description: string | null;
 }
 
 /** The blocks of a page, in order, read from its markup without running anything in it. */
@@ -29,6 +31,7 @@ export function outlineOf(html: string): OutlineBlock[] {
       kind: kindOf(custom ?? plain),
       width: (WIDTHS as readonly string[]).includes(width ?? '') ? (width as Width) : 'full',
       tab: el.getAttribute('data-tab'),
+      description: el.getAttribute('data-description')?.trim() || null,
     });
   }
   return out;

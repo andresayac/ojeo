@@ -123,14 +123,14 @@ export function useDraftHistory(o: {
   };
 
   /**
-   * An edit made by touching the page. A text, and a component's attributes, name an element
+   * An edit made by touching the page. A text, a component's attributes and a rule name an element
    * by its number in the page drawn: they apply to that version, or fail as stale.
    */
   const applyEdit = (edit: TouchEdit, drawnOn?: number) =>
     change(
       (base) => api.edit(name, edit, base, t('edit.copyLabel')),
       { saved: (base, saved) => setStack({ undo: [...stack.current.undo, { from: base, to: saved }], redo: [] }) },
-      edit.op === 'text' || edit.op === 'attrs' ? drawnOn : undefined,
+      edit.op === 'text' || edit.op === 'attrs' || edit.op === 'rule' ? drawnOn : undefined,
     );
 
   const undo = () => {

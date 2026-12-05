@@ -148,7 +148,7 @@ Datasets (the named, reusable queries behind every figure):
 | CRE-10 | Ask about the selection: the analysis assistant gets that data point and its context (ANA-1). | Core | Done |
 | CRE-11 | Edit by touching, without AI: type over a text; move, widen, duplicate or remove blocks by dragging. | Core | Done |
 | CRE-13 | Undo and redo any change, manual or by the AI. | Core | Done |
-| CRE-12 | Value-based rules (highlight, show or hide) that are requested in words and stored in the page. | Later | Partial. The assistant writes these rules when asked in the chat; there is no list of a page's rules to review or switch off |
+| CRE-12 | Value-based rules (highlight, show or hide) that are requested in words and stored in the page. | Later | Done. The assistant writes these rules (data-if shows, data-when styles) when asked in the chat. **How to read it** lists every rule of the page in words, per block ("“sales” in green when sales ≥ 30"); editors of the draft switch one off and on again (it stays in the page as data-if-off or data-when-off), each change a new draft that can be undone |
 | CRE-14 | Imitate a reference: copy the style of an image or of another dashboard. | Later | Not started |
 | CRE-15 | Comments on an element and simultaneous editing by several people. | Later | Not started |
 
@@ -170,7 +170,7 @@ Datasets (the named, reusable queries behind every figure):
 | CMP-3 | The AI queries which components the team has, with their description, properties and an example, and uses only those. | Core | Done |
 | CMP-5 | A component's code runs inside the isolated page: it receives its properties and its data, and nothing else. | Core | Done |
 | CMP-6 | Broad catalog by family (table below): whatever is needed to rebuild real reports. | Core | Done. See the table; the map is the opt-in maps plugin |
-| TAB-8 | "How to read this dashboard" note and a description per block. | Later | Partial. A description of the dashboard and notes the assistant writes into the page; no description per block |
+| TAB-8 | "How to read this dashboard" note and a description per block. | Later | Done. **How to read this dashboard**, under the title, opens the dashboard's description and each block with what it measures and its rules. A block's description (data-description, up to 300 characters) opens from an ⓘ on the block, also in share links and embeds, and is left out of PDFs; the assistant writes one for each block, and editors write or change it by hand |
 | TAB-14 | Templates and dashboard gallery. | Later | Partial. The wizard starts from a team dashboard or from four common layouts; there is no gallery |
 | TAB-16 | Design systems: the organization defines its own (colors, fonts and component styles) and each team chooses the default one. A dashboard can switch design system without being rebuilt. | Later | Done. Accent, chart colors, text and title fonts, corners, cards and table rows; the accent must read at 4.5:1 and the dark theme's shades are worked out from it |
 | TAB-18 | More formats: scrolling story and short animated summary. | Later | Not started |
@@ -303,7 +303,7 @@ Core requirements, by step of the loop:
 | Sign-in and tokens | 2 | 0 | 0 |
 | **Core, total (61)** | **60** | **1** | **0** |
 
-Around the core: the 33 support requirements are done. Of the 38 later requirements, 13 are done (ANA-13, AUT-3, CMP-7, CMP-8, CON-3, CON-4, FUE-9, IA-9, IA-10, SHR-3, SHR-4, SHR-5, TAB-16), 5 are partly covered (ANA-12, AUT-4, CRE-12, TAB-8, TAB-14) and the rest are not started.
+Around the core: the 33 support requirements are done. Of the 38 later requirements, 15 are done (ANA-13, AUT-3, CMP-7, CMP-8, CON-3, CON-4, CRE-12, FUE-9, IA-9, IA-10, SHR-3, SHR-4, SHR-5, TAB-8, TAB-16), 3 are partly covered (ANA-12, AUT-4, TAB-14) and the rest are not started.
 
 So the loop from creating a report to delivering it is built, and a first report no longer needs a database: a file or the sample data is enough. What is left in the core is the product's name (OSS-1).
 

@@ -160,7 +160,7 @@ const ALLOWED_TAGS = new Set([
   'table', 'thead', 'tbody', 'tfoot', 'tr', 'th', 'td', 'caption', 'figure', 'figcaption', 'blockquote', 'code',
   'header', 'footer', 'article', 'details', 'summary', 'sup', 'sub', 'mark',
 ]);
-const TEMPLATE_ATTRS = new Set(['data-each', 'data-if', 'data-when', 'data-when-style', 'data-block', 'data-width', 'data-tab']);
+const TEMPLATE_ATTRS = new Set(['data-each', 'data-if', 'data-when', 'data-when-style', 'data-block', 'data-width', 'data-tab', 'data-description', 'data-if-off', 'data-when-off']);
 /** The class the frame gives every component element (it is not part of the page). */
 const COMPONENT_CLASS = 'pt-component';
 
@@ -169,6 +169,7 @@ const MESSAGES: Record<string, Record<string, string>> = {
   en: {
     'data.empty': 'No data for this selection.',
     'block.changed': 'Changed by the assistant',
+    'block.note': 'About this block',
     'edit.block': 'Block {name}',
     'edit.drag': 'Drag to move',
     'edit.up': 'Move up',
@@ -278,6 +279,7 @@ const MESSAGES: Record<string, Record<string, string>> = {
   es: {
     'data.empty': 'No hay datos para esta selección.',
     'block.changed': 'Cambiado por el asistente',
+    'block.note': 'Sobre este bloque',
     'edit.block': 'Bloque {name}',
     'edit.drag': 'Arrastra para mover',
     'edit.up': 'Subir',
@@ -1628,11 +1630,16 @@ function render(msg: RenderMessage) {
     if (node.tagName.toLowerCase() !== 'section' || block === null) continue;
     if (msg.tab && node.getAttribute('data-tab') !== msg.tab) continue;
     const width = node.getAttribute('data-width');
+    const note = node.getAttribute('data-description')?.trim();
     for (const rendered of renderElement(node, new Map())) {
       const el = rendered as HTMLElement;
       el.classList.add('pt-block');
       el.setAttribute('data-block', block);
       el.setAttribute('data-width', width && width in WIDTHS ? width : 'full');
+      if (note && !msg.skeleton) {
+        el.classList.add('pt-has-note');
+        el.prepend(blockNote(note));
+      }
       if (!msg.skeleton && msg.highlight?.includes(block)) {
         el.classList.add('pt-changed');
         el.setAttribute('data-changed-label', translate('block.changed'));
@@ -1655,6 +1662,23 @@ function render(msg: RenderMessage) {
   // The parent scrolls the first changed block into view.
   const changed = page.querySelector<HTMLElement>('.pt-changed');
   if (changed) toParent({ type: 'focus', top: changed.getBoundingClientRect().top + window.scrollY });
+}
+
+/**
+ * The ⓘ of a block with a description: what it measures and how to read it.
+ * A click opens the text above the block's content, so the frame grows with it.
+ */
+function blockNote(text: string): HTMLElement {
+  const details = document.createElement('details');
+  details.className = 'pt-note';
+  const summary = document.createElement('summary');
+  summary.setAttribute('aria-label', translate('block.note'));
+  summary.title = translate('block.note');
+  summary.textContent = 'i';
+  const p = document.createElement('p');
+  p.textContent = text;
+  details.append(summary, p);
+  return details;
 }
 
 /** The image copies the style of every element: past these, it is refused with a reason rather than left to fail. */

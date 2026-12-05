@@ -1,5 +1,5 @@
 import { ACCENT_NAMES, AGGREGATES, COMPARISON_HELP, COMPARISONS, DATE_PRESETS, FORMAT_HELP, WIDTHS } from '../shared/template.js';
-import { ALLOWED_TAG_LIST, MAX_DEPTH, MAX_SOURCES } from './validate.js';
+import { ALLOWED_TAG_LIST, MAX_BLOCK_DESCRIPTION, MAX_DEPTH, MAX_SOURCES } from './validate.js';
 import { PLATFORM_SYSTEM } from '../shared/design.js';
 
 /** The manual the AI reads before writing a dashboard (get_dashboard_guide). */
@@ -44,6 +44,7 @@ A dashboard is a JSON document:
 The platform already shows the dashboard title, description and filters above the page: do not repeat them in a block.
 The top level is only blocks: <section data-block="Unique name" data-width="${Object.keys(WIDTHS).join('|')}">.
 Blocks flow left to right on a 12-column grid (full=12, two-thirds=8, half=6, third=4, quarter=3); on phones every block takes the full width. Default width: full. Block names identify blocks for edit_dashboard_block.
+Give each block a description in data-description: what it measures and how to read it, in a sentence or two of plain text (up to ${MAX_BLOCK_DESCRIPTION} characters, no bindings), in the page's language, e.g. data-description="Leads that reached each step in the period. A step much lower than the one before is where leads are lost." People read it from the ⓘ on the block and in "How to read this dashboard", so the page itself needs no explanations.
 
 ## HTML inside blocks
 
@@ -75,6 +76,7 @@ data-each="r in source"                                   repeats the element fo
 data-if="r.sales > 200"                                   shows the element only when true
 data-when="r.rate < 7" data-when-style="color: var(--bad)"  adds a style when true
 A condition is a reference, an operator (<, <=, >, >=, ==, !=) and a number, a 'text' in single quotes or another reference.
+People see the page's rules in words and can switch one off: it becomes data-if-off or data-when-off and stays in the page. Leave a rule switched off as it is unless the person asks for it again.
 
 ## Theme
 

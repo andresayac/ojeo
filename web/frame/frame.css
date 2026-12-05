@@ -290,6 +290,23 @@ hr { border: 0; border-top: 1px solid var(--line); margin: 16px 0; }
 .pt-link:hover { text-decoration: underline; }
 .pt-table tfoot tr.pt-total td { font-weight: 600; border-top: 2px solid var(--line); border-bottom: 0; }
 
+/* A block's description: an ⓘ at its top right corner opens it above the block's content. */
+.pt-block.pt-has-note { position: relative; }
+.pt-has-note > .pt-note + * { padding-right: 28px; }
+.pt-note > summary {
+  position: absolute; top: 4px; right: 4px; z-index: 1;
+  display: grid; place-items: center; width: 20px; height: 20px;
+  border: 1px solid var(--line); border-radius: 4px; background: var(--surface);
+  color: var(--muted); font: 600 12px/1 var(--font); cursor: pointer; list-style: none;
+}
+.pt-note > summary::-webkit-details-marker { display: none; }
+.pt-note > summary:hover, .pt-note[open] > summary { color: var(--ink); border-color: var(--muted); }
+.pt-note > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.pt-note > p { margin: 0 32px 10px 0; padding: 8px 10px; border-radius: 6px; background: var(--sunken); color: var(--ink); font-size: 13px; line-height: 1.45; }
+.pt-editing .pt-note { display: none; }
+.pt-editing .pt-has-note > .pt-note + * { padding-right: 0; }
+@media print { .pt-note { display: none; } .pt-has-note > .pt-note + * { padding-right: 0; } }
+
 /* Blocks the assistant just changed */
 .pt-block.pt-changed { position: relative; border-radius: 8px; box-shadow: 0 0 0 2px var(--accent), 0 0 0 6px var(--accent-soft); }
 .pt-block.pt-changed::after {

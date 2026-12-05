@@ -157,7 +157,9 @@ const NOT_YET: Record<string, string> = {
   script: 'Pages cannot contain code. Use components for interactive parts.',
   style: 'Use the style attribute and the theme classes; <style> elements are not allowed.',
 };
-const TEMPLATE_ATTRIBUTES = new Set(['data-each', 'data-if', 'data-when', 'data-when-style']);
+const TEMPLATE_ATTRIBUTES = new Set(['data-each', 'data-if', 'data-when', 'data-when-style', 'data-if-off', 'data-when-off']);
+/** How long a block's description may be: a sentence or two, read from the ⓘ on the block. */
+export const MAX_BLOCK_DESCRIPTION = 300;
 const FILTER_FIELDS = new Set<string>([...DATE_RANGE_FIELDS, 'preset']);
 /** A dataset parameter bound to a filter: {{filters.NAME}} or {{filters.NAME.from|to|previous_from|previous_to}}. */
 export const PARAM_FILTER_REF = /^\{\{\s*filters\.([A-Za-z_]\w*)(?:\.(from|to|previous_from|previous_to))?\s*\}\}$/;
@@ -329,15 +331,26 @@ class Checker {
       case 'data-if':
         this.checkCondition(value, scope, where);
         return scope;
+      // A rule a person switched off: kept whole, so it can be switched on again.
+      case 'data-if-off':
+        this.checkCondition(value, scope, where);
+        if (el.attribs['data-if'] !== undefined) this.error(where, 'An element has data-if or data-if-off (a rule switched off), not both.');
+        return scope;
       case 'data-when':
         if (isComponent) break;
         this.checkCondition(value, scope, where);
         if (el.attribs['data-when-style'] === undefined) this.error(where, 'data-when needs data-when-style with the style to apply.');
         return scope;
+      case 'data-when-off':
+        if (isComponent) break;
+        this.checkCondition(value, scope, where);
+        if (el.attribs['data-when-style'] === undefined) this.error(where, 'data-when-off needs data-when-style with the style to apply.');
+        if (el.attribs['data-when'] !== undefined) this.error(where, 'An element has data-when or data-when-off (a rule switched off), not both.');
+        return scope;
       case 'data-when-style':
         if (isComponent) break;
         this.checkStyleAttr(value, scope, where);
-        if (el.attribs['data-when'] === undefined) this.error(where, 'data-when-style needs a data-when condition.');
+        if (el.attribs['data-when'] === undefined && el.attribs['data-when-off'] === undefined) this.error(where, 'data-when-style needs a data-when condition.');
         return scope;
       case 'data-each': {
         if (isComponent) break;
@@ -586,7 +599,7 @@ class Checker {
       if (el.attribs['data-each'] !== undefined) inner = this.checkGenericAttribute('data-each', el.attribs['data-each'], el, inner, where, false);
       for (const [name, value] of Object.entries(el.attribs)) {
         if (name === 'data-each') continue;
-        if (name === 'data-block' || name === 'data-width') {
+        if (name === 'data-block' || name === 'data-width' || name === 'data-description') {
           this.error(where, `${name} only goes on the top-level <section> of a block.`);
           continue;
         }
@@ -631,8 +644,13 @@ class Checker {
       else if (tab !== undefined && !this.tabs.has(tab)) {
         this.error(label, this.tabs.size ? `data-tab="${q(tab)}" is not a declared tab. Tabs: ${[...this.tabs].join(', ')}.` : 'data-tab needs tabs declared in "tabs".');
       }
+      const description = node.attribs['data-description'];
+      if (description !== undefined) {
+        if (!description.trim() || description.length > MAX_BLOCK_DESCRIPTION) this.error(label, `data-description takes 1 to ${MAX_BLOCK_DESCRIPTION} characters.`);
+        if (description.includes('{{')) this.error(label, 'data-description is plain text: it cannot hold bindings. Write what the block measures and how to read it.');
+      }
       for (const [attr, value] of Object.entries(node.attribs)) {
-        if (attr === 'data-block' || attr === 'data-width' || attr === 'data-each' || attr === 'data-tab') continue;
+        if (attr === 'data-block' || attr === 'data-width' || attr === 'data-each' || attr === 'data-tab' || attr === 'data-description') continue;
         scope = this.checkGenericAttribute(attr, value, node, scope, label, false);
       }
       this.walk(node.children, scope, name);

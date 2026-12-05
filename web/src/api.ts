@@ -704,7 +704,11 @@ export type TouchEdit =
   | { op: 'look'; look: Look }
   | { op: 'assumptions'; keep: string[] }
   /** A component's attributes set by hand: a value each, or null to take one out. */
-  | { op: 'attrs'; node: number; attrs: Record<string, string | null> };
+  | { op: 'attrs'; node: number; attrs: Record<string, string | null> }
+  /** What a block measures and how to read it; empty takes it out. */
+  | { op: 'describe'; block: string; text: string }
+  /** A rule of the page switched off, or on again. */
+  | { op: 'rule'; node: number; rule: 'if' | 'when'; on: boolean };
 
 /** An attribute of a component, as its plugin's manifest describes it. */
 export interface ComponentAttribute {

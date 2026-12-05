@@ -21,6 +21,7 @@ import { DrillPanel } from './dashboard/DrillPanel';
 import { FilterBar, updatedText } from './dashboard/filters';
 import { DashboardFrame, type FrameRequest } from './dashboard/frame';
 import { AssumptionsBody, BlockProperties, Inspector, InspectorEmpty, inspectorPanels, type Panel } from './dashboard/Inspector';
+import { ReadingPanel } from './dashboard/ReadingPanel';
 import { MoreMenu } from './dashboard/MoreMenu';
 import { outlineOf } from './dashboard/outline';
 import { frameWrapClass, own, useFramePayload } from './dashboard/payload';
@@ -327,7 +328,17 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
   // The outline lists the blocks of the tab on screen.
   const pageBlocks = outline.filter((b) => !tabs.length || !b.tab || b.tab === activeTab);
   const pickedBlock = picked ? (pageBlocks.find((b) => b.name === picked) ?? null) : null;
-  const panels = inspectorPanels({ studio, assistant: Boolean(aiUsage?.enabled), archived, canEdit: dash.can_edit, assumptions: assumptions.length });
+  // "How to read it" is there when the page has something to read, or for editors of the draft to add it.
+  const draftEditable = dash.can_edit && !archived && dash.version.kind === 'draft';
+  const readable = Boolean(dash.doc.description) || /\sdata-(description|if|when)(-off)?=/.test(dash.doc.html);
+  const panels = inspectorPanels({
+    studio,
+    assistant: Boolean(aiUsage?.enabled),
+    archived,
+    canEdit: dash.can_edit,
+    assumptions: assumptions.length,
+    reading: readable || draftEditable,
+  });
   const shown = panel && panels.some((p) => p.id === panel) ? panel : null;
   const toggle = (p: Panel) => setPanel((now) => (now === p ? null : p));
 
@@ -423,6 +434,19 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
         />
       </>
     );
+  } else if (shown === 'reading') {
+    body = (
+      <ReadingPanel
+        description={dash.doc.description}
+        frameHtml={dash.frame_html}
+        tabs={tabs}
+        canEdit={draftEditable}
+        onDraftElsewhere={dash.can_edit && !archived && dash.version.kind !== 'draft'}
+        busy={drafts.busy}
+        error={drafts.status?.kind === 'error' ? drafts.status.text : undefined}
+        onEdit={(edit) => drafts.applyEdit(edit, dash.version.number)}
+      />
+    );
   } else if (shown === 'assumptions') {
     body = <AssumptionsBody assumptions={assumptions} busy={drafts.busy} onChecked={(keep) => drafts.applyEdit({ op: 'assumptions', keep })} />;
   }
@@ -473,7 +497,7 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
         </DashboardHeader>
 
         <div className="dash-body">
-          <DashboardTitle dash={dash} copied={copied} />
+          <DashboardTitle dash={dash} copied={copied} onRead={panels.some((p) => p.id === 'reading') ? () => setPanel('reading') : undefined} />
 
           <StatusStrip
             dash={dash}

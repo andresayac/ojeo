@@ -5,7 +5,7 @@ import { UserError } from '../errors.js';
 import { DESIGN_SLUG } from '../shared/design.js';
 import { ACCENT_NAMES, DENSITIES, PAGE_FORMATS, WIDTHS, type Look } from '../shared/template.js';
 import { elementAt, nodeInfo } from './nodes.js';
-import { splitBlocks } from './validate.js';
+import { MAX_BLOCK_DESCRIPTION, splitBlocks } from './validate.js';
 
 /**
  * Edits a person makes by touching the dashboard, without AI: type over a
@@ -22,6 +22,10 @@ export const TouchEditSchema = z.discriminatedUnion('op', [
   z.object({ op: z.literal('width'), block: z.string().min(1).max(60), width: z.enum(WIDTH_NAMES) }),
   z.object({ op: z.literal('duplicate'), block: z.string().min(1).max(60) }),
   z.object({ op: z.literal('remove'), block: z.string().min(1).max(60) }),
+  // What a block measures and how to read it, in a sentence or two; empty takes it out.
+  z.object({ op: z.literal('describe'), block: z.string().min(1).max(60), text: z.string().max(MAX_BLOCK_DESCRIPTION) }),
+  // A rule of the page (data-if shows, data-when styles) switched off or on again: it stays in the page either way.
+  z.object({ op: z.literal('rule'), node: z.number().int().min(0), rule: z.enum(['if', 'when']), on: z.boolean() }),
   // The page's format, accent, density and design system; the content stays as it is.
   z.object({
     op: z.literal('look'),
@@ -184,6 +188,20 @@ export function applyTouchEdit(html: string, edit: HtmlTouchEdit, copyLabel: str
       const copy = parse(source).children.find(isTag)!;
       const renamed = withAttribute(source, copy, 'data-block', copyName(html, edit.block, copyLabel));
       return html.slice(0, block.endIndex! + 1) + '\n' + renamed + html.slice(block.endIndex! + 1);
+    }
+    case 'describe': {
+      const block = blockElement(html, edit.block);
+      const text = edit.text.replace(/\s+/g, ' ').trim();
+      return withAttributes(html, block, { 'data-description': text || null });
+    }
+    case 'rule': {
+      const element = elementAt(html, edit.node);
+      const [from, to] = edit.on ? [`data-${edit.rule}-off`, `data-${edit.rule}`] : [`data-${edit.rule}`, `data-${edit.rule}-off`];
+      const condition = element?.attribs[from];
+      if (!element || condition === undefined) {
+        throw new UserError('That rule is no longer in the draft: it changed since you opened it.', 'invalid', 'dashboard.no_rule');
+      }
+      return withAttributes(html, element, { [from]: null, [to]: condition });
     }
     case 'attrs': {
       const element = elementAt(html, edit.node);

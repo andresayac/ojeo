@@ -80,8 +80,11 @@ export function DashboardHeader(props: {
   );
 }
 
-/** The dashboard's title, its state (archived, an earlier version, draft or published), who saved it and when, and its description. */
-export function DashboardTitle({ dash, copied }: { dash: Dashboard; copied: boolean }) {
+/**
+ * The dashboard's title, its state (archived, an earlier version, draft or
+ * published), who saved it and when, its description, and the way to "How to read it".
+ */
+export function DashboardTitle({ dash, copied, onRead }: { dash: Dashboard; copied: boolean; onRead?: (() => void) | undefined }) {
   const status = dash.archived ? (
     <span className="tag">{t('home.card.archived')}</span>
   ) : dash.version.kind === 'history' ? (
@@ -105,6 +108,14 @@ export function DashboardTitle({ dash, copied }: { dash: Dashboard; copied: bool
       <p className="dash-meta">
         {audienceLabel(dash)} ·{' '}
         {t('dash.savedBy', { number: dash.version.number, author: dash.version.author ?? '–', when: relativeTime(dash.version.saved_at) })}
+        {onRead && (
+          <>
+            {' · '}
+            <button type="button" className="dash-read" onClick={onRead}>
+              {t('read.open')}
+            </button>
+          </>
+        )}
       </p>
       {dash.doc.description && <p className="dash-desc">{dash.doc.description}</p>}
     </div>

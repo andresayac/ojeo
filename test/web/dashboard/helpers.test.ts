@@ -30,22 +30,22 @@ describe('filters in the address', () => {
 });
 
 describe('the outline of a page', () => {
-  it('lists the blocks in order, named by their heading, with what they show, their width and tab', () => {
+  it('lists the blocks in order, named by their heading, with what they show, their width, tab and description', () => {
     const blocks = outlineOf(`
       <section data-block="intro"><h2>  Weekly
         sales </h2><p>Text</p></section>
-      <section data-block="chart" data-width="half" data-tab="t2"><pt-bar-chart data="s"></pt-bar-chart></section>
+      <section data-block="chart" data-width="half" data-tab="t2" data-description=" Sales per day. "><pt-bar-chart data="s"></pt-bar-chart></section>
       <section data-block="list" data-width="giant"><ul><li>a</li></ul></section>
       <section data-block="grid"><table><tr><td>1</td></tr></table></section>
       <section data-block="custom"><pt-funnel></pt-funnel></section>
       <div data-block="not-a-section"></div>
       <section><h2>No name</h2></section>`);
     expect(blocks).toEqual([
-      { name: 'intro', label: 'Weekly sales', kind: 'Text', width: 'full', tab: null },
-      { name: 'chart', label: 'chart', kind: 'Bar chart', width: 'half', tab: 't2' },
-      { name: 'list', label: 'list', kind: 'List', width: 'full', tab: null },
-      { name: 'grid', label: 'grid', kind: 'Table', width: 'full', tab: null },
-      { name: 'custom', label: 'custom', kind: 'Component', width: 'full', tab: null },
+      { name: 'intro', label: 'Weekly sales', kind: 'Text', width: 'full', tab: null, description: null },
+      { name: 'chart', label: 'chart', kind: 'Bar chart', width: 'half', tab: 't2', description: 'Sales per day.' },
+      { name: 'list', label: 'list', kind: 'List', width: 'full', tab: null, description: null },
+      { name: 'grid', label: 'grid', kind: 'Table', width: 'full', tab: null, description: null },
+      { name: 'custom', label: 'custom', kind: 'Component', width: 'full', tab: null, description: null },
     ]);
   });
 

@@ -4,9 +4,10 @@ import type { TouchEdit } from '../../api';
 import { t, type MessageKey } from '../../i18n';
 import { Icon } from '../../ui';
 import { WIDTHS, type OutlineBlock } from './outline';
+import { DescriptionField } from './ReadingPanel';
 
 /** The panels of the side panel: one is open at a time. */
-export type Panel = 'block' | 'look' | 'assistant' | 'selection' | 'share' | 'versions' | 'assumptions';
+export type Panel = 'block' | 'look' | 'assistant' | 'selection' | 'share' | 'versions' | 'assumptions' | 'reading';
 
 export interface PanelTab {
   id: Panel;
@@ -15,7 +16,7 @@ export interface PanelTab {
 }
 
 /** The panels this person has on this page now: the studio's while editing, the others while reading. */
-export function inspectorPanels(o: { studio: boolean; assistant: boolean; archived: boolean; canEdit: boolean; assumptions: number }): PanelTab[] {
+export function inspectorPanels(o: { studio: boolean; assistant: boolean; archived: boolean; canEdit: boolean; assumptions: number; reading: boolean }): PanelTab[] {
   return [
     ...(o.studio
       ? [
@@ -25,6 +26,7 @@ export function inspectorPanels(o: { studio: boolean; assistant: boolean; archiv
       : []),
     ...(o.assistant && !o.archived ? [{ id: 'assistant' as const, label: t('chat.title') }] : []),
     ...(o.studio ? [] : [{ id: 'selection' as const, label: t('sel.title') }]),
+    ...(o.reading ? [{ id: 'reading' as const, label: t('read.title') }] : []),
     ...(o.canEdit && !o.archived && !o.studio ? [{ id: 'share' as const, label: t('share.button') }] : []),
     ...(o.canEdit ? [{ id: 'versions' as const, label: t('hist.title') }] : []),
     ...(o.assumptions ? [{ id: 'assumptions' as const, label: t('insp.assumptions'), count: o.assumptions }] : []),
@@ -192,6 +194,9 @@ export function BlockProperties(props: {
             {t('studio.remove')}
           </button>
         </div>
+      </div>
+      <div className="prop">
+        <DescriptionField block={block.name} value={block.description} busy={busy} onSave={(text) => props.onEdit({ op: 'describe', block: block.name, text })} />
       </div>
       {props.children}
       {props.canAsk && (

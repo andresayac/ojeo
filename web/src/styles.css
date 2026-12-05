@@ -1204,6 +1204,9 @@ svg.lucide.md-link-ico { width: 12px; height: 12px; }
 .dash-titles h1 { margin: 0; }
 .dash-meta { margin: 0; font-size: 13px; color: var(--muted); }
 .dash-desc { margin: 0; max-width: 80ch; color: var(--muted); }
+.dash-read { border: 0; background: transparent; padding: 0; font: inherit; color: var(--accent); cursor: pointer; }
+.dash-read:hover { text-decoration: underline; }
+.dash-read:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
 .dash-tabs { margin-top: var(--space-1); }
 /* The filters keep their room: when they and the data status do not fit on one line, the status moves to its own line (right-aligned) instead of overlapping them. */
 .dash-filters { display: flex; align-items: flex-start; flex-wrap: wrap; gap: var(--space-2) var(--space-4); min-height: 36px; }
@@ -1380,6 +1383,15 @@ svg.lucide.md-link-ico { width: 12px; height: 12px; }
 .block-props-title { font-size: 15px; }
 .prop { display: flex; flex-direction: column; gap: 6px; }
 .prop-label { font-size: 12px; font-weight: 600; color: var(--muted); }
+.reading-intro { margin: 0; }
+.reading-block { padding-top: var(--space-3); border-top: 1px solid var(--line); }
+.reading-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.reading-block p { margin: 0; }
+.reading-describe { align-self: flex-start; margin-left: -11px; }
+.reading-rules { list-style: none; margin: 4px 0 0; padding: 0; display: flex; flex-direction: column; gap: 6px; font-size: 13px; }
+.reading-rules label { display: flex; align-items: flex-start; gap: 8px; cursor: pointer; }
+.reading-rules input { margin-top: 2px; }
+.reading-rules label.is-off span { color: var(--muted); text-decoration: line-through; }
 .prop-widths { align-self: flex-start; }
 .block-props .btn svg.lucide { width: 14px; height: 14px; }
 /* The settings of a component, made from its manifest. */

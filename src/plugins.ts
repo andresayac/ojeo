@@ -60,7 +60,7 @@ export interface Plugin extends z.infer<typeof Manifest> {
 }
 
 export const BUILTIN_PLUGINS = new Set(['core']);
-const GENERIC_COMPONENT_ATTRIBUTES = new Set(['class', 'style', 'data-if']);
+const GENERIC_COMPONENT_ATTRIBUTES = new Set(['class', 'style', 'data-if', 'data-if-off']);
 
 /** What is wrong with one component's attributes, beyond their shape: reserved names, enums without values, columns of no data source. */
 export function componentProblems(c: ComponentSpec): string[] {
