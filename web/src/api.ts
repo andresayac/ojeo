@@ -574,10 +574,19 @@ export interface AiUsage {
   default_limit: boolean;
 }
 
+/** Claude through Anthropic's API, or a model behind an OpenAI-compatible API. */
+export type AiProvider = 'anthropic' | 'openai';
+
 export interface OrganizationAi {
   configured: boolean;
   key_hint: string | null;
+  provider: AiProvider;
+  /** The API's address, for another provider's model. */
+  base_url: string | null;
   model: string;
+  /** Another provider's prices, in US dollars per million tokens. */
+  price_input: number | null;
+  price_output: number | null;
   /** The platform no longer offers the chosen model: the assistant stops until an admin chooses another. */
   model_retired?: boolean;
   team_monthly_limit_usd: number;
@@ -810,7 +819,18 @@ export const admin = {
     request<AuditPage>('GET', `/api/admin/orgs/${enc(org)}/audit${before ? `?before=${before}` : ''}`),
   teamAudit: (team: string, before?: number) => request<AuditPage>('GET', `${teamPath(team)}/audit${before ? `?before=${before}` : ''}`),
   organizationAi: (org: string) => request<OrganizationAi>('GET', `/api/admin/orgs/${enc(org)}/ai`),
-  saveOrganizationAi: (org: string, input: { api_key?: string; model?: string; team_monthly_limit_usd?: number }) =>
+  saveOrganizationAi: (
+    org: string,
+    input: {
+      api_key?: string;
+      model?: string;
+      team_monthly_limit_usd?: number;
+      provider?: AiProvider;
+      base_url?: string;
+      price_input?: number | null;
+      price_output?: number | null;
+    },
+  ) =>
     request<OrganizationAi>('PUT', `/api/admin/orgs/${enc(org)}/ai`, input),
   removeOrganizationAi: (org: string) => request<{ ok: true }>('DELETE', `/api/admin/orgs/${enc(org)}/ai`),
   setTeamAiLimit: (org: string, team: string, limit: number | null) =>

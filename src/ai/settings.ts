@@ -15,6 +15,23 @@ export const AI_MODELS = {
 } as const;
 export type AiModel = keyof typeof AI_MODELS;
 export const DEFAULT_MODEL: AiModel = 'claude-opus-5-5';
+
+/**
+ * Where the assistant's model runs: Claude through Anthropic's API, or any
+ * model behind an OpenAI-compatible API (OpenAI, Google Gemini, Mistral,
+ * DeepSeek, OpenRouter, a local server such as Ollama), named by its address.
+ */
+export type AiProvider = 'anthropic' | 'openai';
+export const AI_PROVIDERS: readonly AiProvider[] = ['anthropic', 'openai'];
+
+/** What a model of another provider costs, in US dollars per million tokens; the organization says it. */
+export interface ModelPrice {
+  input: number;
+  output: number;
+}
+
+/** A model name as the other provider writes it: gpt-…, gemini-…, mistral-large-latest, llama3.3:70b, org/model… */
+const MODEL_NAME = /^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,199}$/;
 export const DEFAULT_TEAM_LIMIT_USD = 50;
 export const MAX_LIMIT_USD = 100_000;
 
@@ -52,8 +69,9 @@ interface TokenCounts {
   cache_creation?: { ephemeral_5m_input_tokens: number; ephemeral_1h_input_tokens: number } | null;
 }
 
-function priced(model: string, u: TokenCounts): UsageCost {
-  const p = PRICES[model] ?? FALLBACK_PRICE;
+function priced(model: string, u: TokenCounts, own?: ModelPrice): UsageCost {
+  // Another provider's model, at the prices the organization gave (its cached input at the input price, to err safe).
+  const p: Price = own ? { input: own.input, output: own.output, cacheRead: own.input, cacheWrite5m: own.input, cacheWrite1h: own.input } : (PRICES[model] ?? FALLBACK_PRICE);
   const input = u.input_tokens ?? 0;
   const output = u.output_tokens ?? 0;
   const cacheRead = u.cache_read_input_tokens ?? 0;
@@ -75,9 +93,9 @@ function priced(model: string, u: TokenCounts): UsageCost {
  * example a declined request answered by a fallback model), each attempt is
  * priced at its own model's rates.
  */
-export function costOf(usage: BetaUsage, model: string): UsageCost {
+export function costOf(usage: BetaUsage, model: string, own?: ModelPrice): UsageCost {
   const parts = usage.iterations?.length ? usage.iterations : null;
-  if (!parts) return priced(model, usage);
+  if (!parts || own) return priced(model, usage, own);
   const total: UsageCost = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, usd: 0 };
   for (const it of parts) {
     if (!('input_tokens' in it)) continue;
@@ -100,15 +118,25 @@ interface OrganizationAiRow {
   model: string;
   team_monthly_limit_usd: number;
   updated_at: string | Date;
+  provider: AiProvider;
+  base_url: string | null;
+  price_input: number | null;
+  price_output: number | null;
 }
 
 export interface AiSettingsView {
   configured: boolean;
   key_hint: string | null;
+  provider: AiProvider;
+  /** The API's address, for a model of another provider. */
+  base_url: string | null;
   /** The model the organization chose, as stored: it may be one the platform no longer offers. */
   model: string;
   /** The platform no longer offers that model: the assistant stops until an admin chooses another one. */
   model_retired: boolean;
+  /** Prices of another provider's model, in US dollars per million tokens; null counts at the highest known price. */
+  price_input: number | null;
+  price_output: number | null;
   team_monthly_limit_usd: number;
   updated_at: string | null;
   models: { id: AiModel; label: string }[];
@@ -146,12 +174,18 @@ async function settingsRow(db: Db, organizationId: string): Promise<Organization
 
 export async function readAiSettings(db: Db, organizationId: string): Promise<AiSettingsView> {
   const r = await settingsRow(db, organizationId);
+  const provider = r?.provider ?? 'anthropic';
   const model = r?.model ?? DEFAULT_MODEL;
   return {
     configured: Boolean(r),
-    key_hint: r?.key_hint ?? null,
+    key_hint: r?.key_hint || null,
+    provider,
+    base_url: r?.base_url ?? null,
     model,
-    model_retired: !offeredModel(model),
+    // Another provider's models are named by the organization: the platform has no list of them to retire.
+    model_retired: provider === 'anthropic' && !offeredModel(model),
+    price_input: r?.price_input ?? null,
+    price_output: r?.price_output ?? null,
     team_monthly_limit_usd: r?.team_monthly_limit_usd ?? DEFAULT_TEAM_LIMIT_USD,
     updated_at: r ? new Date(r.updated_at).toISOString() : null,
     models: MODEL_LIST,
@@ -159,12 +193,15 @@ export async function readAiSettings(db: Db, organizationId: string): Promise<Ai
 }
 
 /**
- * The model an organization chose, and whether the platform still offers it;
- * null when it has no settings. Server side, without the key.
+ * The model an organization chose, and whether it can be used (Claude's while
+ * the platform offers it; another provider's always); null when it has no
+ * settings. Server side, without the key.
  */
-export async function organizationModel(db: Db, organizationId: string): Promise<{ chosen: string; model: AiModel | null } | null> {
-  const rows = await db.query<{ model: string }>('SELECT model FROM organization_ai WHERE organization_id = $1', [organizationId]);
-  return rows[0] ? { chosen: rows[0].model, model: offeredModel(rows[0].model) } : null;
+export async function organizationModel(db: Db, organizationId: string): Promise<{ chosen: string; model: string | null; provider: AiProvider } | null> {
+  const rows = await db.query<{ model: string; provider: AiProvider }>('SELECT model, provider FROM organization_ai WHERE organization_id = $1', [organizationId]);
+  const r = rows[0];
+  if (!r) return null;
+  return { chosen: r.model, model: r.provider === 'openai' ? r.model : offeredModel(r.model), provider: r.provider };
 }
 
 function checkLimit(value: unknown): number {
@@ -175,40 +212,103 @@ function checkLimit(value: unknown): number {
 }
 
 export function keyHint(key: string): string {
-  return `…${key.slice(-4)}`;
+  return key ? `…${key.slice(-4)}` : '';
 }
 
 /** Checks the shape of a key before it is stored. Whether it works is checked with the API. */
-export function checkKeyShape(key: string): string {
+export function checkKeyShape(key: string, provider: AiProvider = 'anthropic'): string {
   const k = key.trim();
-  if (k.length < 20 || k.length > 400 || /\s/.test(k)) throw new UserError('That does not look like an API key.', 'invalid', 'ai.bad_key');
+  // Other providers' keys vary more (a local server may take any word).
+  const min = provider === 'anthropic' ? 20 : 1;
+  if (k.length < min || k.length > 400 || /\s/.test(k)) throw new UserError('That does not look like an API key.', 'invalid', 'ai.bad_key');
   return k;
+}
+
+/**
+ * The address of an OpenAI-compatible API: http or https, without a user or
+ * password in it, and never a link-local address (cloud metadata services).
+ * Local servers (http://localhost:11434/v1) are fine: the organization's
+ * admins choose it.
+ */
+export function checkBaseUrl(value: string): string {
+  let url: URL;
+  try {
+    url = new URL(value.trim());
+  } catch {
+    throw new UserError(`Invalid address: ${value}. Example: https://api.openai.com/v1`, 'invalid', 'ai.bad_base_url', { p1: value });
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') throw new UserError('The address must start with http:// or https://.', 'invalid', 'ai.bad_base_url', { p1: value });
+  if (url.username || url.password) throw new UserError('Do not put a user or password inside the address.', 'invalid', 'ai.bad_base_url', { p1: value });
+  const host = url.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+  if (/^169\.254\./.test(host) || /^fe[89ab][0-9a-f]:/.test(host) || host === 'metadata.google.internal' || host === 'fd00:ec2::254') {
+    throw new UserError('That address is reserved for the machine itself, not for a model API.', 'invalid', 'ai.bad_base_url', { p1: value });
+  }
+  return url.toString().replace(/\/+$/, '');
+}
+
+function checkPrice(value: unknown, name: string): number {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > 10_000) {
+    throw new UserError(`The ${name} price must be a number of dollars per million tokens between 0 and 10,000.`, 'invalid', 'ai.bad_price', { p1: name });
+  }
+  return value;
 }
 
 /** Saves the organization's settings. The key is only replaced when a new one is given. */
 export async function saveAiSettings(
   db: Db,
   box: SecretBox,
-  input: { organizationId: string; userId: string; apiKey?: string | undefined; model?: string | undefined; teamMonthlyLimitUsd?: unknown },
+  input: {
+    organizationId: string;
+    userId: string;
+    apiKey?: string | undefined;
+    model?: string | undefined;
+    teamMonthlyLimitUsd?: unknown;
+    provider?: unknown;
+    baseUrl?: string | undefined;
+    priceInput?: unknown;
+    priceOutput?: unknown;
+  },
 ): Promise<AiSettingsView> {
   const current = await settingsRow(db, input.organizationId);
-  const key = input.apiKey?.trim() ? checkKeyShape(input.apiKey) : undefined;
-  if (!current && !key) throw new UserError('Enter the API key.', 'invalid', 'ai.key_required');
-  const model = input.model ?? current?.model ?? DEFAULT_MODEL;
-  if (!offeredModel(model)) {
-    // The model it had is gone (the form sends it back as it was): it has to choose again, whatever else changes.
-    if (model === current?.model) throw chooseModel(model);
-    throw new UserError(`Unknown model "${model}".`, 'invalid', 'ai.bad_model', { p1: model });
+  const provider: AiProvider = input.provider === undefined ? (current?.provider ?? 'anthropic') : AI_PROVIDERS.includes(input.provider as AiProvider) ? (input.provider as AiProvider) : (() => {
+    throw new UserError(`Unknown provider "${String(input.provider)}".`, 'invalid', 'ai.bad_provider', { p1: String(input.provider) });
+  })();
+  const switched = Boolean(current) && current!.provider !== provider;
+  const key = input.apiKey?.trim() ? checkKeyShape(input.apiKey, provider) : undefined;
+  // A key belongs to its provider: changing provider needs the new one's (a local server may need none).
+  if ((!current || switched) && !key && provider === 'anthropic') throw new UserError('Enter the API key.', 'invalid', 'ai.key_required');
+  let model: string;
+  let baseUrl: string | null = null;
+  let price: ModelPrice | null = null;
+  if (provider === 'anthropic') {
+    model = input.model ?? (switched ? DEFAULT_MODEL : (current?.model ?? DEFAULT_MODEL));
+    if (!offeredModel(model)) {
+      // The model it had is gone (the form sends it back as it was): it has to choose again, whatever else changes.
+      if (model === current?.model) throw chooseModel(model);
+      throw new UserError(`Unknown model "${model}".`, 'invalid', 'ai.bad_model', { p1: model });
+    }
+  } else {
+    const rawUrl = input.baseUrl ?? (switched ? undefined : (current?.base_url ?? undefined));
+    if (!rawUrl?.trim()) throw new UserError('Enter the address of the API, for example https://api.openai.com/v1.', 'invalid', 'ai.base_url_required');
+    baseUrl = checkBaseUrl(rawUrl);
+    model = (input.model ?? (switched ? '' : (current?.model ?? ''))).trim();
+    if (!MODEL_NAME.test(model)) throw new UserError('Enter the name of the model as the provider writes it, for example gpt-5.1 or llama3.3.', 'invalid', 'ai.model_name', { p1: model });
+    const pin = input.priceInput === undefined ? (switched ? null : (current?.price_input ?? null)) : input.priceInput;
+    const pout = input.priceOutput === undefined ? (switched ? null : (current?.price_output ?? null)) : input.priceOutput;
+    if ((pin === null || pin === '') !== (pout === null || pout === '')) {
+      throw new UserError('Give both prices, for input and output tokens, or neither.', 'invalid', 'ai.prices_both');
+    }
+    if (pin !== null && pin !== '') price = { input: checkPrice(pin, 'input'), output: checkPrice(pout, 'output') };
   }
   const limit = input.teamMonthlyLimitUsd === undefined ? (current?.team_monthly_limit_usd ?? DEFAULT_TEAM_LIMIT_USD) : checkLimit(input.teamMonthlyLimitUsd);
-  const sealed = key ? box.seal(key) : current!.api_key_sealed;
-  const hint = key ? keyHint(key) : current!.key_hint;
+  const sealed = key ? box.seal(key) : current && !switched ? current.api_key_sealed : box.seal('');
+  const hint = key ? keyHint(key) : current && !switched ? current.key_hint : '';
   await db.query(
-    `INSERT INTO organization_ai (organization_id, api_key_sealed, key_hint, model, team_monthly_limit_usd, updated_by, updated_at)
-     VALUES ($1, $2, $3, $4, $5, $6, now())
+    `INSERT INTO organization_ai (organization_id, api_key_sealed, key_hint, model, team_monthly_limit_usd, updated_by, updated_at, provider, base_url, price_input, price_output)
+     VALUES ($1, $2, $3, $4, $5, $6, now(), $7, $8, $9, $10)
      ON CONFLICT (organization_id) DO UPDATE SET api_key_sealed = $2, key_hint = $3, model = $4,
-       team_monthly_limit_usd = $5, updated_by = $6, updated_at = now()`,
-    [input.organizationId, sealed, hint, model, limit, input.userId],
+       team_monthly_limit_usd = $5, updated_by = $6, updated_at = now(), provider = $7, base_url = $8, price_input = $9, price_output = $10`,
+    [input.organizationId, sealed, hint, model, limit, input.userId, provider, baseUrl, price?.input ?? null, price?.output ?? null],
   );
   return readAiSettings(db, input.organizationId);
 }
@@ -223,17 +323,37 @@ export async function setTeamAiLimit(db: Db, teamId: string, limit: unknown): Pr
   await db.query('UPDATE teams SET ai_monthly_limit_usd = $2 WHERE id = $1', [teamId, value]);
 }
 
+/** What the assistant needs to call the organization's model. Server side only. */
+export interface AiCredentials {
+  provider: AiProvider;
+  apiKey: string;
+  model: string;
+  /** The API's address, for another provider's model. */
+  baseUrl?: string;
+  /** Another provider's prices, when the organization gave them. */
+  price?: ModelPrice;
+}
+
 /**
  * The key and model to use for an organization, or null when it has none.
- * Server side only. A model the platform no longer offers stops the
+ * Server side only. A Claude model the platform no longer offers stops the
  * assistant, saying so, until an admin chooses another one.
  */
-export async function aiCredentials(db: Db, box: SecretBox, organizationId: string): Promise<{ apiKey: string; model: AiModel } | null> {
+export async function aiCredentials(db: Db, box: SecretBox, organizationId: string): Promise<AiCredentials | null> {
   const r = await settingsRow(db, organizationId);
   if (!r) return null;
+  if (r.provider === 'openai') {
+    return {
+      provider: 'openai',
+      apiKey: box.open(r.api_key_sealed),
+      model: r.model,
+      baseUrl: r.base_url ?? '',
+      ...(r.price_input !== null && r.price_output !== null ? { price: { input: r.price_input, output: r.price_output } } : {}),
+    };
+  }
   const model = offeredModel(r.model);
   if (!model) throw retiredModelError(r.model);
-  return { apiKey: box.open(r.api_key_sealed), model };
+  return { provider: 'anthropic', apiKey: box.open(r.api_key_sealed), model };
 }
 
 // ---------------------------------------------------------------- usage

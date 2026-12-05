@@ -5,7 +5,8 @@ import { contextMessage, selectionData, type ChatContext, type ChatSelection } f
 import { listGuides } from '../guides.js';
 import { nodeInfo } from '../dashboards/nodes.js';
 import { pinVisual, PinSchema } from '../ai/pin.js';
-import { aiCredentials, teamUsage } from '../ai/settings.js';
+import { aiCredentials, teamUsage, type AiCredentials } from '../ai/settings.js';
+import { openAiCompatibleModel } from '../ai/openai-compatible.js';
 import type { Principal } from '../auth.js';
 import { Dashboards } from '../dashboards/service.js';
 import { UserError } from '../errors.js';
@@ -379,6 +380,8 @@ export function chatRoutes(app: ApiApp, services: McpServices, options: ChatApiO
     const conversations = new Conversations(db, ctx.who);
     let conv;
     let model: ModelCall;
+    /** Whose model answers, and at what price, for the turn. */
+    let creds: AiCredentials | null = null;
     let context: string | undefined;
     /** What the person selected, sent with their message as data. */
     let selection: string | undefined;
@@ -406,9 +409,14 @@ export function chatRoutes(app: ApiApp, services: McpServices, options: ChatApiO
         throw new UserError('The assistant is already answering several questions at once. Wait for one to finish.', 'invalid', 'chat.too_many');
       }
       claimed = turn;
-      const creds = await aiCredentials(db, services.pool.box, ctx.who.organizationId);
+      creds = await aiCredentials(db, services.pool.box, ctx.who.organizationId);
       if (!creds) throw new UserError('The assistant is not set up for this organization.', 'invalid', 'ai.not_configured');
-      model = (options.model ?? anthropicModel)(creds.apiKey);
+      // Claude through Anthropic's API, or a model behind an OpenAI-compatible API; tests pass their own.
+      model = options.model
+        ? options.model(creds.apiKey)
+        : creds.provider === 'openai'
+          ? openAiCompatibleModel({ baseUrl: creds.baseUrl ?? '', apiKey: creds.apiKey })
+          : anthropicModel(creds.apiKey);
       // The wizard's choices only count in a conversation that started in it.
       wizard = conv.mode === 'create' ? await resolveWizard(ctx.who, b['context']) : undefined;
       const resolved = await resolveContext(ctx.who, b['context']);
@@ -448,7 +456,15 @@ export function chatRoutes(app: ApiApp, services: McpServices, options: ChatApiO
       );
       try {
         await runTurn(
-          { services, who: ctx.who, conversations, model, ...(options.toolBox ? { toolBox: options.toolBox } : {}) },
+          {
+            services,
+            who: ctx.who,
+            conversations,
+            model,
+            ...(creds?.provider ? { provider: creds.provider } : {}),
+            ...(creds?.price ? { price: creds.price } : {}),
+            ...(options.toolBox ? { toolBox: options.toolBox } : {}),
+          },
           { conversation: conv, text, context, selection, phase: wizard?.phase, files },
           emit,
           controller.signal,

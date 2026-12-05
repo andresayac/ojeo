@@ -43,6 +43,8 @@ import {
   retiredModelError,
   teamUsage,
   type AiModel,
+  type AiProvider,
+  type ModelPrice,
 } from './settings.js';
 import {
   CREATE_SYSTEM_PROMPT,
@@ -371,6 +373,10 @@ export interface TurnDeps {
   who: Principal;
   conversations: Conversations;
   model: ModelCall;
+  /** Whose model it is: Claude (the default) or one behind an OpenAI-compatible API. */
+  provider?: AiProvider;
+  /** Another provider's prices, to count what the team spends; without them the highest known price is counted. */
+  price?: ModelPrice;
   /** Opens the tools; tests may pass their own. */
   toolBox?: (services: McpServices, who: Principal) => Promise<ToolBox>;
   /** Milliseconds to wait before asking the model again after the nth failure; tests pass none. */
@@ -425,13 +431,14 @@ export function refusesContextManagement(err: unknown): boolean {
 
 /** The request for one model call. Everything before `messages` is the same on every call. */
 export function buildRequest(
-  model: AiModel,
+  model: string,
   tools: BetaTool[],
   messages: BetaMessageParam[],
   system = CHAT_SYSTEM_PROMPT,
   options: { contextManagement?: boolean } = {},
 ): BetaMessageStreamParams {
-  const fallbacks = AI_MODELS[model].fallbacks;
+  // Only Claude models can fall back to another; another provider's model ignores the field anyway.
+  const fallbacks = Object.hasOwn(AI_MODELS, model) ? AI_MODELS[model as AiModel].fallbacks : false;
   const managed = options.contextManagement ?? true;
   const names = new Set(tools.map((t) => t.name));
   return {
@@ -536,7 +543,10 @@ function apiErrorEvent(err: unknown): Extract<ChatEvent, { type: 'error' }> {
   }
   if (err instanceof Anthropic.BadRequestError) {
     // More than the model's context window. The API gives this case no code of its own, only these words.
-    if (/prompt is too long/i.test(err.apiMessage ?? err.message)) return { type: 'error', code: 'ai.context_full', message: CONTEXT_FULL };
+    // Claude says "prompt is too long"; OpenAI-compatible APIs speak of the context length.
+    if (/prompt is too long|maximum context length|context[_ ]length[_ ]exceeded|context window/i.test(err.apiMessage ?? err.message)) {
+      return { type: 'error', code: 'ai.context_full', message: CONTEXT_FULL };
+    }
     console.error('[ai] request refused', err.message);
     return { type: 'error', code: 'ai.bad_request', message: 'The API refused the request. If it happens again, start a new conversation.' };
   }
@@ -560,13 +570,15 @@ export async function runTurn(deps: TurnDeps, input: TurnInput, emit: (e: ChatEv
   const turn = (await conversations.lastTurn(conv.id)) + 1;
   emit({ type: 'turn', turn, conversation: conv.id });
 
-  // A conversation keeps the model it started with, while the platform offers it.
-  let offered = offeredModel(conv.model);
+  // A conversation keeps the model it started with, while the platform offers it. With another
+  // provider's model, it follows the organization's choice: the platform keeps no list of those.
+  const org = deps.provider === 'openai' ? await organizationModel(services.db, who.organizationId) : null;
+  let offered: string | null = org?.provider === 'openai' ? (conv.model === org.chosen ? conv.model : null) : offeredModel(conv.model);
   if (!offered) {
     // Its model is gone: it goes on with the organization's current one. The API drops,
     // unbilled, the earlier reasoning the new model cannot read, and the cache starts
     // again once, as it would in a new conversation; the person keeps what was said.
-    const current = await organizationModel(services.db, who.organizationId);
+    const current = org ?? (await organizationModel(services.db, who.organizationId));
     if (!current?.model) {
       const err = retiredModelError(current?.chosen ?? conv.model);
       emit({ type: 'error', code: err.code!, message: err.message, ...(err.params ? { params: err.params } : {}) });
@@ -578,10 +590,13 @@ export async function runTurn(deps: TurnDeps, input: TurnInput, emit: (e: ChatEv
     emit({
       type: 'notice',
       code: 'model_changed',
-      message: "This conversation's model is no longer offered, so it goes on with the organization's current model. Earlier reasoning is not carried over.",
+      message:
+        current.provider === 'openai'
+          ? "The organization now uses another model, so this conversation goes on with it. Earlier reasoning is not carried over."
+          : "This conversation's model is no longer offered, so it goes on with the organization's current model. Earlier reasoning is not carried over.",
     });
   }
-  const model: AiModel = offered;
+  const model: string = offered;
 
   const limitReached = async (): Promise<boolean> => {
     const usage = await teamUsage(services.db, { teamId: who.teamId, timeZone: services.timeZone });
@@ -743,7 +758,7 @@ export async function runTurn(deps: TurnDeps, input: TurnInput, emit: (e: ChatEv
       } catch (err) {
         // A call that was stopped or broke off is still billed for what it used.
         if (partial) {
-          const cost = costOf(partial, model);
+          const cost = costOf(partial, model, deps.price);
           spent += cost.usd;
           await recordUsage(services.db, { organizationId: who.organizationId, teamId: who.teamId, userId: who.userId, conversationId: conv.id, model, cost }).catch(
             (e: unknown) => console.error('[ai] could not record usage', e),
@@ -769,7 +784,7 @@ export async function runTurn(deps: TurnDeps, input: TurnInput, emit: (e: ChatEv
         break;
       }
 
-      const cost = costOf(message.usage, model);
+      const cost = costOf(message.usage, model, deps.price);
       spent += cost.usd;
       await recordUsage(services.db, { organizationId: who.organizationId, teamId: who.teamId, userId: who.userId, conversationId: conv.id, model, cost });
       const warning = droppedReasoningWarning(message.input_transformations, setAside);

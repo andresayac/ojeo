@@ -21,6 +21,7 @@ import { resetMail, trySend, type Mailer } from '../mail.js';
 import { openSession, readSession, SESSION_COOKIE, signIn, signOut, switchTeam, type Session } from '../sessions.js';
 import { clientAddress } from '../limiter.js';
 import type { checkApiKey } from '../ai/agent.js';
+import type { checkOpenAiKey } from '../ai/openai-compatible.js';
 import type { McpServices } from '../mcp.js';
 import { adminRoutes } from './admin-api.js';
 import { chatRoutes, type ChatApiOptions } from './chat-api.js';
@@ -51,7 +52,7 @@ export interface ApiOptions {
   locale: string;
   mailer?: Mailer | undefined;
   /** The assistant's model client and key check; tests replace them. */
-  ai?: (ChatApiOptions & { checkKey?: typeof checkApiKey | undefined }) | undefined;
+  ai?: (ChatApiOptions & { checkKey?: typeof checkApiKey | undefined; checkOpenAiKey?: typeof checkOpenAiKey | undefined }) | undefined;
   /** Reverse proxies in front of the platform (TRUST_PROXY): where a visitor's address is read. */
   trustProxy?: number | undefined;
 }
@@ -807,7 +808,7 @@ export function apiRoutes(root: Hono, services: McpServices, options: ApiOptions
     }
   });
 
-  adminRoutes(app, services, { publicUrl: options.publicUrl, locale: options.locale, mailer: options.mailer, checkAiKey: options.ai?.checkKey });
+  adminRoutes(app, services, { publicUrl: options.publicUrl, locale: options.locale, mailer: options.mailer, checkAiKey: options.ai?.checkKey, checkOpenAiKey: options.ai?.checkOpenAiKey });
   chatRoutes(app, services, options.ai);
   filesRoutes(app, services);
 }

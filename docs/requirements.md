@@ -136,7 +136,7 @@ Datasets (the named, reusable queries behind every figure):
 | MCP-1 | The platform as an MCP server: the IA-1 operations available from Claude Code or Claude Desktop, with the token of a person and a team. | Core | Done |
 | IA-8 | Guides per team (Agent Skills format), with progressive loading: how the team investigates, names and formats things. A guide may carry the files of its skill folder (references, examples, SQL), which the assistant reads on demand: one file, one section or a few lines, or the passage a search finds. | Support | Done |
 | IA-9 | The AI sees a screenshot of the dashboard to fix the design. | Later | Not started |
-| IA-10 | Other model providers. | Later | Not started |
+| IA-10 | Other model providers. | Later | Done. Any OpenAI-compatible API (OpenAI, Gemini, Mistral, DeepSeek, OpenRouter, Ollama, vLLM), with the organization's address, model, key and prices; the assistant's loop, tools and stored conversations are unchanged |
 
 ### 5.4 Adjust by talking and by touching
 
@@ -328,7 +328,7 @@ In this order. Each item closes a gap in the core.
 5. **Open source basics** (OSS-1): license, contribution guide and public repository are done; the name is still the owner's decision.
 6. **Components from real reports** (CMP-6): add the ones that actual reports ask for, starting with combo charts, sparklines, progress toward a goal and pivot tables.
 
-After the core, in the order they are most likely to matter: scheduled delivery (SHR-3), the dashboard screenshot for the assistant (IA-9), design systems (TAB-16), sharing between teams (VIS-5, VIS-6), area dashboards and per-dashboard permissions (VIS-2, VIS-4), SSO (AUT-3), custom components and the plugin kit (CMP-7, CMP-8), other model providers (IA-10), and application connectors over MCP (MCP-2 to MCP-10).
+After the core, in the order they are most likely to matter: scheduled delivery (SHR-3), the dashboard screenshot for the assistant (IA-9), design systems (TAB-16), sharing between teams (VIS-5, VIS-6), area dashboards and per-dashboard permissions (VIS-2, VIS-4), SSO (AUT-3), custom components and the plugin kit (CMP-7, CMP-8), and application connectors over MCP (MCP-2 to MCP-10).
 
 What has been delivered so far is described in the README: the MCP server and the data layer, the page format with its components and plugins, administration, the Docker installation, the assistant next to the dashboard, the creation wizard, editing by selecting and touching, version history, the analysis assistant, guides, certified datasets, the audit log, and the regional and currency settings.
 

@@ -38,7 +38,10 @@ import {
   revokeInvitation,
 } from '../access.js';
 import { checkApiKey } from '../ai/agent.js';
+import { checkOpenAiKey } from '../ai/openai-compatible.js';
 import {
+  aiCredentials,
+  checkBaseUrl,
   checkKeyShape,
   organizationUsage,
   readAiSettings,
@@ -82,6 +85,8 @@ export interface AdminApiOptions {
   mailer?: Mailer | undefined;
   /** Checks an API key before it is stored. Tests replace it. */
   checkAiKey?: typeof checkApiKey | undefined;
+  /** Checks an OpenAI-compatible address and key; tests pass their own. */
+  checkOpenAiKey?: typeof checkOpenAiKey | undefined;
 }
 
 const NOT_FOUND = 'Not found, or you cannot manage it.';
@@ -423,9 +428,20 @@ export function adminRoutes(app: ApiApp, services: PlatformServices, options: Ad
       const b = await body(c);
       const apiKey = str(b, 'api_key');
       const model = str(b, 'model');
-      if (apiKey?.trim()) {
+      const current = await readAiSettings(db, org.id);
+      const provider = b['provider'] === undefined ? current.provider : b['provider'];
+      const baseUrlIn = str(b, 'base_url');
+      if (provider === 'openai') {
+        // Another provider's API is checked whenever its address or key changes; a local server may take no key.
+        const baseUrl = baseUrlIn !== undefined ? checkBaseUrl(baseUrlIn) : current.provider === 'openai' ? current.base_url : null;
+        if (baseUrl && (apiKey?.trim() || baseUrlIn !== undefined || current.provider !== 'openai')) {
+          const key = apiKey?.trim() ? checkKeyShape(apiKey, 'openai') : current.provider === 'openai' ? (await aiCredentials(db, pool.box, org.id))?.apiKey ?? '' : '';
+          const check = await (options.checkOpenAiKey ?? checkOpenAiKey)({ baseUrl, apiKey: key });
+          if (!check.ok) throw new UserError(check.message, 'invalid', `ai.key_${check.reason}`);
+        }
+      } else if (apiKey?.trim()) {
         const key = checkKeyShape(apiKey);
-        const check = await (options.checkAiKey ?? checkApiKey)(key, model ?? (await readAiSettings(db, org.id)).model);
+        const check = await (options.checkAiKey ?? checkApiKey)(key, model ?? current.model);
         if (!check.ok) throw new UserError(check.message, 'invalid', `ai.key_${check.reason}`);
       }
       return c.json(
@@ -434,6 +450,10 @@ export function adminRoutes(app: ApiApp, services: PlatformServices, options: Ad
           userId: s.userId,
           apiKey,
           model,
+          provider,
+          ...(baseUrlIn !== undefined ? { baseUrl: baseUrlIn } : {}),
+          ...(b['price_input'] !== undefined ? { priceInput: b['price_input'] } : {}),
+          ...(b['price_output'] !== undefined ? { priceOutput: b['price_output'] } : {}),
           ...(b['team_monthly_limit_usd'] !== undefined ? { teamMonthlyLimitUsd: b['team_monthly_limit_usd'] } : {}),
         }),
       );

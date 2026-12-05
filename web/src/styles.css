@@ -307,7 +307,7 @@ input[type='checkbox'], input[type='radio'] { min-height: 0; accent-color: var(-
 
 /* Administration */
 .row.spread { justify-content: space-between; }
-.page > .seg { align-self: flex-start; max-width: 100%; flex-wrap: wrap; }
+.page > .seg, .stack > .seg { align-self: flex-start; max-width: 100%; flex-wrap: wrap; }
 .full { flex-basis: 100%; }
 .field-button { align-self: flex-end; }
 .subhead { font-size: 13px; font-weight: 600; color: var(--muted); margin: 4px 0 0; }
