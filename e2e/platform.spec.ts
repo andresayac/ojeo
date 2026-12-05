@@ -1,4 +1,6 @@
 import { readFileSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { expect, test, type Browser, type BrowserContext, type FrameLocator, type Page } from '@playwright/test';
 import { SCRIPTED } from './scripted.js';
 
@@ -243,6 +245,46 @@ test('the link opens signed out: a wrong password is refused, the right one draw
     expect(downloaded(outsiderScripts, EDITOR)).toBe(false);
   } finally {
     await outsider.close();
+  }
+});
+
+test('a link other sites may show draws inside a page of such a site, and its frame takes the dashboard’s height', async ({ browser }) => {
+  // Another site, at another origin: a server of its own on this computer, whose page pastes the code as it was given.
+  let html = '';
+  const other = createServer((_, res) => {
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+    res.end(html);
+  });
+  await new Promise<void>((done) => other.listen(0, '127.0.0.1', done));
+  const SITE = `http://localhost:${(other.address() as AddressInfo).port}`;
+  const panel = page.getByRole('tabpanel', { name: 'Share' });
+  await panel.getByRole('checkbox', { name: 'Let other sites show it' }).check();
+  await panel.getByRole('textbox', { name: 'Sites that may show it' }).fill(SITE);
+  await panel.getByRole('button', { name: 'Create link' }).click();
+  const code = await panel.getByRole('textbox', { name: 'Code for the site' }).inputValue();
+  expect(code).toMatch(/<iframe src="http:\/\/[^"]+\/embed\/sl_[\w-]{32}"/);
+  await panel.getByRole('button', { name: 'Done' }).click();
+  html = `<!doctype html><title>Intranet</title><h1>Reports</h1>${code.replace('<iframe ', '<iframe id="dash" ')}`;
+  const site = await newContext(browser);
+  try {
+    const host = await site.newPage();
+    await host.goto(`${SITE}/reports`);
+    const embedded = host.frameLocator('#dash');
+    await expect(embedded.getByRole('heading', { name: 'Sample shop sales', level: 1 })).toBeVisible();
+    // The dashboard draws in its own frame inside it, which that site may show too.
+    await expect(embedded.frameLocator('iframe.dash-frame').getByText('Revenue').first()).toBeVisible();
+    await expect
+      .poll(() =>
+        host.locator('#dash').evaluate((el) => {
+          // The e2e project has no DOM types: the frame's height as the site's code set it.
+          const f = el as unknown as { style: { height: string } };
+          return parseInt(f.style.height || '0', 10);
+        }),
+      )
+      .toBeGreaterThan(600);
+  } finally {
+    await site.close();
+    other.close();
   }
 });
 

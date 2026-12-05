@@ -48,7 +48,7 @@ const AdminTeam = lazy(() => pageFiles.adminTeam().then((m) => ({ default: m.Adm
 
 /** The file of the page at an address, the first that matches; any other address is the library. */
 const pageAt: [match: (path: string) => boolean, file: () => Promise<unknown>][] = [
-  [(p) => p.startsWith('/s/') || p.startsWith('/from/'), pageFiles.shared],
+  [(p) => p.startsWith('/s/') || p.startsWith('/embed/') || p.startsWith('/from/'), pageFiles.shared],
   [(p) => p.startsWith('/invite/') || p.startsWith('/reset/') || p === '/forgot', pageFiles.account],
   [(p) => p === '/login', pageFiles.login],
   [(p) => p.startsWith('/d/'), pageFiles.dashboard],
@@ -264,6 +264,16 @@ export function App({ first }: { first?: Promise<FirstMe> | undefined }) {
   // Pages opened from links work signed in or out.
   // A shared dashboard opens for anyone with the link, signed in or not.
   if (path.startsWith('/s/')) return loaded(<SharedView source={{ kind: 'link', token: safeDecode(path.slice(3)) }} theme={theme.resolved} />);
+  // The same link inside another site's page: what that site asked to show (?title=0, ?filters=0).
+  if (path.startsWith('/embed/')) {
+    return loaded(
+      <SharedView
+        source={{ kind: 'link', token: safeDecode(path.slice(7)) }}
+        theme={theme.resolved}
+        embed={{ title: query.get('title') !== '0', filters: query.get('filters') !== '0' }}
+      />,
+    );
+  }
   if (path.startsWith('/invite/')) return loaded(<AcceptInvitation token={safeDecode(path.slice(8))} onJoined={load} />);
   if (path === '/forgot') return loaded(<ForgotPassword />);
   if (path.startsWith('/reset/')) return loaded(<ResetPassword token={safeDecode(path.slice(7))} onDone={load} />);

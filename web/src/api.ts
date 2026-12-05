@@ -184,6 +184,22 @@ export interface ShareLink {
   last_used_at: string | null;
   uses: number;
   status: 'active' | 'expired' | 'revoked';
+  /** Sites whose pages may show it in a frame; none: it opens only on its own. */
+  embed_sites: string[];
+  /** Each view needs a token the site's server signs with the link's secret. */
+  signed: boolean;
+}
+
+/** A link just created: its addresses and, for a signed one, its secret, shown this once. */
+export interface CreatedLink {
+  url: string;
+  prefix: string;
+  expires_at: string | null;
+  embed_sites: string[];
+  /** The page other sites show in a frame, when it may be embedded. */
+  embed_url?: string;
+  /** What a site's server signs each view's token with (signed links only). */
+  secret?: string;
 }
 
 /** A dashboard as a share link shows it: the published version, without the datasets behind it. */
@@ -203,6 +219,8 @@ export interface SharedDashboard {
   design: DesignSystemInfo | null;
   /** The script of its team's own components (approved versions), by address and hash; null: none. */
   frame_components?: FrameComponents | null;
+  /** Filters a signed view's token fixes: not offered to the viewer. */
+  fixed?: string[];
 }
 
 /** A team's own component in the team's settings: its approved version and any waiting for review. */
@@ -310,9 +328,9 @@ export const files = {
 };
 
 export const sharing = {
-  links: (name: string) => request<{ enabled: boolean; links: ShareLink[]; url_base: string }>('GET', `/api/dashboards/${enc(name)}/links`),
-  create: (name: string, input: { expires_days: number; password?: string; label?: string }) =>
-    request<{ url: string; prefix: string; expires_at: string | null }>('POST', `/api/dashboards/${enc(name)}/links`, input),
+  links: (name: string) => request<{ enabled: boolean; links: ShareLink[]; url_base: string; embed_base: string }>('GET', `/api/dashboards/${enc(name)}/links`),
+  create: (name: string, input: { expires_days: number; password?: string; label?: string; embed?: { sites: string[]; signed: boolean } }) =>
+    request<CreatedLink>('POST', `/api/dashboards/${enc(name)}/links`, input),
   revoke: (name: string, prefix: string) => request<{ ok: true }>('DELETE', `/api/dashboards/${enc(name)}/links/${enc(prefix)}`),
   open: (token: string, key?: string) => getJson<SharedDashboard>(`/api/shared/${enc(token)}`, key),
   unlock: (token: string, password: string) => request<{ key: string }>('POST', `/api/shared/${enc(token)}/unlock`, { password }),

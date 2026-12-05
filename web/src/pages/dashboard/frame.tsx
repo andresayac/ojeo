@@ -117,10 +117,14 @@ const userActed = () => (navigator as Navigator & { userActivation?: { isActive:
  * when it makes sense now: a selection while selecting, an edit while editing, a
  * picture when one was asked for, a download or a detail list right after a click.
  */
-/** The frame's address: its plugins, and the team's own components by the address and hash of their script. */
-export function frameAddress(plugins: string[], components?: { src: string; sha256: string } | null): string {
+/**
+ * The frame's address: its plugins, the team's own components by the address
+ * and hash of their script, and, inside a link embedded in another site, the
+ * link's start, so the frame may be shown in that site too.
+ */
+export function frameAddress(plugins: string[], components?: { src: string; sha256: string } | null, embed?: string): string {
   const own = components ? `&components=${encodeURIComponent(components.src)}&csha=${components.sha256.replace(/\+/g, '-').replace(/\//g, '_').replace(/=$/, '')}` : '';
-  return `/frame?plugins=${encodeURIComponent(plugins.join(','))}${own}`;
+  return `/frame?plugins=${encodeURIComponent(plugins.join(','))}${own}${embed ? `&embed=${encodeURIComponent(embed)}` : ''}`;
 }
 
 export function DashboardFrame({
@@ -136,8 +140,11 @@ export function DashboardFrame({
   selection,
   onSnapshot,
   onError,
+  embed,
 }: {
   plugins: string[];
+  /** Inside a link embedded in another site: the link's start. */
+  embed?: string | undefined;
   /** The script of the team's own components the page uses, by its address and hash; null or left out: none. */
   components?: { src: string; sha256: string } | null | undefined;
   payload: FramePayload | null;
@@ -271,7 +278,7 @@ export function DashboardFrame({
       className="dash-frame"
       title={t('dash.frameTitle')}
       sandbox="allow-scripts"
-      src={frameAddress(plugins, components)}
+      src={frameAddress(plugins, components, embed)}
       style={{ height }}
     />
   );

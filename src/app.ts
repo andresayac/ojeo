@@ -14,6 +14,7 @@ import { MAX_GUIDE_IMPORT_BYTES } from './guides.js';
 import { authenticate, type Principal } from './auth.js';
 import { apiRoutes, type ApiOptions } from './http/api.js';
 import { staticRoutes } from './http/static.js';
+import { embedSitesByPrefix, embedSitesOf } from './shares.js';
 import { unsubscribeRoutes } from './http/unsubscribe.js';
 import { buildMcpServer, SERVER_INFO, type McpServices } from './mcp.js';
 import type { Mailer } from './mail.js';
@@ -123,7 +124,11 @@ export function createApp(input: McpServices, options: AppOptions) {
   apiRoutes(app, services, { publicUrl: services.publicUrl, locale: options.locale, mailer: options.mailer, pdf: options.pdf, ai: options.ai, trustProxy: options.trustProxy });
   // The link in delivery emails to stop receiving them: no session, its own page.
   unsubscribeRoutes(app, services);
-  staticRoutes(app, services.plugins);
+  // Share links embedded in other sites: the sites their pages, and the frames in them, may be shown in.
+  staticRoutes(app, services.plugins, {
+    ofLink: (token) => embedSitesOf(services.db, token),
+    ofPrefix: (prefix) => embedSitesByPrefix(services.db, prefix),
+  });
 
   return { app, close: () => mcp.close() };
 }

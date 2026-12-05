@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Sparkles } from 'lucide-react';
-import { api, chat, downloadFile, errorText, type AiUsage, type ChatChange, type ChatContext, type Me } from '../api';
+import { api, chat, downloadFile, errorText, type AiUsage, type ChatChange, type ChatContext, type CreatedLink, type Me } from '../api';
 import { ChatPanel } from './ChatPanel';
 import { SharePanel } from './SharePanel';
 import { AccessPanel } from './dashboard/AccessPanel';
@@ -96,8 +96,8 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
   // The studio: the block picked to change, and a request prepared for the assistant.
   const [picked, setPicked] = useState<string | null>(null);
   const [draft, setDraft] = useState<{ seq: number; text: string } | null>(null);
-  /** A share link just made: its address is shown once, and kept here until dismissed, wherever the panels go. */
-  const [sharedLink, setSharedLink] = useState<string | null>(null);
+  /** A share link just made: its address (and a signed link's secret) is shown once, and kept here until dismissed, wherever the panels go. */
+  const [sharedLink, setSharedLink] = useState<CreatedLink | null>(null);
   const focusPending = useRef(false);
 
   useEffect(() => {
@@ -369,7 +369,15 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
         {dash.can_share && <AccessPanel name={name} onChanged={reloadDoc} />}
         {dash.can_share && <TeamSharePanel name={name} published={dash.published} visibility={dash.visibility} />}
         <SchedulePanel name={name} published={dash.published} me={props.me.user.email} />
-        <SharePanel name={name} published={dash.published} created={sharedLink} onCreated={setSharedLink} onDismiss={() => setSharedLink(null)} />
+        <SharePanel
+          name={name}
+          title={dash.doc.title}
+          filters={(dash.doc.filters ?? []).map((f) => f.name)}
+          published={dash.published}
+          created={sharedLink}
+          onCreated={setSharedLink}
+          onDismiss={() => setSharedLink(null)}
+        />
       </>
     );
   } else if (shown === 'versions') {

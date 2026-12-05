@@ -16,7 +16,7 @@ import {
   readPasswordReset,
   resetPassword,
 } from '../access.js';
-import { Dashboards, type VersionRef, type Visibility } from '../dashboards/service.js';
+import { Dashboards, type FilterValues, type VersionRef, type Visibility } from '../dashboards/service.js';
 import { TeamShares } from '../dashboards/team-shares.js';
 import { bundleOf, TeamComponents } from '../team-components.js';
 import { teamDesignChoices } from '../design-systems.js';
@@ -40,6 +40,7 @@ import { filterDependencies, type DashboardDoc } from '../dashboards/validate.js
 import {
   countShareUse,
   createShareLink,
+  embedFilters,
   isUnlocked,
   listShareLinks,
   openShareLink,
@@ -610,7 +611,12 @@ export function apiRoutes(root: Hono, services: McpServices, options: ApiOptions
     try {
       const d = await ctx.dashboards.forSharing(c.req.param('name'));
       const who = ctx.session.principal!;
-      return c.json({ enabled: await shareLinksEnabled(db, who.organizationId), links: await listShareLinks(db, d.id), url_base: `${options.publicUrl}/s/` });
+      return c.json({
+        enabled: await shareLinksEnabled(db, who.organizationId),
+        links: await listShareLinks(db, d.id),
+        url_base: `${options.publicUrl}/s/`,
+        embed_base: `${options.publicUrl}/embed/`,
+      });
     } catch (err) {
       return fail(c, err);
     }
@@ -626,20 +632,43 @@ export function apiRoutes(root: Hono, services: McpServices, options: ApiOptions
       const b = await body(c);
       // Only a number counts: null, "" or false would read as 0, "until revoked".
       const days = typeof b['expires_days'] === 'number' ? b['expires_days'] : Number.NaN;
-      const link = await createShareLink(db, who, d.id, {
-        expiresDays: Number.isInteger(days) ? days : -1,
-        password: str(b, 'password'),
-        label: str(b, 'label'),
-      });
+      // Embedded in other sites: which ones, and whether each view needs a token their server signs.
+      const e = b['embed'];
+      const embed =
+        e && typeof e === 'object' && !Array.isArray(e)
+          ? (() => {
+              const { sites, signed } = e as { sites?: unknown; signed?: unknown };
+              return { sites: Array.isArray(sites) && sites.every((x) => typeof x === 'string') ? (sites as string[]) : [], signed: signed === true };
+            })()
+          : undefined;
+      const link = await createShareLink(
+        db,
+        who,
+        d.id,
+        {
+          expiresDays: Number.isInteger(days) ? days : -1,
+          password: str(b, 'password'),
+          label: str(b, 'label'),
+          embed,
+        },
+        services.pool.box,
+      );
       await audit(db, {
         organizationId: who.organizationId,
         teamId: who.teamId,
         actorId: who.userId,
         action: 'share.create',
         target: d.name,
-        details: { link: link.prefix, expires_days: days, password: Boolean(str(b, 'password')?.trim()), label: str(b, 'label') ?? '' },
+        details: {
+          link: link.prefix,
+          expires_days: days,
+          password: Boolean(str(b, 'password')?.trim()),
+          label: str(b, 'label') ?? '',
+          // The sites that may show it, named: the team's data goes to their pages.
+          ...(link.embed_sites.length ? { embed_sites: link.embed_sites, signed: Boolean(link.secret) } : {}),
+        },
       });
-      return c.json({ ...link, url: `${options.publicUrl}/s/${link.token}` });
+      return c.json({ ...link, url: `${options.publicUrl}/s/${link.token}`, ...(link.embed_sites.length ? { embed_url: `${options.publicUrl}/embed/${link.token}` } : {}) });
     } catch (err) {
       return fail(c, err);
     }
@@ -674,15 +703,27 @@ export function apiRoutes(root: Hono, services: McpServices, options: ApiOptions
     return c.json({ error: UNAVAILABLE, code: 'share.unavailable' }, 503);
   };
 
-  const shared = async (c: Ctx): Promise<{ opened: OpenedLink; dashboards: Dashboards } | Response> => {
+  const shared = async (c: Ctx): Promise<{ opened: OpenedLink; dashboards: Dashboards; fixed?: FilterValues } | Response> => {
     try {
       const opened = await openShareLink(db, c.req.param('token') ?? '');
-      if (!(await isUnlocked(db, opened.link, c.req.header('x-share-key') ?? c.req.query('key')))) {
+      const key = c.req.header('x-share-key') ?? c.req.query('key');
+      let fixed: FilterValues | undefined;
+      if (opened.link.embed_secret) {
+        // A signed link opens only with a token the site's server signed for this view: its address alone shows nothing.
+        const f = await embedFilters(services.pool.box, opened.link, key);
+        if (!f) {
+          return c.json(
+            { error: 'This view opens only inside the site that shows it, with a token that has not expired. Reload that page.', code: 'share.token_needed', needs_token: true },
+            401,
+          );
+        }
+        fixed = f;
+      } else if (!(await isUnlocked(db, opened.link, key))) {
         return c.json({ error: 'This link has a password.', code: 'share.password_needed', needs_password: true }, 401);
       }
       c.header('cache-control', 'no-store');
       c.header('referrer-policy', 'no-referrer');
-      return { opened, dashboards: new Dashboards(services, opened.who) };
+      return { opened, dashboards: new Dashboards(services, opened.who), ...(fixed ? { fixed } : {}) };
     } catch (err) {
       return fail(c, err);
     }
@@ -700,7 +741,44 @@ export function apiRoutes(root: Hono, services: McpServices, options: ApiOptions
     team: string;
     /** Counts a visit (links only). */
     opened?: () => Promise<void>;
+    /** Filters a signed view's token fixes. */
+    fixed?: FilterValues;
   }
+
+  /**
+   * What a signed view fixes: each filter its token names (a date range may
+   * come with its dates, name.from and name.to), which must be the
+   * dashboard's, and the data sources that list the choices of a fixed list
+   * filter, which the view does not give out (they would list everyone's).
+   */
+  const fixedIn = (doc: DashboardDoc, fixed: FilterValues | undefined) => {
+    if (!fixed) return null;
+    const names = new Set<string>();
+    for (const key of Object.keys(fixed)) {
+      const [name, part, ...rest] = key.split('.');
+      const f = (doc.filters ?? []).find((x) => x.name === name);
+      if (!f || rest.length || (part !== undefined && (f.type !== 'date_range' || (part !== 'from' && part !== 'to')))) {
+        throw new UserError(`The view's token fixes "${key}", which is not a filter of this dashboard.`, 'invalid', 'share.token_filter', { p1: key });
+      }
+      names.add(name!);
+    }
+    const hidden = new Set((doc.filters ?? []).flatMap((f) => (f.type === 'list' && names.has(f.name) ? [f.options.data] : [])));
+    return { names: [...names], hidden };
+  };
+
+  /** The viewer's filters with the fixed ones over them: what the viewer sent for a fixed filter (and its dates) does not count. */
+  const withFixed = (values: Record<string, string[]>, fixed: FilterValues | undefined): FilterValues => {
+    if (!fixed) return values;
+    const out: FilterValues = { ...values };
+    for (const key of Object.keys(fixed)) {
+      const name = key.split('.')[0]!;
+      for (const k of [name, `${name}.from`, `${name}.to`]) delete out[k];
+    }
+    return { ...out, ...fixed };
+  };
+
+  /** The fixed filters of a shared page, read from its published version; null when nothing is fixed. */
+  const fixedOf = async (s: SharedPage) => (s.fixed ? fixedIn((await s.dashboards.get(s.slug, 'published')).doc, s.fixed) : null);
 
   const sharedRoutes = (prefix: string, resolve: (c: Ctx) => Promise<SharedPage | Response>) => {
     app.get(prefix, async (c) => {
@@ -708,6 +786,7 @@ export function apiRoutes(root: Hono, services: McpServices, options: ApiOptions
       if (s instanceof Response) return s;
       try {
         const d = await s.dashboards.get(s.slug, 'published');
+        const fixed = fixedIn(d.doc, s.fixed);
         const region = await s.dashboards.regionOf(d.doc);
         await s.opened?.();
         const doc = d.doc;
@@ -736,6 +815,8 @@ export function apiRoutes(root: Hono, services: McpServices, options: ApiOptions
           design: await s.dashboards.designOf(doc),
           // Its team's own components, approved versions only: fetched from this share's own address.
           frame_components: await s.dashboards.ownComponents('published', `${c.req.path}/components.js`),
+          // Filters the view's token fixes: the page does not offer them.
+          ...(fixed ? { fixed: fixed.names } : {}),
         });
       } catch (err) {
         return sharedFail(c, err);
@@ -757,8 +838,10 @@ export function apiRoutes(root: Hono, services: McpServices, options: ApiOptions
       if (s instanceof Response) return s;
       const q = dataQuery(c);
       try {
-        const result = await s.dashboards.data(s.slug, 'published', q.values, c.req.raw.signal, { tab: q.tab });
+        const fixed = await fixedOf(s);
+        const result = await s.dashboards.data(s.slug, 'published', withFixed(q.values, s.fixed), c.req.raw.signal, { tab: q.tab, ...(fixed ? { fixed: fixed.names } : {}) });
         for (const [source, value] of Object.entries(result.data)) if ('error' in value) result.data[source] = { error: UNAVAILABLE };
+        for (const source of fixed?.hidden ?? []) if (Object.hasOwn(result.data, source)) result.data[source] = { columns: [], rows: [], truncated: false };
         return c.json(result);
       } catch (err) {
         return sharedFail(c, err);
@@ -770,7 +853,10 @@ export function apiRoutes(root: Hono, services: McpServices, options: ApiOptions
       if (s instanceof Response) return s;
       const q = dataQuery(c);
       try {
-        const r = await s.dashboards.sourceRows(s.slug, 'published', q.values, c.req.param('source'), c.req.raw.signal);
+        const fixed = await fixedOf(s);
+        const source = c.req.param('source');
+        if (fixed?.hidden.has(source)) throw new UserError(`This dashboard has no data source "${source}".`, 'not_found', 'dashboard.no_source', { p1: source });
+        const r = await s.dashboards.sourceRows(s.slug, 'published', withFixed(q.values, s.fixed), source, c.req.raw.signal, fixed?.names);
         const { locale } = await s.dashboards.regionOf({});
         return csvResponse(c, csvFileName(s.slug, r.label, new Date().toISOString().slice(0, 10)), r.columns, r.rows, r.truncated, locale);
       } catch (err) {
@@ -783,7 +869,10 @@ export function apiRoutes(root: Hono, services: McpServices, options: ApiOptions
       if (s instanceof Response) return s;
       const q = dataQuery(c);
       try {
-        const r = await s.dashboards.drill(s.slug, 'published', q.values, c.req.param('drill'), q.inputs, c.req.raw.signal);
+        const fixed = await fixedOf(s);
+        const r = await s.dashboards.drill(s.slug, 'published', withFixed(q.values, s.fixed), c.req.param('drill'), q.inputs, c.req.raw.signal, {
+          ...(fixed ? { fixed: fixed.names } : {}),
+        });
         return c.json({
           label: r.label,
           columns: r.columns.map(({ name, type }) => ({ name, type, title: r.headers[name] ?? name })),
@@ -800,7 +889,11 @@ export function apiRoutes(root: Hono, services: McpServices, options: ApiOptions
       if (s instanceof Response) return s;
       const q = dataQuery(c);
       try {
-        const r = await s.dashboards.drill(s.slug, 'published', q.values, c.req.param('drill'), q.inputs, c.req.raw.signal, { limit: 5_000 });
+        const fixed = await fixedOf(s);
+        const r = await s.dashboards.drill(s.slug, 'published', withFixed(q.values, s.fixed), c.req.param('drill'), q.inputs, c.req.raw.signal, {
+          limit: 5_000,
+          ...(fixed ? { fixed: fixed.names } : {}),
+        });
         const columns = r.columns.map((col) => ({ name: r.headers[col.name] ?? col.name }));
         const { locale } = await s.dashboards.regionOf({});
         return csvResponse(c, csvFileName(s.slug, r.label, new Date().toISOString().slice(0, 10)), columns, r.rows, r.truncated, locale);
@@ -813,7 +906,13 @@ export function apiRoutes(root: Hono, services: McpServices, options: ApiOptions
   sharedRoutes('/api/shared/:token', async (c) => {
     const s = await shared(c);
     if (s instanceof Response) return s;
-    return { slug: s.opened.slug, dashboards: s.dashboards, team: s.opened.who.teamName, opened: () => countShareUse(db, s.opened.link.id) };
+    return {
+      slug: s.opened.slug,
+      dashboards: s.dashboards,
+      team: s.opened.who.teamName,
+      opened: () => countShareUse(db, s.opened.link.id),
+      ...(s.fixed ? { fixed: s.fixed } : {}),
+    };
   });
 
   app.post('/api/shared/:token/unlock', async (c) => {

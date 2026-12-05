@@ -7,7 +7,7 @@ import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { App, preloadPage, type FirstMe } from './App';
 import { account, api } from './api';
-import { chooseLanguage, loadLanguage, setLanguage } from './i18n';
+import { chooseLanguage, loadLanguage, setLanguage, toLanguage } from './i18n';
 import { forgetStoredWork } from './shell';
 import { applyStoredTheme } from './theme';
 import { ConfirmHost, PageErrorBoundary } from './ui';
@@ -33,7 +33,9 @@ preloadPage(location.pathname);
  * it cannot be loaded, the app starts in English.
  */
 async function start(installationLocale: string | null) {
-  const language = chooseLanguage(installationLocale);
+  // A page embedded in another site may be asked for a language (?lang=es), whatever this browser chose.
+  const asked = location.pathname.startsWith('/embed/') ? toLanguage(new URLSearchParams(location.search).get('lang')) : null;
+  const language = asked ?? chooseLanguage(installationLocale);
   try {
     await loadLanguage(language);
     setLanguage(language);

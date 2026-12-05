@@ -323,7 +323,17 @@ async function frameFonts(css: Cached): Promise<FrameFont[]> {
 }
 const BOOT_HASH = `sha256-${createHash('sha256').update(BOOT).digest('base64')}`;
 
-export function staticRoutes(app: Hono, plugins: PluginRegistry) {
+/**
+ * Share links embedded in other sites: the sites (origins) that may show a
+ * link's page in a frame, by its token, and that may show the dashboard frame
+ * inside it, by the link's start. Without these, nothing is embedded.
+ */
+export interface EmbedSites {
+  ofLink(token: string): Promise<string[]>;
+  ofPrefix(prefix: string): Promise<string[]>;
+}
+
+export function staticRoutes(app: Hono, plugins: PluginRegistry, embed?: EmbedSites) {
   const echarts = echartsFile();
 
   app.get('/assets/*', async (c) => {
@@ -377,6 +387,8 @@ export function staticRoutes(app: Hono, plugins: PluginRegistry) {
    */
   app.get('/frame', async (c) => {
     const requested = (c.req.query('plugins') ?? '').split(',').filter((n) => plugins.get(n));
+    // Inside an embedded link's page, the sites that show that page are this frame's ancestors too.
+    const embeddedIn = embed && c.req.query('embed') ? await embed.ofPrefix(c.req.query('embed')!) : [];
     const names = [...new Set(['core', ...requested])].filter((n) => plugins.get(n));
     const origin = new URL(c.req.url).origin;
     const files = [
@@ -412,7 +424,7 @@ export function staticRoutes(app: Hono, plugins: PluginRegistry) {
       "connect-src 'none'",
       "base-uri 'none'",
       "form-action 'none'",
-      "frame-ancestors 'self'",
+      `frame-ancestors 'self'${embeddedIn.map((site) => ` ${site}`).join('')}`,
       'sandbox allow-scripts',
     ].join('; ');
     // The stylesheet and its fonts come from the parent too (by address when it does not answer).
@@ -440,6 +452,23 @@ export function staticRoutes(app: Hono, plugins: PluginRegistry) {
       'cache-control': 'no-store',
     });
   });
+
+  /**
+   * A share link's page for other sites to show in a frame: the app, which
+   * only those sites may frame. A link that does not work, or is not for
+   * embedding, may be framed by none; the page then says what it says on its own.
+   */
+  if (embed) {
+    app.get('/embed/:token', async (c) => {
+      const sites = await embed.ofLink(c.req.param('token'));
+      const headers = {
+        'content-security-policy': APP_CSP.replace("frame-ancestors 'none'", `frame-ancestors ${sites.length ? sites.join(' ') : "'none'"}`),
+        'cache-control': 'no-store',
+        'referrer-policy': 'no-referrer',
+      };
+      return (await sendFile(c, WEB_DIR, 'index.html', headers)) ?? c.text('The web app is not built yet. Run: npm run build:web', 503, headers);
+    });
+  }
 
   /** The single-page app for every other GET that accepts HTML. */
   app.get('*', async (c, next) => {

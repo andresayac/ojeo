@@ -1,6 +1,6 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { RefreshCw } from 'lucide-react';
-import { downloadFile, errorText, getJson, isApiError, sharing, teamSharing, type DashboardData, type FilterValues, type SharedDashboard } from '../api';
+import { ApiError, downloadFile, errorText, getJson, isApiError, sharing, teamSharing, type DashboardData, type FilterValues, type SharedDashboard } from '../api';
 import { relativeTime, t } from '../i18n';
 import { ErrorText, Icon, LanguageSelect } from '../ui';
 import { useLocation } from '../router';
@@ -16,10 +16,31 @@ import { downloadDataUrl, exportName } from './exportPage';
  * downloads and detail lists, its queries run as whoever shared it. Opened
  * with a share link (no account needed, its own page), or shared with the
  * person's team by another team of the organization (inside the app).
+ *
+ * A link may also be shown inside another site (/embed/…): without the
+ * platform's bar, with its title and filters unless the site hides them, and
+ * telling the site its height so the frame fits it. A signed link's view comes
+ * with a token the site's server signed (#jwt=… in the address): it goes with
+ * every request, and the filters it fixes are not offered.
  */
 
 /** Where it comes from: a link anyone holding it opens, or another team that shared it with this one. */
 export type SharedSource = { kind: 'link'; token: string } | { kind: 'team'; id: string };
+
+/** How a page embedded in another site shows: its title and its filters, unless the site hides them (?title=0, ?filters=0). */
+export interface EmbedOptions {
+  title: boolean;
+  filters: boolean;
+}
+
+/** What the address of an embedded page says about how it looks, not about its filters. */
+const DISPLAY = ['title', 'filters', 'theme', 'lang'];
+
+/** The token a site's server signed for this view of an embedded page, from the address (#jwt=…). */
+function signedToken(): string | undefined {
+  const m = /(?:^#|&)jwt=([^&]+)/.exec(location.hash);
+  return m ? decodeURIComponent(m[1]!) : undefined;
+}
 
 const KEY = (token: string) => `share-key:${token}`;
 
@@ -42,16 +63,27 @@ function forgetKey(token: string) {
 /** How long a filter waits for the next one before asking for data. */
 const DATA_DEBOUNCE = 250;
 
-export function SharedView({ source, theme }: { source: SharedSource; theme: 'light' | 'dark' }) {
+export function SharedView({ source, theme, embed }: { source: SharedSource; theme: 'light' | 'dark'; embed?: EmbedOptions | undefined }) {
   const { query } = useLocation();
   const fromTeam = source.kind === 'team';
   // A team's share has no link, password or key: the session says who may open it.
   const token = source.kind === 'link' ? source.token : '';
-  const [key, setKey] = useState<string | undefined>(() => (fromTeam ? undefined : savedKey(token)));
-  /** gone: the link does not work (404). failed: it could not be read now, and can be tried again. */
-  const [dash, setDash] = useState<SharedDashboard | null | 'gone' | 'password' | { failed: string }>(null);
+  // A signed view's token is kept in memory only, and stands in for a password's key.
+  const [signed] = useState(() => (embed ? signedToken() : undefined));
+  const [key, setKey] = useState<string | undefined>(() => (fromTeam ? undefined : (signed ?? savedKey(token))));
+  /**
+   * gone: the link does not work (404). failed: it could not be read now, and can be tried again.
+   * token: a signed link opened without a valid token (on its own, or after its token expired).
+   */
+  const [dash, setDash] = useState<SharedDashboard | null | 'gone' | 'password' | 'token' | { failed: string }>(null);
   const [attempt, setAttempt] = useState(0);
-  const [values, setValues] = useState<FilterValues>(() => filterValuesFrom(query));
+  const [values, setValues] = useState<FilterValues>(() => {
+    const all = filterValuesFrom(query);
+    if (embed) for (const k of DISPLAY) delete all[k];
+    return all;
+  });
+  const [display] = useState(() => DISPLAY.flatMap((k) => (embed && query.get(k) !== null ? [[k, query.get(k)!] as const] : [])));
+  const root = useRef<HTMLDivElement>(null);
   const [tab, setTab] = useState(() => query.get('tab') ?? '');
   const [data, setData] = useState<PageData | null>(null);
   const [loading, setLoading] = useState(false);
@@ -65,8 +97,12 @@ export function SharedView({ source, theme }: { source: SharedSource; theme: 'li
   const base = source.kind === 'link' ? `/api/shared/${encodeURIComponent(token)}` : `/api/team-shares/${encodeURIComponent(source.id)}`;
   const sourceKey = source.kind === 'link' ? `link:${source.token}` : `team:${source.id}`;
 
-  /** The unlock key stopped working (it lasts 12 hours, and not past a restart of the server): the password again. */
-  const locked = () => {
+  /** The unlock key stopped working (it lasts 12 hours, and not past a restart of the server): the password again. A signed view's token expired: the site's page must be loaded again. */
+  const locked = (err?: unknown) => {
+    if (signed || (err instanceof ApiError && err.code === 'share.token_needed')) {
+      setDash('token');
+      return;
+    }
     forgetKey(token);
     setKey(undefined);
     setDash('password');
@@ -81,7 +117,8 @@ export function SharedView({ source, theme }: { source: SharedSource; theme: 'li
       },
       (err: unknown) => {
         if (!live) return;
-        if (isApiError(err, 401) && !fromTeam) {
+        if (isApiError(err, 401) && !fromTeam && err instanceof ApiError && err.code === 'share.token_needed') setDash('token');
+        else if (isApiError(err, 401) && !fromTeam) {
           if (key) forgetKey(token);
           setDash('password');
         } else if (isApiError(err, 404)) setDash('gone');
@@ -118,7 +155,7 @@ export function SharedView({ source, theme }: { source: SharedSource; theme: 'li
           })
           .catch((err: unknown) => {
             if (controller.signal.aborted) return;
-            if (isApiError(err, 401)) locked();
+            if (isApiError(err, 401)) locked(err);
             else setError(errorText(err, t('app.error')));
           })
           .finally(() => {
@@ -127,12 +164,13 @@ export function SharedView({ source, theme }: { source: SharedSource; theme: 'li
       },
       data ? DATA_DEBOUNCE : 0,
     );
-    // The filters stay in a link's address, so it can be passed on as it is seen.
+    // The filters stay in a link's address, so it can be passed on as it is seen; an embedded page keeps how it looks, but not its token.
     if (!fromTeam) {
       const url = toParams(values);
       if (activeTab && activeTab !== tabs[0]?.id) url.set('tab', activeTab);
+      for (const [k, v] of display) url.set(k, v);
       const qs = url.toString();
-      history.replaceState(null, '', `/s/${encodeURIComponent(token)}${qs ? `?${qs}` : ''}`);
+      history.replaceState(null, '', `/${embed ? 'embed' : 's'}/${encodeURIComponent(token)}${qs ? `?${qs}` : ''}`);
     }
     return () => {
       clearTimeout(timer);
@@ -144,6 +182,23 @@ export function SharedView({ source, theme }: { source: SharedSource; theme: 'li
   }, [shown, valuesKey, activeTab, key]);
 
   const payload = useFramePayload(page, data, { theme, loading, tab: activeTab, version: shown });
+
+  // Inside another site's frame: its height, each time it changes, so the site can fit the frame to it.
+  useEffect(() => {
+    const el = root.current;
+    if (!embed || !el || window.parent === window || typeof ResizeObserver === 'undefined') return;
+    let last = 0;
+    const tell = () => {
+      const height = Math.ceil(el.getBoundingClientRect().height);
+      if (height === last) return;
+      last = height;
+      window.parent.postMessage({ type: 'pt-embed-height', height }, '*');
+    };
+    const observer = new ResizeObserver(tell);
+    observer.observe(el);
+    tell();
+    return () => observer.disconnect();
+  }, [embed, dash]);
 
   const unlock = async (e: FormEvent) => {
     e.preventDefault();
@@ -166,16 +221,16 @@ export function SharedView({ source, theme }: { source: SharedSource; theme: 'li
   const downloadCsv = (source: string) => {
     if (!page || !own(page.doc.data, source)) return;
     void downloadFile(`${base}/csv/${encodeURIComponent(source)}?${toParams(values).toString()}`, `${source}.csv`, key).catch((err: unknown) => {
-      if (isApiError(err, 401)) locked();
+      if (isApiError(err, 401)) locked(err);
       else setError(errorText(err, t('app.error')));
     });
   };
 
-  // Inside the app (another team's share), the app's bar and landmarks are around it.
-  const wrap = fromTeam ? 'page wide team-share' : 'shared-page';
+  // Inside the app (another team's share), the app's bar and landmarks are around it; inside another site, nothing of the platform's.
+  const wrap = fromTeam ? 'page wide team-share' : embed ? 'shared-page embed-page' : 'shared-page';
   const Main = fromTeam ? 'div' : 'main';
   // Inside the app, the app's own bar is above it.
-  const header = fromTeam ? null : (
+  const header = fromTeam || embed ? null : (
     <header className="shared-top">
       <span className="shared-brand">
         <span className="shared-brand-mark" aria-hidden="true" />
@@ -187,7 +242,7 @@ export function SharedView({ source, theme }: { source: SharedSource; theme: 'li
 
   if (dash === null) {
     return (
-      <div className={wrap}>
+      <div className={wrap} ref={root}>
         {header}
         <p className="muted page">{t('app.loading')}</p>
       </div>
@@ -195,7 +250,7 @@ export function SharedView({ source, theme }: { source: SharedSource; theme: 'li
   }
   if (typeof dash === 'object' && 'failed' in dash) {
     return (
-      <div className={wrap}>
+      <div className={wrap} ref={root}>
         {header}
         <div className="empty">
           <ErrorText
@@ -219,9 +274,19 @@ export function SharedView({ source, theme }: { source: SharedSource; theme: 'li
       </div>
     );
   }
+  if (dash === 'token') {
+    return (
+      <div className={wrap} ref={root}>
+        <div className="empty">
+          <h2>{t('embed.token.title')}</h2>
+          <p className="muted">{t(signed ? 'embed.token.expired' : 'embed.token.body')}</p>
+        </div>
+      </div>
+    );
+  }
   if (dash === 'gone') {
     return (
-      <div className={wrap}>
+      <div className={wrap} ref={root}>
         {header}
         <div className="empty">
           <h2>{t(fromTeam ? 'teamShare.gone.title' : 'shared.gone.title')}</h2>
@@ -232,7 +297,7 @@ export function SharedView({ source, theme }: { source: SharedSource; theme: 'li
   }
   if (dash === 'password') {
     return (
-      <div className={wrap}>
+      <div className={wrap} ref={root}>
         {header}
         <form className="login-card shared-unlock" onSubmit={(e) => void unlock(e)}>
           <h1>{t('shared.password.title')}</h1>
@@ -250,16 +315,22 @@ export function SharedView({ source, theme }: { source: SharedSource; theme: 'li
     );
   }
 
+  // Filters the view's token fixes are not offered: they are not the viewer's to change.
+  const fixed = new Set(dash.fixed ?? []);
+  const offered = (dash.doc.filters ?? []).filter((f) => !fixed.has(f.name) && (!f.tabs || !activeTab || f.tabs.includes(activeTab)));
+
   return (
-    <div className={wrap}>
+    <div className={wrap} ref={root}>
       {header}
       <Main>
         <section className="dash-body">
-          <div className="dash-head">
-            <h1>{dash.title}</h1>
-            <p className="dash-meta">{t(fromTeam ? 'teamShare.meta' : 'shared.meta', { team: dash.team, when: relativeTime(dash.version.saved_at) })}</p>
-            {dash.description && <p className="dash-desc">{dash.description}</p>}
-          </div>
+          {(!embed || embed.title) && (
+            <div className="dash-head">
+              <h1>{dash.title}</h1>
+              <p className="dash-meta">{t(fromTeam ? 'teamShare.meta' : 'shared.meta', { team: dash.team, when: relativeTime(dash.version.saved_at) })}</p>
+              {dash.description && <p className="dash-desc">{dash.description}</p>}
+            </div>
+          )}
 
           {tabs.length > 0 && (
             <div className="tabs dash-tabs" role="tablist" aria-label={t('dash.tabs')}>
@@ -271,23 +342,25 @@ export function SharedView({ source, theme }: { source: SharedSource; theme: 'li
             </div>
           )}
 
-          <FilterBar
-            filters={(dash.doc.filters ?? []).filter((f) => !f.tabs || !activeTab || f.tabs.includes(activeTab))}
-            values={values}
-            data={data}
-            locale={dash.locale}
-            onChange={setValues}
-            deps={dash.filter_deps}
-            sources={dash.doc.data}
-            status={loading ? t('dash.loading') : data ? updatedText(data, dash.locale) : ''}
-            loading={loading}
-            onCsv={downloadCsv}
-            onImage={() => {
-              setSnapshotting(true);
-              setCommand((c) => ({ seq: (c?.seq ?? 0) + 1, msg: { type: 'snapshot' } }));
-            }}
-            imageBusy={snapshotting}
-          />
+          {(!embed || embed.filters) && (
+            <FilterBar
+              filters={offered}
+              values={values}
+              data={data}
+              locale={dash.locale}
+              onChange={setValues}
+              deps={dash.filter_deps}
+              sources={dash.doc.data}
+              status={loading ? t('dash.loading') : data ? updatedText(data, dash.locale) : ''}
+              loading={loading}
+              onCsv={downloadCsv}
+              onImage={() => {
+                setSnapshotting(true);
+                setCommand((c) => ({ seq: (c?.seq ?? 0) + 1, msg: { type: 'snapshot' } }));
+              }}
+              imageBusy={snapshotting}
+            />
+          )}
 
           <ErrorText>{error}</ErrorText>
           {frameError && <ErrorText>{t('dash.frameError', { message: frameError })}</ErrorText>}
@@ -303,6 +376,7 @@ export function SharedView({ source, theme }: { source: SharedSource; theme: 'li
               key={`${dash.frame_plugins.join(',')}|${dash.frame_components?.sha256 ?? ''}`}
               plugins={dash.frame_plugins}
               components={dash.frame_components}
+              embed={embed ? token.slice(0, 11) : undefined}
               payload={payload}
               onRequest={(r) => {
                 if (r.type === 'download') downloadCsv(r.source);
@@ -330,7 +404,7 @@ export function SharedView({ source, theme }: { source: SharedSource; theme: 'li
               onClose={() => setDrill(null)}
             />
           )}
-          <p className="muted small shared-foot">{t(fromTeam ? 'teamShare.foot' : 'shared.foot', { team: dash.team })}</p>
+          {!embed && <p className="muted small shared-foot">{t(fromTeam ? 'teamShare.foot' : 'shared.foot', { team: dash.team })}</p>}
         </section>
       </Main>
     </div>

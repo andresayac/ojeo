@@ -1,6 +1,8 @@
 import { randomBytes, randomUUID } from 'node:crypto';
+import { jwtVerify } from 'jose';
 import { principalFor, type Principal } from './auth.js';
-import { hashToken } from './crypto.js';
+import { hashToken, type SecretBox } from './crypto.js';
+import type { FilterValues } from './dashboards/service.js';
 import type { Db } from './db.js';
 import { UserError } from './errors.js';
 import { hashPassword, verifyPassword } from './sessions.js';
@@ -13,6 +15,12 @@ import { addressKey, Limiter, MAX_PASSWORD_LENGTH } from './limiter.js';
  * stops working when that person leaves the team, when the dashboard is
  * archived, deleted or no longer published, when the link expires or is
  * revoked, and when its organization turns share links off.
+ *
+ * A link may also be embedded in other sites (docs/embedding.md): it names the
+ * sites whose pages may show it in a frame, and nothing else may. A signed link
+ * opens only with a token the site's server signs with the link's secret, for
+ * each view: it may fix filters (each customer sees their own figures), and
+ * the link's address alone shows nothing.
  */
 
 export const SHARE_TOKEN_PREFIX = 'sl_';
@@ -26,6 +34,10 @@ const MAX_FAILURES_PER_LINK = 200;
 const FAILURE_WINDOW_MS = 15 * 60_000;
 /** How long an unlocked link stays unlocked in one browser. */
 const UNLOCK_MS = 12 * 60 * 60_000;
+/** Sites one link may be embedded in. */
+export const MAX_EMBED_SITES = 10;
+/** Longest a signed view's token may last, from when it is checked. */
+export const EMBED_TOKEN_MAX_SECONDS = 24 * 3600;
 
 export interface ShareLinkRow {
   id: string;
@@ -40,6 +52,10 @@ export interface ShareLinkRow {
   created_at: Date | string;
   last_used_at: Date | string | null;
   uses: number;
+  /** Origins whose pages may show it in a frame. */
+  embed_sites: string[];
+  /** Sealed: the secret a site signs each view's token with. */
+  embed_secret: string | null;
 }
 
 const iso = (v: Date | string | null) => (v ? new Date(v).toISOString() : null);
@@ -57,7 +73,50 @@ export function linkView(r: ShareLinkRow & { created_by_name?: string | null }) 
     last_used_at: iso(r.last_used_at),
     uses: r.uses,
     status: r.revoked_at !== null ? ('revoked' as const) : expired ? ('expired' as const) : ('active' as const),
+    embed_sites: r.embed_sites ?? [],
+    signed: r.embed_secret !== null,
   };
+}
+
+/**
+ * A site that may show a link in a frame, as its origin: https (http only on
+ * this computer), a host and maybe a port, no path. "https://*.example.com"
+ * stands for every subdomain. Null when it is not one.
+ */
+export function parseSite(text: string): string | null {
+  const raw = text.trim().replace(/\/+$/, '');
+  const wildcard = /^https:\/\/\*\./i.test(raw);
+  let u: URL;
+  try {
+    u = new URL(wildcard ? raw.replace('*.', 'wildcard-placeholder.') : raw);
+  } catch {
+    return null;
+  }
+  const local = ['localhost', '127.0.0.1', '[::1]'].includes(u.hostname);
+  if (u.protocol !== 'https:' && !(u.protocol === 'http:' && local)) return null;
+  if (u.username || u.password || u.pathname !== '/' || u.search || u.hash || raw.includes('?') || raw.includes('#')) return null;
+  const origin = wildcard ? u.origin.replace('wildcard-placeholder.', '*.') : u.origin;
+  // Only what a security policy reads as one site; a wildcard needs a domain of two parts or more under it.
+  const plain = /^https?:\/\/([a-z0-9-]+\.)*[a-z0-9-]+(:\d{1,5})?$/.test(origin) || /^http:\/\/\[::1\](:\d{1,5})?$/.test(origin);
+  const anySub = /^https:\/\/\*\.([a-z0-9-]+\.)+[a-z0-9-]+(:\d{1,5})?$/.test(origin);
+  return (wildcard ? anySub : plain) ? origin : null;
+}
+
+/** The sites a request names, each as its origin, or a refusal that says which are not sites. */
+function embedSites(sites: string[]): string[] {
+  if (!sites.length || sites.length > MAX_EMBED_SITES) {
+    throw new UserError(`List 1 to ${MAX_EMBED_SITES} sites that may show it.`, 'invalid', 'share.embed_sites', { p1: MAX_EMBED_SITES });
+  }
+  const wrong = sites.filter((s) => !parseSite(s));
+  if (wrong.length) {
+    throw new UserError(
+      `These are not sites: ${wrong.join(', ')}. Write each as its address without a path, such as https://intranet.example.com.`,
+      'invalid',
+      'share.bad_site',
+      { p1: wrong.join(', ') },
+    );
+  }
+  return [...new Set(sites.map((s) => parseSite(s)!))];
 }
 
 export async function shareLinksEnabled(db: Db, organizationId: string): Promise<boolean> {
@@ -69,7 +128,8 @@ export async function createShareLink(
   db: Db,
   who: Principal,
   dashboardId: string,
-  input: { expiresDays: number; password?: string | undefined; label?: string | undefined },
+  input: { expiresDays: number; password?: string | undefined; label?: string | undefined; embed?: { sites: string[]; signed: boolean } | undefined },
+  box?: SecretBox,
 ) {
   if (!(await shareLinksEnabled(db, who.organizationId))) {
     throw new UserError('Share links are turned off in this organization.', 'forbidden', 'share.disabled');
@@ -81,16 +141,37 @@ export async function createShareLink(
   if (password !== undefined && password.length < SHARE_PASSWORD_MIN) {
     throw new UserError(`A link password needs at least ${SHARE_PASSWORD_MIN} characters.`, 'invalid', 'share.password_short', { min: SHARE_PASSWORD_MIN });
   }
+  const sites = input.embed ? embedSites(input.embed.sites) : [];
+  const signed = input.embed?.signed === true;
+  // Each view of a signed link is let in by its token: a password would only stand in the way.
+  if (signed && password !== undefined) {
+    throw new UserError('A signed link has no password: the token of each view lets it in.', 'invalid', 'share.signed_password');
+  }
+  if (signed && !box) throw new Error('A signed link needs the server key to keep its secret.');
+  const secret = signed ? randomBytes(32).toString('base64url') : null;
   const token = SHARE_TOKEN_PREFIX + randomBytes(24).toString('base64url');
   const prefix = token.slice(0, 11);
   const id = randomUUID();
   const expires = input.expiresDays ? new Date(Date.now() + input.expiresDays * 86_400_000) : null;
   await db.query(
-    `INSERT INTO share_links (id, prefix, token_hash, dashboard_id, team_id, created_by, label, password_hash, expires_at)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
-    [id, prefix, hashToken(token), dashboardId, who.teamId, who.userId, (input.label ?? '').trim().slice(0, 80), password ? await hashPassword(password) : null, expires],
+    `INSERT INTO share_links (id, prefix, token_hash, dashboard_id, team_id, created_by, label, password_hash, expires_at, embed_sites, embed_secret)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+    [
+      id,
+      prefix,
+      hashToken(token),
+      dashboardId,
+      who.teamId,
+      who.userId,
+      (input.label ?? '').trim().slice(0, 80),
+      password ? await hashPassword(password) : null,
+      expires,
+      sites,
+      secret ? box!.seal(secret) : null,
+    ],
   );
-  return { token, prefix, expires_at: expires ? expires.toISOString() : null };
+  // The secret, like the token, is in this answer only.
+  return { token, prefix, expires_at: expires ? expires.toISOString() : null, embed_sites: sites, ...(secret ? { secret } : {}) };
 }
 
 export async function listShareLinks(db: Db, dashboardId: string) {
@@ -134,6 +215,60 @@ export async function openShareLink(db: Db, token: string): Promise<OpenedLink> 
   const who = await principalFor(db, r.created_by, r.team_id);
   if (!who) throw gone();
   return { link: r, slug: r.slug, who };
+}
+
+/** The sites that may show a link in a frame: none when it does not work, or is not for embedding. */
+export async function embedSitesOf(db: Db, token: string): Promise<string[]> {
+  try {
+    return (await openShareLink(db, token)).link.embed_sites ?? [];
+  } catch {
+    return [];
+  }
+}
+
+/** The same by a link's start, for the frame its page draws the dashboard in. */
+export async function embedSitesByPrefix(db: Db, prefix: string): Promise<string[]> {
+  if (!/^sl_[A-Za-z0-9_-]{8}$/.test(prefix)) return [];
+  const rows = await db.query<{ embed_sites: string[] }>(
+    `SELECT l.embed_sites FROM share_links l
+       JOIN teams t ON t.id = l.team_id
+       JOIN organizations o ON o.id = t.organization_id
+      WHERE l.prefix = $1 AND l.revoked_at IS NULL AND (l.expires_at IS NULL OR l.expires_at > now()) AND o.share_links`,
+    [prefix],
+  );
+  return [...new Set(rows.flatMap((r) => r.embed_sites))];
+}
+
+/**
+ * The filters a signed view's token fixes, once its signature (HS256, with the
+ * link's secret) and expiry check out: its "params" claim, filter names and
+ * their values. Null for a token that is missing, wrong, expired or lasts
+ * longer than a day: the view does not open.
+ */
+export async function embedFilters(box: SecretBox, link: ShareLinkRow, token: string | undefined): Promise<FilterValues | null> {
+  if (!link.embed_secret || !token || token.length > 8_000) return null;
+  try {
+    const { payload } = await jwtVerify(token, new TextEncoder().encode(box.open(link.embed_secret)), { algorithms: ['HS256'], requiredClaims: ['exp'] });
+    if (payload.exp! * 1000 - Date.now() > (EMBED_TOKEN_MAX_SECONDS + 60) * 1000) return null;
+    const params = payload['params'] ?? {};
+    if (typeof params !== 'object' || params === null || Array.isArray(params)) return null;
+    const out: FilterValues = {};
+    const text = (v: unknown) => (typeof v === 'string' && v.length <= 200 ? v : typeof v === 'number' || typeof v === 'boolean' ? String(v) : null);
+    for (const [name, value] of Object.entries(params)) {
+      if (Array.isArray(value)) {
+        const list = value.map(text);
+        if (list.length > 50 || list.some((v) => v === null)) return null;
+        out[name] = list as string[];
+      } else {
+        const one = text(value);
+        if (one === null) return null;
+        out[name] = one;
+      }
+    }
+    return out;
+  } catch {
+    return null;
+  }
 }
 
 /** Counts a visit: the link list shows how often and when it was last opened. */

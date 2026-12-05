@@ -1147,11 +1147,14 @@ export class Dashboards {
     kind: VersionRef | undefined,
     values: FilterValues,
     signal?: AbortSignal,
-    /** only: these sources and no others; also: these besides the tab's (an alert's, wherever they are). */
-    options: { fresh?: boolean; tab?: string | undefined; only?: string[]; also?: string[] } = {},
+    /**
+     * only: these sources and no others; also: these besides the tab's (an alert's, wherever they are);
+     * fixed: filters a signed view fixes (see #filtersOf).
+     */
+    options: { fresh?: boolean; tab?: string | undefined; only?: string[]; also?: string[]; fixed?: string[] } = {},
   ) {
     const { dashboard, pins } = await this.#load(name, kind);
-    const { filters, run } = await this.#filtersOf(dashboard.doc, pins, values, signal, Boolean(options.fresh));
+    const { filters, run } = await this.#filtersOf(dashboard.doc, pins, values, signal, Boolean(options.fresh), options.fixed);
     // With tabs, only the data the active tab reads is loaded. Every installed component counts:
     // which attributes name a data source does not depend on the team.
     // The team's own components name data sources too.
@@ -1190,9 +1193,11 @@ export class Dashboards {
    * cities of the chosen countries) keeps only what is among its choices now,
    * read in order from the first level down: a city left over from a country
    * no longer chosen would otherwise empty the page. A source read to check
-   * choices is not read again with the same parameters.
+   * choices is not read again with the same parameters. A value of a filter a
+   * signed view fixes is never dropped: the view is refused instead, since a
+   * list left empty would show every row.
    */
-  async #filtersOf(doc: DashboardDoc, pins: DatasetPins | null, values: FilterValues, signal: AbortSignal | undefined, fresh: boolean) {
+  async #filtersOf(doc: DashboardDoc, pins: DatasetPins | null, values: FilterValues, signal: AbortSignal | undefined, fresh: boolean, fixed: string[] = []) {
     const filters = await this.resolveFilters(doc, values);
     const runs = new Map<string, ReturnType<Workspace['datasetRows']>>();
     const run = (source: string, entry: NonNullable<DashboardDoc['data']>[string]) => {
@@ -1216,24 +1221,29 @@ export class Dashboards {
       const col = choices ? choices.columns.findIndex((c) => c.name === f.options.column) : -1;
       if (!choices || choices.truncated || col < 0) continue;
       const allowed = new Set(choices.rows.map((r) => (r[col] === null || r[col] === undefined ? '' : String(r[col]))));
-      filters[f.name] = chosen.filter((v) => allowed.has(v));
+      const kept = chosen.filter((v) => allowed.has(v));
+      if (kept.length < chosen.length && fixed.includes(f.name)) {
+        throw new UserError(`The view fixes "${f.name}" to a value that is not among its choices now.`, 'forbidden', 'share.token_value', { p1: f.name });
+      }
+      filters[f.name] = kept;
     }
     return { filters, run };
   }
 
   /** The rows of one data source with the current filters, for downloads. */
-  async sourceRows(name: string, kind: VersionRef | undefined, values: FilterValues, source: string, signal?: AbortSignal) {
+  async sourceRows(name: string, kind: VersionRef | undefined, values: FilterValues, source: string, signal?: AbortSignal, fixed?: string[]) {
     const { dashboard, pins } = await this.#load(name, kind);
     const entry = ownEntry(dashboard.doc.data, source);
     if (!entry) throw new UserError(`This dashboard has no data source "${source}".`, 'not_found', 'dashboard.no_source', { p1: source });
-    const { filters } = await this.#filtersOf(dashboard.doc, pins, values, signal, false);
+    const { filters } = await this.#filtersOf(dashboard.doc, pins, values, signal, false, fixed);
     const result = await this.#ws.datasetRows(entry.dataset, this.#bind(entry.params, filters), signal, { pin: pinOf(pins, entry.dataset) });
     return { label: entry.label ?? source, ...result };
   }
 
   /**
    * A detail list: the rows behind a figure. The page may only set the inputs
-   * the list declares; everything else comes from the filters.
+   * the list declares; everything else comes from the filters. In a signed
+   * view, no input may set a parameter a fixed filter fills.
    */
   async drill(
     name: string,
@@ -1242,17 +1252,29 @@ export class Dashboards {
     drillName: string,
     inputs: Record<string, string>,
     signal?: AbortSignal,
-    options: { limit?: number } = {},
+    options: { limit?: number; fixed?: string[] } = {},
   ) {
     const { dashboard, pins } = await this.#load(name, kind);
     const entry = ownEntry(dashboard.doc.drill, drillName);
     if (!entry) throw new UserError(`This dashboard has no detail list "${drillName}".`, 'not_found', 'dashboard.no_drill', { p1: drillName });
+    const fixed = options.fixed ?? [];
+    // The parameters whose value reads a fixed filter: {{filters.region}}, {{ filters.period.from }}, {{filters.region|…}}.
+    const reads = (value: string, f: string) => {
+      const compact = value.replace(/\s+/g, '');
+      return [`{{filters.${f}}}`, `{{filters.${f}.`, `{{filters.${f}|`].some((p) => compact.includes(p));
+    };
+    const filled = new Set(
+      Object.entries(entry.params ?? {})
+        .filter(([, v]) => typeof v === 'string' && fixed.some((f) => reads(v, f)))
+        .map(([k]) => k),
+    );
     for (const key of Object.keys(inputs)) {
       if (!entry.inputs.includes(key)) {
         throw new UserError(`The detail list "${drillName}" cannot be filtered by "${key}". Its inputs: ${entry.inputs.join(', ') || 'none'}.`, 'invalid', 'dashboard.drill_input', { p1: drillName, p2: key, p3: entry.inputs.join(', ') || 'none' });
       }
+      if (filled.has(key)) throw new UserError(`In this view, "${key}" of the detail list "${drillName}" is fixed.`, 'forbidden', 'share.token_input', { p1: drillName, p2: key });
     }
-    const { filters } = await this.#filtersOf(dashboard.doc, pins, values, signal, false);
+    const { filters } = await this.#filtersOf(dashboard.doc, pins, values, signal, false, fixed);
     const params = { ...this.#bind(entry.params, filters), ...inputs };
     const result = await this.#ws.datasetRows(entry.dataset, params, signal, { limit: options.limit ?? DRILL_ROW_LIMIT, pin: pinOf(pins, entry.dataset) });
     return { label: entry.label ?? drillName, headers: entry.headers ?? {}, ...result };
