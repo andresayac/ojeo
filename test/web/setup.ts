@@ -44,4 +44,5 @@ afterEach(() => {
   // Each test draws its own page; what one remembered in this browser is not the next one's.
   cleanup();
   localStorage.clear();
+  sessionStorage.clear();
 });

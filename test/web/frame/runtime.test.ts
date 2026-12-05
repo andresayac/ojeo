@@ -780,3 +780,128 @@ describe('edit mode', () => {
     expect(sent('edit-key')).toHaveLength(3);
   });
 });
+
+describe('pictures of the page', () => {
+  /** A canvas jsdom cannot draw: the calls are kept, and the picture is a fixed PNG. */
+  function canvas(ok = true) {
+    const calls: unknown[][] = [];
+    const ctx = {
+      fillStyle: '',
+      fillRect: (...a: unknown[]) => calls.push(['fillRect', ...a]),
+      scale: (...a: unknown[]) => calls.push(['scale', ...a]),
+      drawImage: (_image: unknown, ...a: unknown[]) => calls.push(['drawImage', ...a]),
+    };
+    let svg = '';
+    Object.defineProperty(HTMLImageElement.prototype, 'decode', {
+      configurable: true,
+      value(this: HTMLImageElement) {
+        svg = decodeURIComponent(this.src.slice(this.src.indexOf(',') + 1));
+        return Promise.resolve();
+      },
+    });
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue((ok ? ctx : null) as never);
+    vi.spyOn(HTMLCanvasElement.prototype, 'toDataURL').mockReturnValue('data:image/png;base64,UE5H');
+    return { calls, svg: () => svg };
+  }
+
+  afterEach(() => {
+    delete (HTMLImageElement.prototype as { decode?: unknown }).decode;
+  });
+
+  const size = (width: number, height: number) => {
+    vi.spyOn(document.documentElement, 'clientWidth', 'get').mockReturnValue(width);
+    vi.spyOn(document.body, 'getBoundingClientRect').mockReturnValue({ height } as DOMRect);
+  };
+
+  it('draws the page as a PNG at twice its size, with the styles written in', async () => {
+    const { calls, svg } = canvas();
+    size(800, 600);
+    draw('<section data-block="a"><h2>Weekly sales</h2><p>Up <strong>12 %</strong></p></section>');
+    send({ type: 'snapshot' });
+    await vi.waitFor(() => expect(sent('snapshot')).toEqual([{ type: 'snapshot', url: 'data:image/png;base64,UE5H' }]));
+    expect(svg()).toMatch(/^<svg xmlns="http:\/\/www.w3.org\/2000\/svg" width="800" height="600"><foreignObject/);
+    expect(svg()).toContain('Weekly sales');
+    expect(svg()).toMatch(/<h2 style="[^"]+">/);
+    expect(calls).toContainEqual(['scale', 2, 2]);
+    expect(calls).toContainEqual(['drawImage', 0, 0]);
+    // The probes it measured the plain styles with are gone.
+    expect(document.body.children).toHaveLength(1);
+  });
+
+  it('says why it cannot: too many parts, too long, or no canvas', async () => {
+    canvas(false);
+    size(800, 600);
+    draw(`<section data-block="a">${'<i>x</i>'.repeat(20_000)}</section>`);
+    send({ type: 'snapshot' });
+    size(800, 40_000);
+    draw('<section data-block="a"><p>Long</p></section>');
+    send({ type: 'snapshot' });
+    size(800, 600);
+    send({ type: 'snapshot' });
+    await vi.waitFor(() => expect(sent('snapshot')).toHaveLength(3));
+    expect(sent('snapshot').map((m) => m['error'])).toEqual([
+      'This page has too many parts (20,002) to save as an image. Save it as PDF, or download its data as CSV.',
+      'This page is too long to save as an image. Save it as PDF.',
+      'The browser cannot draw the image.',
+    ]);
+  });
+});
+
+describe('resizing', () => {
+  /** A ResizeObserver the test reports sizes through, as a browser would after layout. */
+  class Watched {
+    static all: Watched[] = [];
+    disconnected = false;
+    constructor(readonly report: (entries: { contentRect: { width: number; height: number } }[]) => void) {
+      Watched.all.push(this);
+    }
+    observe() {}
+    disconnect() {
+      this.disconnected = true;
+    }
+    size(width: number, height: number) {
+      this.report([{ contentRect: { width, height } }]);
+    }
+  }
+
+  it('calls a component back when its width changes, once per frame, and stops when it is drawn again', async () => {
+    vi.stubGlobal('ResizeObserver', Watched);
+    let calls = 0;
+    behave = (ctx) => ctx.onResize(() => calls++);
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({ width: 400, height: 0 } as DOMRect);
+    draw('<section data-block="a"><pt-probe></pt-probe></section>');
+    const observer = Watched.all.at(-1)!;
+    const frame = () => new Promise((resolve) => requestAnimationFrame(resolve));
+    // The first report is the size it was drawn at; only its height grew as it added its notes.
+    observer.size(400, 300);
+    await frame();
+    expect(calls).toBe(0);
+    observer.size(400, 320);
+    observer.size(600, 320);
+    observer.size(500, 320);
+    await frame();
+    await frame();
+    expect(calls).toBe(1);
+    draw('<section data-block="a"></section>');
+    expect(observer.disconnected).toBe(true);
+    vi.unstubAllGlobals();
+  });
+});
+
+describe('selection boxes', () => {
+  it('outline what the pointer is over while selecting, and hide when selecting ends', () => {
+    draw('<section data-block="a" data-pt-node="1"><p data-pt-node="2">Text</p></section>');
+    send({ type: 'select-mode', on: true });
+    const numbered = page()!.querySelector('p');
+    numbered!.dispatchEvent(new MouseEvent('mousemove', { bubbles: true }));
+    const hover = document.querySelector<HTMLElement>('.pt-select-hover')!;
+    expect(hover.hidden).toBe(false);
+    expect(hover.getAttribute('aria-hidden')).toBe('true');
+    // Over nothing numbered: no outline.
+    page()!.dispatchEvent(new MouseEvent('mousemove', { bubbles: true }));
+    expect(hover.hidden).toBe(true);
+    numbered!.dispatchEvent(new MouseEvent('mousemove', { bubbles: true }));
+    send({ type: 'select-mode', on: false });
+    expect(hover.hidden).toBe(true);
+  });
+});

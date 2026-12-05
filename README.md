@@ -226,6 +226,8 @@ The ClickHouse tests also run queries as dashboards write them, and ways out of 
 
 `pnpm run test:e2e` builds the web app and runs the end-to-end suite in Chromium (Playwright): it starts the platform on a temporary data folder and a free port, with a scripted assistant (no key, no cost), and goes from the admin's one-time link through setup, sample data, filters, publishing, a password share link, selection, touch edits with undo, an assistant turn and the language switch to signing out. Install the browser first with `npx playwright install chromium` (`--with-deps` on Linux); traces of failures go to `dist/e2e-results`.
 
+`pnpm test` also runs the unit tests of the web app, the frame and the plugins (`test/web/`), in a browser-like document (jsdom) with the API answered by the test: no browser and no server, a few seconds.
+
 `pnpm run test:coverage` runs the tests with coverage of `src/`, `web/` and `plugins/` (report in `coverage/`). `pnpm lint` runs ESLint. `npm run typecheck` checks the server, the web app and the end-to-end suite. `.github/workflows/ci.yml` runs all of it on every push: types, lint, tests, the ClickHouse tests on each of those versions, the end-to-end suite and a Docker build.
 
 Before committing: `pnpm lint`, `pnpm run typecheck`, `pnpm test`, and `pnpm run test:e2e` for web changes.
@@ -251,6 +253,7 @@ Before committing: `pnpm lint`, `pnpm run typecheck`, `pnpm test`, and `pnpm run
 | `web/src/` | Web app (React) |
 | `web/src/pages/dashboard/` | The dashboard page's hooks and components |
 | `web/frame/` | Script that draws dashboards inside the frame |
+| `test/`, `test/web/` | Tests of the server; unit tests of the web app, the frame and the plugins |
 | `e2e/` | End-to-end suite (Playwright) and its server with a scripted assistant |
 | `plugins/` | Installed plugins |
 | `docs/` | Requirements |
