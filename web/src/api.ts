@@ -724,6 +724,15 @@ export interface Evidence {
   columns: { name: string; type: string }[];
   rows: unknown[][];
   truncated: boolean;
+  /** Carried from an earlier investigation the analysis builds on: which, whose, its id there and when it was read. */
+  origin?: { conversation: string; title: string; owner: string; evidence: string; at: string };
+}
+
+/** An earlier investigation an analysis builds on. */
+export interface Crossed {
+  id: string;
+  title: string;
+  owner: string;
 }
 
 /** A change made by touching the dashboard, without AI. */
@@ -1116,6 +1125,8 @@ export interface Conversation {
   /** A shared one a team lead offers as a reference question. */
   reference?: boolean;
   can_reference?: boolean;
+  /** The earlier investigations it builds on. */
+  crossed?: Crossed[];
 }
 
 /** What readers thought of an answer: how many found it useful or not, the person's own word, and the notes. */
@@ -1450,6 +1461,8 @@ export const chat = {
   /** The investigations shared in the team, reference questions first. */
   shared: () => request<{ investigations: SharedInvestigation[] }>('GET', '/api/chat/shared'),
   share: (id: string, shared: boolean) => request<{ shared: boolean }>('POST', `/api/chat/${enc(id)}/share`, { shared }),
+  /** Builds an analysis on earlier investigations: their evidence comes into it. */
+  cross: (id: string, investigations: string[]) => request<{ crossed: Crossed[] }>('POST', `/api/chat/${enc(id)}/cross`, { investigations }),
   reference: (id: string, reference: boolean) => request<{ reference: boolean }>('POST', `/api/chat/${enc(id)}/reference`, { reference }),
   rate: (id: string, turn: number, rating: 1 | -1 | null, note?: string) =>
     request<RatingSummary>('POST', `/api/chat/${enc(id)}/rating`, { turn, rating, ...(note ? { note } : {}) }),

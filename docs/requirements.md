@@ -242,7 +242,7 @@ The second thing the assistant does: a person asks a question and it investigate
 | ANA-9 | Ask for clarification when the question is ambiguous (whose, which period). | Support | Done |
 | ANA-10 | Read-only, with a budget of steps, time and cost per question. | Support | Done |
 | ANA-11 | Conversation history per person, private by default. Questions are recorded in the audit log. | Support | Done |
-| ANA-12 | Workspace to cross-reference results, share an investigation, rate answers, reference questions. | Later | Partial. An investigation is shared with the team (read only, with its evidence), its answers are rated (useful or not, with a note), and a team lead offers shared ones as reference questions; there is no workspace to cross-reference results of several investigations |
+| ANA-12 | Workspace to cross-reference results, share an investigation, rate answers, reference questions. | Later | Done. An investigation is shared with the team (read only, with its evidence), its answers are rated (useful or not, with a note), and a team lead offers shared ones as reference questions. **Cross-reference** builds an analysis on up to five earlier investigations, the person's own or shared in the team: the evidence their answers cite (ten each at most) comes into it with ids of its own, marked with the investigation, its owner and when it was read, and the assistant gets their questions, conclusions and findings, to compare them, cite that evidence and run queries again for today's figures |
 | ANA-13 | Scheduled investigations and alerts. | Later | Done. A question the analysis assistant asks again on a schedule, as whoever set it, emailing its answer to members of the team; with a condition in the person's words, the assistant says whether it holds (alert.holds and why) and the email goes only then. Each run is a conversation with its evidence; runs spend the team's budget, at most daily |
 
 ### 5.9 Work as a team
@@ -303,7 +303,7 @@ Core requirements, by step of the loop:
 | Sign-in and tokens | 2 | 0 | 0 |
 | **Core, total (61)** | **60** | **1** | **0** |
 
-Around the core: the 33 support requirements are done. Of the 38 later requirements, 18 are done (ANA-13, AUT-3, CMP-7, CMP-8, CON-3, CON-4, CON-6, CRE-12, FUE-9, FUE-12, IA-9, IA-10, SHR-3, SHR-4, SHR-5, TAB-8, TAB-14, TAB-16), 2 are partly covered (ANA-12, AUT-4) and the rest are not started.
+Around the core: the 33 support requirements are done. Of the 38 later requirements, 19 are done (ANA-12, ANA-13, AUT-3, CMP-7, CMP-8, CON-3, CON-4, CON-6, CRE-12, FUE-9, FUE-12, IA-9, IA-10, SHR-3, SHR-4, SHR-5, TAB-8, TAB-14, TAB-16), 1 is partly covered (AUT-4) and the rest are not started.
 
 So the loop from creating a report to delivering it is built, and a first report no longer needs a database: a file or the sample data is enough. What is left in the core is the product's name (OSS-1).
 

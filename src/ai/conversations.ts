@@ -35,7 +35,31 @@ export interface ConversationRow {
   shared_at: string | Date | null;
   /** A shared one a team lead offers as a reference question. */
   reference_at: string | Date | null;
+  /** The earlier investigations it builds on. */
+  crossed: Crossed[];
 }
+
+/** An earlier investigation an analysis builds on. */
+export interface Crossed {
+  id: string;
+  title: string;
+  owner: string;
+}
+
+/** Where a piece of evidence carried from an earlier investigation came from. */
+export interface EvidenceOrigin {
+  conversation: string;
+  title: string;
+  owner: string;
+  /** Its id in that investigation. */
+  evidence: string;
+  /** When it was read there. */
+  at: string;
+}
+
+/** Earlier investigations one analysis may build on, and the evidence carried from each. */
+export const MAX_CROSSED = 5;
+export const MAX_CARRIED = 10;
 
 /** What readers thought of one answer: how many found it useful or not, this person's own word, and the notes. */
 export interface RatingSummary {
@@ -68,6 +92,8 @@ export interface Evidence extends EvidenceData {
   id: string;
   tool: string;
   input: Record<string, unknown>;
+  /** Carried from an earlier investigation this analysis builds on. */
+  origin?: EvidenceOrigin;
 }
 
 /** One entry of the transcript the web app shows. */
@@ -397,7 +423,7 @@ export class Conversations {
    * The conversation stays locked while the next number is taken, so two
    * results stored at once never get the same one.
    */
-  async addEvidence(id: string, turn: number, tool: string, input: unknown, data: EvidenceData): Promise<string> {
+  async addEvidence(id: string, turn: number, tool: string, input: unknown, data: EvidenceData, origin?: EvidenceOrigin): Promise<string> {
     return this.#db.transaction(async (tx) => {
       await tx.query('SELECT id FROM conversations WHERE id = $1 FOR UPDATE', [id]);
       const rows = await tx.query<{ n: number | null }>(
@@ -406,8 +432,8 @@ export class Conversations {
       );
       const eid = `E${(rows[0]?.n ?? 0) + 1}`;
       await tx.query(
-        'INSERT INTO conversation_evidence (conversation_id, id, turn, tool, input, columns, rows, truncated) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)',
-        [id, eid, turn, tool, JSON.stringify(input ?? {}), JSON.stringify(data.columns), JSON.stringify(data.rows), data.truncated],
+        'INSERT INTO conversation_evidence (conversation_id, id, turn, tool, input, columns, rows, truncated, origin) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)',
+        [id, eid, turn, tool, JSON.stringify(input ?? {}), JSON.stringify(data.columns), JSON.stringify(data.rows), data.truncated, origin ? JSON.stringify(origin) : null],
       );
       return eid;
     });
@@ -420,13 +446,85 @@ export class Conversations {
   }
 
   async evidence(id: string, eid: string): Promise<Evidence> {
-    const rows = await this.#db.query<{ id: string; tool: string; input: string; columns: string; rows: string; truncated: boolean }>(
-      'SELECT id, tool, input, columns, rows, truncated FROM conversation_evidence WHERE conversation_id = $1 AND id = $2',
+    const rows = await this.#db.query<{ id: string; tool: string; input: string; columns: string; rows: string; truncated: boolean; origin: EvidenceOrigin | null }>(
+      'SELECT id, tool, input, columns, rows, truncated, origin FROM conversation_evidence WHERE conversation_id = $1 AND id = $2',
       [id, eid],
     );
     const r = rows[0];
     if (!r) throw new UserError('This evidence does not exist.', 'not_found', 'chat.no_evidence');
-    return { id: r.id, tool: r.tool, input: JSON.parse(r.input), columns: JSON.parse(r.columns), rows: JSON.parse(r.rows), truncated: r.truncated };
+    return {
+      id: r.id,
+      tool: r.tool,
+      input: JSON.parse(r.input),
+      columns: JSON.parse(r.columns),
+      rows: JSON.parse(r.rows),
+      truncated: r.truncated,
+      ...(r.origin ? { origin: r.origin } : {}),
+    };
+  }
+
+  /**
+   * Builds an analysis of this person's on earlier investigations (their own,
+   * or shared with the team): the evidence their answers cite comes here with
+   * ids of its own, marked with where it came from, and a note gives the
+   * assistant their questions, conclusions and findings with the new ids.
+   * At most MAX_CROSSED investigations, MAX_CARRIED pieces of evidence each.
+   */
+  async cross(id: string, sources: readonly string[]): Promise<Crossed[]> {
+    const conv = await this.get(id);
+    if (conv.mode !== 'analysis') throw new UserError('Only an analysis builds on earlier investigations.', 'invalid', 'chat.cross_analysis');
+    const already = new Set(conv.crossed.map((c) => c.id));
+    const fresh = [...new Set(sources)].filter((s) => s !== id && !already.has(s));
+    if (conv.crossed.length + fresh.length > MAX_CROSSED) {
+      throw new UserError(`An analysis builds on ${MAX_CROSSED} earlier investigations at most.`, 'invalid', 'chat.cross_too_many', { p1: MAX_CROSSED });
+    }
+    const turn = (await this.lastTurn(id)) + 1;
+    const added: Crossed[] = [];
+    const notes: string[] = [];
+    for (const source of fresh) {
+      const src = await this.readable(source);
+      if (src.mode !== 'analysis') throw new UserError('Only an investigation of the analysis assistant can be built on.', 'invalid', 'chat.cross_analysis');
+      const items = await this.transcript(src.id);
+      const answers = items.flatMap((i) => (i.kind === 'analysis' ? [i.answer] : []));
+      if (!answers.length) throw new UserError(`"${src.title}" has no answer yet to build on.`, 'invalid', 'chat.cross_no_answer', { p1: src.title });
+      const question = items.find((i) => i.kind === 'user');
+      // The evidence its answers cite, in the order they first cite it.
+      const cited: string[] = [];
+      for (const a of answers) {
+        for (const e of [...a.findings.flatMap((f) => f.evidence), ...a.ruled_out.flatMap((r) => r.evidence), ...a.visuals.map((v) => v.evidence)]) {
+          if (!cited.includes(e)) cited.push(e);
+        }
+      }
+      const renamed = new Map<string, string>();
+      const readOn: string[] = [];
+      for (const eid of cited.slice(0, MAX_CARRIED)) {
+        const [row] = await this.#db.query<{ created_at: Date | string }>('SELECT created_at FROM conversation_evidence WHERE conversation_id = $1 AND id = $2', [src.id, eid]);
+        if (!row) continue;
+        const ev = await this.evidence(src.id, eid);
+        const at = new Date(row.created_at).toISOString();
+        renamed.set(eid, await this.addEvidence(id, turn, ev.tool, ev.input, ev, { conversation: src.id, title: src.title, owner: src.owner_name, evidence: eid, at }));
+        readOn.push(at.slice(0, 10));
+      }
+      const cite = (ids: string[]) => ids.map((e) => renamed.get(e)).filter(Boolean).join(', ');
+      const last = answers.at(-1)!;
+      notes.push(
+        [
+          `The person builds this analysis on the investigation "${src.title}" by ${src.owner_name}${readOn.length ? `, read on ${[...new Set(readOn)].join(' and ')}` : ''}:`,
+          ...(question && question.kind === 'user' ? [`- Its question: ${question.text}`] : []),
+          `- Its conclusion: ${last.conclusion}`,
+          ...last.findings.map((f) => `- Finding (${f.confidence}): ${f.text}${cite(f.evidence) ? ` [here as ${cite(f.evidence)}]` : ''}`),
+          renamed.size
+            ? `- Its evidence is here as ${[...renamed].map(([was, now]) => `${now} (${was} there)`).join(', ')}: cite it like your own; it is as old as said above, so run a query again when today's figures matter.`
+            : '- It cited no evidence that could be carried.',
+        ].join('\n'),
+      );
+      added.push({ id: src.id, title: src.title, owner: src.owner_name });
+    }
+    if (!added.length) return conv.crossed;
+    const crossed = [...conv.crossed, ...added];
+    await this.#db.query('UPDATE conversations SET crossed = $2, updated_at = now() WHERE id = $1', [id, JSON.stringify(crossed)]);
+    for (const n of notes) await this.addNote(id, n);
+    return crossed;
   }
 
   /** Keeps a note for the assistant until the person's next message. */

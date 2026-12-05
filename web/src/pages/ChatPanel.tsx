@@ -4,12 +4,13 @@ import { AnalysisAnswer, EvidenceBody, EvidenceChip, EvidenceDialog } from './An
 import { PlanCard, ProposalList } from './PlanCard';
 import { InvestigationsPanel } from './InvestigationsPanel';
 import { currentLanguage, plural, relativeTime, t, translateError, type MessageKey } from '../i18n';
+import { CrossPicker } from './CrossPicker';
 import { noticeText } from '../notices';
 import { Link, useNavigate } from '../router';
 import { hueStyle } from '../shell';
 import { useTabActive, useTabBusy, useTabTitle } from '../tabs';
 import { parseInline, parseMarkdown, webAddress, type MdBlock } from '../markdown';
-import { ArrowUp, CalendarClock, Check, ChevronRight, Eye, History, Plus, ScanSearch, Sparkles, Square, Star, TriangleAlert, Users, X } from 'lucide-react';
+import { ArrowUp, CalendarClock, Check, ChevronRight, Eye, GitMerge, History, Plus, ScanSearch, Sparkles, Square, Star, TriangleAlert, Users, X } from 'lucide-react';
 import { ErrorText, formatUsd, Icon, Popover } from '../ui';
 
 /**
@@ -1104,6 +1105,21 @@ export function AnalysisPage({
                 )}
               </Popover>
             )}
+            {(!here || here.mine !== false) && (
+              <CrossPicker
+                mine={list}
+                team={team.filter((x) => !x.mine).map((x) => ({ id: x.id, title: x.title, owner: x.owner }))}
+                crossed={here?.crossed ?? []}
+                current={current}
+                onCross={async (ids) => {
+                  // A new analysis is made for it first, then opened with what it builds on.
+                  const id = current ?? (await chat.create(undefined, 'analysis')).id;
+                  await chat.cross(id, ids);
+                  if (id !== current) navigate(`/analysis?chat=${encodeURIComponent(id)}`);
+                  else setMeta(await chat.get(id));
+                }}
+              />
+            )}
             {list.length > 0 && (
               <Popover
                 panelClass="menu recent-menu"
@@ -1155,6 +1171,18 @@ export function AnalysisPage({
             </Link>
           </div>
         </header>
+        {here && (here.crossed?.length ?? 0) > 0 && (
+          <p className="ana-crossed small">
+            <Icon icon={GitMerge} />
+            <span>{t('ana.cross.on')}</span>
+            {here.crossed!.map((c, i) => (
+              <span key={c.id}>
+                {i > 0 && ' · '}
+                <Link href={`/analysis?chat=${encodeURIComponent(c.id)}`}>{c.title}</Link> <span className="muted">({c.owner})</span>
+              </span>
+            ))}
+          </p>
+        )}
         <div className="ana-thread">
           <ChatPanel
             embedded

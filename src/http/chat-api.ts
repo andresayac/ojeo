@@ -1,6 +1,6 @@
 import { streamSSE } from 'hono/streaming';
 import { runTurn, type ChatEvent, type ModelCall, type ToolBox } from '../ai/agent.js';
-import { Conversations } from '../ai/conversations.js';
+import { Conversations, MAX_CROSSED } from '../ai/conversations.js';
 import { contextMessage, selectionData, type ChatContext, type ChatSelection } from '../ai/prompt.js';
 import { listGuides } from '../guides.js';
 import { nodeInfo } from '../dashboards/nodes.js';
@@ -320,6 +320,8 @@ export function chatRoutes(app: ApiApp, services: McpServices, options: ChatApiO
         reference: conv.reference_at !== null,
         // A lead may offer a shared investigation as a reference question.
         can_reference: ctx.who.role === 'lead' && conv.shared_at !== null,
+        // The earlier investigations it builds on.
+        crossed: conv.crossed,
       });
     } catch (err) {
       return fail(c, err);
@@ -373,6 +375,20 @@ export function chatRoutes(app: ApiApp, services: McpServices, options: ChatApiO
   });
 
   /** Shares an investigation of the person's with the team, read only, or stops sharing it. Recorded in the activity log. */
+  /** Builds an analysis on earlier investigations: their evidence comes here, and the assistant hears what they found. */
+  app.post('/api/chat/:id/cross', async (c) => {
+    const ctx = withTeam(c);
+    if (ctx instanceof Response) return ctx;
+    try {
+      const raw = (await body(c))['investigations'];
+      const ids = Array.isArray(raw) ? raw.filter((x): x is string => typeof x === 'string').slice(0, MAX_CROSSED + 1) : [];
+      if (!ids.length) return c.json({ error: 'Send the investigations to build on.', code: 'chat.cross_none' }, 400);
+      return c.json({ crossed: await new Conversations(db, ctx.who).cross(c.req.param('id'), ids) });
+    } catch (err) {
+      return fail(c, err);
+    }
+  });
+
   app.post('/api/chat/:id/share', async (c) => {
     const ctx = withTeam(c);
     if (ctx instanceof Response) return ctx;

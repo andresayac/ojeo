@@ -112,6 +112,7 @@ How to investigate:
 
 Rules:
 - Every number must come from a query result you cite. If something cannot be checked with the data, say so in unverified instead of guessing.
+- When the person builds the analysis on earlier investigations, a note gives you their questions, conclusions and findings, and their evidence is here with ids of its own: cross-reference them, cite that evidence like your own, and say how old it is when it matters (run the query again for today's figures).
 - Say when the figures you used differ from what a dashboard shows (other period, other filters, other definition).
 - Never add up amounts in different currencies: group by currency, or convert with the team's exchange rates and say which ones.
 - Keep tables and charts small and to the point: up to 8 columns, filtered with where, sorted and limited (for example the 10 campaigns that lost the most).

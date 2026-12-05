@@ -3,7 +3,7 @@ import { CircleAlert, CircleCheck, CircleHelp, ThumbsDown, ThumbsUp, TriangleAle
 import { api, chat, errorText, type AnalysisAnswer as Answer, type ChatChange, type DashboardSummary, type Evidence, type RatingSummary } from '../api';
 import { useNavigate } from '../router';
 import { useTabActive } from '../tabs';
-import { currentLanguage, t, type MessageKey } from '../i18n';
+import { currentLanguage, relativeTime, t, type MessageKey } from '../i18n';
 import { compare, parseCondition } from '../../../src/shared/template';
 import { CopyButton, ErrorText, Icon, useDialogFocus } from '../ui';
 import { answerScriptRequest } from '../frameScripts';
@@ -168,6 +168,11 @@ export function EvidenceBody({ conversation, id }: { conversation: string; id: s
   if (!evidence) return <p className="muted">{t('app.loading')}</p>;
   return (
     <div className="evidence stack">
+      {evidence.origin && (
+        <p className="small evidence-origin">
+          {t('ana.evidence.from', { title: evidence.origin.title, owner: evidence.origin.owner, id: evidence.origin.evidence, when: relativeTime(evidence.origin.at) })}
+        </p>
+      )}
       <p className="muted small">{dataset ? t('ana.evidence.dataset', { dataset }) : t('ana.evidence.query')}</p>
       {sql && <pre className="sel-sql">{sql}</pre>}
       {sql && (
