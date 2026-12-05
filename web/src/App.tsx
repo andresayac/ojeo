@@ -46,34 +46,27 @@ const AdminHome = lazy(() => pageFiles.adminHome().then((m) => ({ default: m.Adm
 const AdminOrganization = lazy(() => pageFiles.adminOrganization().then((m) => ({ default: m.AdminOrganization })));
 const AdminTeam = lazy(() => pageFiles.adminTeam().then((m) => ({ default: m.AdminTeam })));
 
+/** The file of the page at an address, the first that matches; any other address is the library. */
+const pageAt: [match: (path: string) => boolean, file: () => Promise<unknown>][] = [
+  [(p) => p.startsWith('/s/'), pageFiles.shared],
+  [(p) => p.startsWith('/invite/') || p.startsWith('/reset/') || p === '/forgot', pageFiles.account],
+  [(p) => p === '/login', pageFiles.login],
+  [(p) => p.startsWith('/d/'), pageFiles.dashboard],
+  [(p) => p.startsWith('/admin/o/'), pageFiles.adminOrganization],
+  [(p) => p.startsWith('/admin/t/'), pageFiles.adminTeam],
+  [(p) => p.startsWith('/admin'), pageFiles.adminHome],
+  [(p) => p === '/new', pageFiles.wizard],
+  [(p) => p === '/assistant' || p === '/analysis', pageFiles.chat],
+  [(p) => p === '/files', pageFiles.files],
+  [(p) => p === '/connect', pageFiles.connect],
+];
+
 /**
  * Starts loading the page of the address the app opens at, while the app asks
  * who is signed in, instead of after. A failure is left for the page to show.
  */
 export function preloadPage(path: string) {
-  const file = path.startsWith('/s/')
-    ? pageFiles.shared
-    : path.startsWith('/invite/') || path.startsWith('/reset/') || path === '/forgot'
-      ? pageFiles.account
-      : path === '/login'
-        ? pageFiles.login
-        : path.startsWith('/d/')
-          ? pageFiles.dashboard
-          : path.startsWith('/admin/o/')
-            ? pageFiles.adminOrganization
-            : path.startsWith('/admin/t/')
-              ? pageFiles.adminTeam
-              : path.startsWith('/admin')
-                ? pageFiles.adminHome
-                : path === '/new'
-                  ? pageFiles.wizard
-                  : path === '/assistant' || path === '/analysis'
-                    ? pageFiles.chat
-                    : path === '/files'
-                      ? pageFiles.files
-                      : path === '/connect'
-                        ? pageFiles.connect
-                        : pageFiles.home;
+  const file = pageAt.find(([match]) => match(path))?.[1] ?? pageFiles.home;
   file().catch(() => undefined);
 }
 
