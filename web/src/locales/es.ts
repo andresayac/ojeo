@@ -2179,6 +2179,7 @@ export const errorsEs: Record<string, string> = {
   'admin.last': 'La instalación necesita al menos un administrador. Nombra antes a otra persona.',
   'pin.invalid': 'Esto no se puede fijar en «{p1}»: {p2}',
   'connection.busy': 'La conexión está ocupada con otras consultas. Vuelve a intentarlo en un momento.',
+  'connection.not_answering': 'La base de datos de esta conexión no contesta. La plataforma vuelve a intentarlo en {p1} s.',
   'query.broken_result': 'ClickHouse se detuvo mientras enviaba el resultado: {p1}',
   'query.missing_param': 'La consulta necesita un valor para el parámetro «{p1}». Pasa uno en params por cada marcador {name:Type}.',
   'import.open_quote': 'No se pudo leer el archivo: unas comillas (") abiertas en la línea {p1} no se cierran nunca. Ciérralas o quítalas.',

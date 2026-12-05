@@ -1,7 +1,7 @@
 import { ClickHouseError, ClickHouseLogLevel, createClient, type ClickHouseSettings, type ResultSet, type Row } from '@clickhouse/client';
 import { UserError } from '../errors.js';
 import { checkParsedQuery } from '../sql-guard.js';
-import { Gate } from './pool.js';
+import { Gate, notAnswering, Silence } from './pool.js';
 import {
   RESULT_BYTES,
   type ColumnInfo,
@@ -110,6 +110,10 @@ export function createClickHouseConnector(settings: ConnectionSettings, password
     log: { level: ClickHouseLogLevel.OFF },
   });
   const gate = new Gate(settings.maxConcurrent);
+  // Taken as not answering for about one time limit (5 to 15 s): no sooner could a query tell otherwise.
+  const silence = new Silence(2, Math.min(15_000, Math.max(5_000, settings.timeoutMs)));
+  /** Errors that mean nothing answered at that address: no server, no route, a dropped connection. */
+  const unreachable = (err: unknown) => err instanceof Error && /ECONNREFUSED|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH|ECONNRESET|socket hang up/i.test(err.message);
 
   const settingsFor = (mode: SettingsMode, timeoutMs: number, maxRows: number, maxBytes: number): ClickHouseSettings | undefined => {
     if (mode === 'none') return undefined;
@@ -174,6 +178,7 @@ export function createClickHouseConnector(settings: ConnectionSettings, password
     };
     signal?.addEventListener('abort', stop, { once: true });
     let timedOut = false;
+    let heard = false;
     const timer = setTimeout(() => {
       timedOut = true;
       stop();
@@ -189,6 +194,7 @@ export function createClickHouseConnector(settings: ConnectionSettings, password
         ...(clickhouseSettings ? { clickhouse_settings: clickhouseSettings } : {}),
       });
       resultSet = rs;
+      heard = true;
       if (timedOut || signal?.aborted) rs.close();
       let names: string[] | undefined;
       let types: string[] | undefined;
@@ -239,7 +245,13 @@ export function createClickHouseConnector(settings: ConnectionSettings, password
       }
       return { columns, rows, truncated, elapsedMs: Math.round(performance.now() - started) };
     } catch (err) {
+      if (err instanceof ClickHouseError) heard = true;
       if (timedOut) {
+        // A server that may limit the query's time stops it itself and says so: when not even that came, it is not answering.
+        if (!heard && settingsMode !== 'none') {
+          silence.missed();
+          throw notAnswering(Math.round(silence.forMs / 1000));
+        }
         throw new UserError(
           `The query took longer than ${Math.round(timeoutMs / 1000)} s and was stopped. Filter by date, aggregate, or read fewer columns.`,
         );
@@ -268,12 +280,42 @@ export function createClickHouseConnector(settings: ConnectionSettings, password
         )
       : fn();
 
+  /** The probe of the settings, within the query's time limit and its caller's patience. */
+  const probed = (options: QueryOptions): Promise<SettingsMode> =>
+    new Promise<SettingsMode>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        silence.missed();
+        reject(notAnswering(Math.round(silence.forMs / 1000)));
+      }, options.timeoutMs + STOP_AFTER_MS);
+      const leave = () => {
+        clearTimeout(timer);
+        reject(new UserError('The query was cancelled.'));
+      };
+      options.signal?.addEventListener('abort', leave, { once: true });
+      settingsMode().then(
+        (mode) => {
+          clearTimeout(timer);
+          options.signal?.removeEventListener('abort', leave);
+          resolve(mode);
+        },
+        (err: unknown) => {
+          clearTimeout(timer);
+          options.signal?.removeEventListener('abort', leave);
+          reject(err);
+        },
+      );
+    });
+
   /** Runs a query the platform wrote, or one a person wrote (checked against how the server parsed it). */
   async function run(sql: string, options: QueryOptions, checked: boolean): Promise<QueryResult> {
     const databases = checked ? settings.databases : undefined;
+    // While the database is not answering, said at once: no turn taken, no time waited.
+    silence.check();
     return gate.run(async () => {
       try {
-        const current = await settingsMode();
+        // Others in the queue may have learned meanwhile that it is not answering.
+        silence.check();
+        const current = await probed(options);
         return await slotted(databases ? 2 : 1, options, async () => {
           if (databases) {
             const tree = await runOnce(`EXPLAIN AST ${sql}`, { ...options, maxRows: MAX_AST_LINES, maxBytes: 4 * 1024 * 1024 }, current);
@@ -283,12 +325,16 @@ export function createClickHouseConnector(settings: ConnectionSettings, password
               databases,
             );
           }
-          return runOnce(sql, options, current);
+          const result = await runOnce(sql, options, current);
+          silence.answered();
+          return result;
         });
       } catch (err) {
+        if (err instanceof ClickHouseError) silence.answered();
+        else if (unreachable(err)) silence.missed();
         throw translate(err);
       }
-    }, options.signal);
+    }, options.signal, options.timeoutMs);
   }
 
   const internal = (sql: string, params?: Record<string, unknown>) =>

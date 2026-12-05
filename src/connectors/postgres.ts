@@ -219,7 +219,7 @@ export function createPostgresConnector(settings: ConnectionSettings, password: 
 
   const run = (sql: string, options: QueryOptions, checked: boolean) => {
     const bound = bindPostgres(sql, options.params);
-    return gate.run(() => slotted(options, () => runOnce(bound.text, bound.values, options, checked)), options.signal);
+    return gate.run(() => slotted(options, () => runOnce(bound.text, bound.values, options, checked)), options.signal, options.timeoutMs);
   };
 
   const internal = (sql: string, params: Record<string, unknown> = {}, maxRows = 10_000) =>

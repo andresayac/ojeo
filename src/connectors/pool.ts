@@ -13,7 +13,10 @@ export const connectionBusy = () => new UserError('The connection is busy with o
 /**
  * Queries running at once on one connection. The rest wait in a short
  * queue, in order; a full queue answers at once that the connection is busy,
- * and a caller that gives up (its signal aborts) leaves the queue.
+ * and a caller that gives up (its signal aborts) leaves the queue. A wait has
+ * a limit too (the connection's time limit, as the connectors pass it): a
+ * database that stopped answering keeps its turns taken, and the queue behind
+ * them would otherwise wait one time limit after another.
  */
 export class Gate {
   #free: number;
@@ -30,10 +33,10 @@ export class Gate {
     return this.#waiting.length;
   }
 
-  async run<T>(fn: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+  async run<T>(fn: () => Promise<T>, signal?: AbortSignal, waitMs?: number): Promise<T> {
     if (signal?.aborted) throw cancelled();
     if (this.#free > 0) this.#free -= 1;
-    else await this.#wait(signal);
+    else await this.#wait(signal, waitMs);
     try {
       return await fn();
     } finally {
@@ -43,23 +46,78 @@ export class Gate {
     }
   }
 
-  #wait(signal?: AbortSignal): Promise<void> {
+  #wait(signal?: AbortSignal, waitMs?: number): Promise<void> {
     if (this.#waiting.length >= this.#maxWaiting) throw connectionBusy();
     return new Promise<void>((resolve, reject) => {
+      let timer: NodeJS.Timeout | undefined;
       const entry = {
         go: () => {
           signal?.removeEventListener('abort', leave);
+          clearTimeout(timer);
           resolve();
         },
       };
-      const leave = () => {
+      const out = () => {
         const at = this.#waiting.indexOf(entry);
         if (at >= 0) this.#waiting.splice(at, 1);
+        signal?.removeEventListener('abort', leave);
+        clearTimeout(timer);
+      };
+      const leave = () => {
+        out();
         reject(cancelled());
       };
+      if (waitMs !== undefined) {
+        timer = setTimeout(() => {
+          out();
+          reject(connectionBusy());
+        }, waitMs);
+        timer.unref();
+      }
       signal?.addEventListener('abort', leave, { once: true });
       this.#waiting.push(entry);
     });
+  }
+}
+
+/** What a query hears while its connection's database is not answering. */
+export const notAnswering = (seconds: number) =>
+  new UserError(
+    `The database of this connection is not answering. The platform tries it again in ${seconds} s.`,
+    'invalid',
+    'connection.not_answering',
+    { p1: seconds },
+  );
+
+/**
+ * A database that stopped answering: after a few queries in a row got no
+ * answer at all, the next ones are told at once for a while, instead of each
+ * taking a turn and waiting out its time limit; then one is let through to
+ * try again. Any answer, even an error, shows the database is there.
+ */
+export class Silence {
+  #misses = 0;
+  #until = 0;
+
+  constructor(
+    readonly after = 2,
+    readonly forMs = 15_000,
+  ) {}
+
+  /** Throws while the database is taken as not answering. */
+  check(): void {
+    const left = this.#until - performance.now();
+    if (left > 0) throw notAnswering(Math.ceil(left / 1000));
+  }
+
+  answered(): void {
+    this.#misses = 0;
+    this.#until = 0;
+  }
+
+  missed(): void {
+    this.#misses += 1;
+    if (this.#misses >= this.after) this.#until = performance.now() + this.forMs;
   }
 }
 

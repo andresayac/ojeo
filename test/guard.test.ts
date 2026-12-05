@@ -2,7 +2,7 @@ import { createServer, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { describe, expect, it } from 'vitest';
 import { createClickHouseConnector } from '../src/connectors/clickhouse.js';
-import { Gate } from '../src/connectors/pool.js';
+import { Gate, Silence } from '../src/connectors/pool.js';
 import { checkParsedQuery, checkReadOnlySql, findPlaceholders, isValueType, namesOfPattern } from '../src/sql-guard.js';
 import { checkParamDefs, resolveParams } from '../src/params.js';
 
@@ -610,6 +610,37 @@ describe('the gate of a connection', () => {
     release();
     expect(await first).toBe('first');
     expect(await fourth).toBe('fourth');
+  });
+
+  it('answers busy to a caller that waited its time limit, and gives its turn to the next', async () => {
+    const gate = new Gate(1, 4);
+    let release!: () => void;
+    const first = gate.run(() => new Promise<string>((resolve) => (release = () => resolve('first'))));
+    const started = performance.now();
+    await expect(gate.run(async () => 'late', undefined, 40)).rejects.toMatchObject({ code: 'connection.busy' });
+    expect(performance.now() - started).toBeGreaterThanOrEqual(35);
+    expect(gate.waiting).toBe(0);
+    const next = gate.run(async () => 'next', undefined, 1_000);
+    release();
+    expect(await first).toBe('first');
+    expect(await next).toBe('next');
+  });
+});
+
+describe('a database that stopped answering', () => {
+  it('is said at once after a few queries in a row got no answer, until a while has passed', async () => {
+    const silence = new Silence(2, 60);
+    silence.missed();
+    expect(() => silence.check()).not.toThrow();
+    silence.missed();
+    expect(() => silence.check()).toThrow(expect.objectContaining({ code: 'connection.not_answering' }));
+    await new Promise((resolve) => setTimeout(resolve, 70));
+    // Tried again: one more miss and it is silent again; an answer clears it.
+    expect(() => silence.check()).not.toThrow();
+    silence.missed();
+    expect(() => silence.check()).toThrow(expect.objectContaining({ code: 'connection.not_answering' }));
+    silence.answered();
+    expect(() => silence.check()).not.toThrow();
   });
 });
 

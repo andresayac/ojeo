@@ -210,7 +210,7 @@ export function createMysqlConnector(settings: ConnectionSettings, password: str
 
   const run = (sql: string, options: QueryOptions) => {
     const bound = bindMysql(sql, options.params);
-    return gate.run(() => slotted(options, () => runOnce(bound.text, bound.values, options)), options.signal);
+    return gate.run(() => slotted(options, () => runOnce(bound.text, bound.values, options)), options.signal, options.timeoutMs);
   };
 
   const internal = (sql: string, params: Record<string, unknown> = {}) => run(sql, { params, maxRows: 10_000, timeoutMs: settings.timeoutMs });
