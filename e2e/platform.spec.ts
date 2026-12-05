@@ -1,0 +1,275 @@
+import { expect, test, type Browser, type BrowserContext, type FrameLocator, type Page } from '@playwright/test';
+import { SCRIPTED } from './scripted.js';
+
+/**
+ * One installation, from its first start: the admin sets a password with the
+ * one-time link and signs in, names the organization and its team, adds the
+ * assistant's key, loads the sample data, filters and publishes the sample
+ * dashboard, shares it by link with a password, asks the (scripted) assistant,
+ * selects part of the page, edits it by touching and undoes, switches the
+ * language and signs out. Each test goes on from the one before.
+ */
+
+const BASE_URL = process.env['E2E_BASE_URL'] ?? '';
+const RESET_URL = process.env['E2E_RESET_URL'] ?? '';
+const ADMIN_EMAIL = process.env['E2E_ADMIN_EMAIL'] ?? '';
+const PASSWORD = 'e2e correct horse battery';
+const SHARE_PASSWORD = 'share e2e password';
+const DASHBOARD = 'sample-sales';
+
+test.describe.configure({ mode: 'serial' });
+
+let context: BrowserContext;
+let page: Page;
+/** The share link made by one test and opened by the next. */
+let shareLink = '';
+/** Script files of the web app the signed-in browser downloaded (each page and language is a file of its own). */
+const scripts: string[] = [];
+const downloaded = (list: string[], file: RegExp) => list.some((url) => file.test(new URL(url).pathname));
+/** The Spanish catalog, and the parts of the app only editors' pages use. */
+const SPANISH = /^\/assets\/es-[\w-]+\.js$/;
+const EDITOR = /^\/assets\/(DashboardView|ChatPanel)-[\w-]+\.js$/;
+
+const newContext = (browser: Browser) => browser.newContext({ baseURL: BASE_URL, locale: 'en-US', timezoneId: 'UTC' });
+const frameOf = (p: Page): FrameLocator => p.frameLocator('iframe.dash-frame');
+
+/** The sample dashboard is drawn in its frame: key figures with numbers, a chart and table rows. */
+async function expectSampleDrawn(p: Page) {
+  const frame = frameOf(p);
+  await expect(frame.locator('.kpi-label', { hasText: 'Revenue' })).toBeVisible();
+  await expect(frame.locator('.kpi-value')).toHaveCount(4);
+  await expect(frame.locator('.kpi-value').first()).toHaveText(/\d/);
+  await expect(frame.locator('.pt-chart canvas, .pt-chart svg').first()).toBeVisible();
+  await expect(frame.locator('.pt-table tbody tr').first()).toBeVisible();
+}
+
+const isDataRequest = (url: string, period?: string) => {
+  const u = new URL(url);
+  return u.pathname === `/api/dashboards/${DASHBOARD}/data` && (period === undefined || u.searchParams.get('period') === period);
+};
+
+test.beforeAll(async ({ browser }) => {
+  expect(BASE_URL, 'the global setup starts the server').not.toBe('');
+  context = await newContext(browser);
+  context.on('request', (r) => r.resourceType() === 'script' && scripts.push(r.url()));
+  page = await context.newPage();
+});
+
+test.afterAll(async () => {
+  await context?.close();
+});
+
+test('the admin chooses a password with the one-time link and signs in', async () => {
+  await page.goto(RESET_URL);
+  await expect(page.getByRole('heading', { name: 'Choose a new password' })).toBeVisible();
+  await expect(page.getByText(`For ${ADMIN_EMAIL}.`)).toBeVisible();
+  await page.getByLabel('New password').fill(PASSWORD);
+  await page.getByLabel('Repeat the password').fill(PASSWORD);
+  await page.getByRole('button', { name: 'Set password' }).click();
+  await expect(page.getByRole('status')).toContainText('Your password is set');
+
+  await page.getByRole('link', { name: 'Sign in' }).click();
+  await expect(page).toHaveURL(/\/login$/);
+  await page.getByLabel('Email').fill(ADMIN_EMAIL);
+  await page.getByLabel('Password').fill('not the password');
+  await page.getByRole('button', { name: 'Sign in' }).click();
+  await expect(page.getByRole('alert')).toContainText('Wrong email or password.');
+  await page.getByLabel('Password').fill(PASSWORD);
+  await page.getByRole('button', { name: 'Sign in' }).click();
+  await expect(page.getByRole('heading', { name: 'Welcome' })).toBeVisible();
+  // An English page never downloads the Spanish catalog, and signing in no dashboard editor.
+  expect(downloaded(scripts, SPANISH)).toBe(false);
+  expect(downloaded(scripts, EDITOR)).toBe(false);
+});
+
+test('first run: the admin names the organization and its first team', async () => {
+  await page.getByLabel('Organization').fill('Example Company');
+  await page.getByLabel('First team').fill('Sales');
+  await page.getByRole('button', { name: 'Create and continue' }).click();
+  const start = page.getByRole('region', { name: 'Getting started' });
+  await expect(start).toBeVisible();
+  await expect(start.getByText('Connect your data')).toBeVisible();
+});
+
+test("getting started: the assistant's key is added", async () => {
+  const start = page.getByRole('region', { name: 'Getting started' });
+  await start.getByRole('button', { name: 'Add the key' }).click();
+  await start.getByLabel('Anthropic API key').fill('sk-ant-e2e-0123456789abcdef');
+  await start.getByRole('button', { name: 'Turn on' }).click();
+  await expect(start.getByText('The key works and was saved.')).toBeVisible();
+  await start.getByRole('button', { name: 'Done' }).click();
+  await expect(start.getByText('The assistant is ready.')).toBeVisible();
+});
+
+test('the sample data loads and its dashboard draws in the frame', async () => {
+  const start = page.getByRole('region', { name: 'Getting started' });
+  await start.getByRole('button', { name: 'Import a file' }).click();
+  const firstData = page.waitForResponse((r) => isDataRequest(r.url()) && r.ok());
+  await start.getByRole('button', { name: 'Load sample data' }).click();
+  await expect(page).toHaveURL(new RegExp(`/d/${DASHBOARD}`));
+  await expect(page.getByRole('heading', { name: 'Sample shop sales', level: 1 })).toBeVisible();
+  await firstData;
+  await expectSampleDrawn(page);
+  // The dashboard's page came in its own file, when it was opened.
+  expect(downloaded(scripts, EDITOR)).toBe(true);
+});
+
+test('changing the period asks for the data of that period and draws it', async () => {
+  const asked = page.waitForRequest((r) => isDataRequest(r.url(), 'last_7_days'));
+  const answered = page.waitForResponse((r) => isDataRequest(r.url(), 'last_7_days'));
+  await page.getByLabel('Period').selectOption('last_7_days');
+  await asked;
+  expect((await answered).ok()).toBe(true);
+  // The address keeps the filter, so the view can be passed on as it is.
+  await expect(page).toHaveURL(/period=last_7_days/);
+  await expect(page.locator('.dash-data [role="status"]')).toContainText('Data as of');
+  await expectSampleDrawn(page);
+});
+
+test('the draft is published for its owner only, naming the version that was reviewed', async () => {
+  const meta = await page.locator('.dash-meta').textContent();
+  const reviewed = Number(/Version (\d+)/.exec(meta ?? '')?.[1]);
+  expect(reviewed).toBeGreaterThan(0);
+
+  await page.getByRole('button', { name: 'Publish' }).click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByLabel('Only me').check();
+  const publishing = page.waitForRequest((r) => r.url().endsWith(`/api/dashboards/${DASHBOARD}/publish`) && r.method() === 'POST');
+  await dialog.getByRole('button', { name: 'Publish' }).click();
+  expect((await publishing).postDataJSON()).toEqual({ visibility: 'private', version: reviewed });
+
+  await expect(page.getByRole('status').filter({ hasText: 'Published.' })).toBeVisible();
+  await expect(page.locator('.dash-titles .tag')).toHaveText('Published');
+  await expect(page.locator('.dash-meta')).toContainText('Only me');
+  await expectSampleDrawn(page);
+});
+
+test('a share link with a password is created', async () => {
+  await page.getByRole('button', { name: 'Share' }).click();
+  const panel = page.getByRole('tabpanel', { name: 'Share' });
+  await panel.getByLabel('Password (optional)').fill(SHARE_PASSWORD);
+  await panel.getByRole('button', { name: 'Create link' }).click();
+  const created = panel.getByLabel('New link');
+  await expect(created).toHaveValue(/\/s\/\S+$/);
+  shareLink = await created.inputValue();
+  await expect(panel.getByText('Copy it now: it is not shown again.')).toBeVisible();
+});
+
+test('the link opens signed out: a wrong password is refused, the right one draws the page', async ({ browser }) => {
+  expect(shareLink).not.toBe('');
+  const outsider = await newContext(browser);
+  const outsiderScripts: string[] = [];
+  outsider.on('request', (r) => r.resourceType() === 'script' && outsiderScripts.push(r.url()));
+  try {
+    const shared = await outsider.newPage();
+    await shared.goto(shareLink);
+    await expect(shared.getByRole('heading', { name: 'This link has a password' })).toBeVisible();
+    await shared.getByLabel('Password').fill('not the password');
+    await shared.getByRole('button', { name: 'Open' }).click();
+    await expect(shared.getByRole('alert')).toBeVisible();
+    await expect(shared.getByRole('heading', { name: 'This link has a password' })).toBeVisible();
+
+    await shared.getByLabel('Password').fill(SHARE_PASSWORD);
+    await shared.getByRole('button', { name: 'Open' }).click();
+    await expect(shared.getByRole('heading', { name: 'Sample shop sales', level: 1 })).toBeVisible();
+    await expectSampleDrawn(shared);
+    // Nobody is signed in there: the app's own pages are not reachable from it.
+    expect((await shared.request.get('/api/me')).status()).toBe(401);
+    // A shared page downloads what draws it, not the dashboard editor nor the assistant.
+    expect(downloaded(outsiderScripts, EDITOR)).toBe(false);
+  } finally {
+    await outsider.close();
+  }
+});
+
+test('the assistant answers a turn (a scripted model, without the API)', async () => {
+  await page.getByRole('button', { name: 'Assistant' }).click();
+  const input = page.getByPlaceholder('Ask for a change or a figure…');
+  await input.fill('Is there anything to change on this page?');
+  await page.getByRole('button', { name: 'Send' }).click();
+  await expect(page.getByText(SCRIPTED.first)).toBeVisible();
+  await expect(page.getByText(SCRIPTED.answer)).toBeVisible();
+  // The turn is over: a new message can be sent.
+  await expect(page.getByRole('button', { name: 'Send' })).toBeVisible();
+  // The side panel closes; the conversation stays alive behind it.
+  await page.getByRole('button', { name: 'Assistant' }).click();
+  await expect(page.getByPlaceholder('Ask for a change or a figure…')).toBeHidden();
+});
+
+test('a part of the page is selected and says where its data comes from', async () => {
+  await page.getByRole('button', { name: 'More actions' }).click();
+  await page.getByRole('menuitem', { name: 'Select a part' }).click();
+  await expect(page.getByRole('status').filter({ hasText: 'Click any part of the dashboard' })).toBeVisible();
+  await frameOf(page).locator('.kpi-value').first().click();
+  const card = page.getByRole('tabpanel', { name: 'Selection' });
+  await expect(card).toBeVisible();
+  await expect(card).toContainText('dataset sample_sales_totals');
+  // Selecting ends with the click: the strip says so no more.
+  await expect(page.getByRole('status').filter({ hasText: 'Click any part of the dashboard' })).toBeHidden();
+  await page.getByRole('button', { name: 'Close the panel' }).click();
+  await expect(card).toBeHidden();
+});
+
+test('editing by touching saves drafts that undo and redo, with the buttons and the keys', async () => {
+  await page.getByRole('button', { name: 'Edit' }).click();
+  // Editing is always on the latest draft.
+  await expect(page).toHaveURL(/version=draft/);
+  const outline = page.getByRole('complementary', { name: 'Outline' });
+  const stores = outline.getByRole('button', { name: /Stores/ });
+  await expect(stores).toContainText('Full');
+  await stores.click();
+  const block = page.getByRole('tabpanel', { name: 'Block' });
+  await block.getByRole('radiogroup', { name: 'Width' }).getByRole('radio', { name: '1/2' }).click();
+  const status = page.locator('.edit-status');
+  await expect(status).toHaveText(/Saved as version \d+/);
+  await expect(stores).toContainText('1/2');
+
+  await page.getByRole('button', { name: 'Undo', exact: true }).click();
+  await expect(stores).toContainText('Full');
+  await page.getByRole('button', { name: 'Redo', exact: true }).click();
+  await expect(stores).toContainText('1/2');
+  await expect(page.getByRole('button', { name: 'Redo', exact: true })).toBeDisabled();
+  // Ctrl+Z outside a text field undoes as well.
+  await page.locator('.dash-body h1').click();
+  await page.keyboard.press('Control+z');
+  await expect(stores).toContainText('Full');
+  await expect(page.getByRole('button', { name: 'Redo', exact: true })).toBeEnabled();
+
+  await page.getByRole('button', { name: 'Done' }).click();
+  await expect(outline).toBeHidden();
+  await expectSampleDrawn(page);
+});
+
+test('the interface switches to Spanish, keeps it after a reload, and back to English', async () => {
+  const person = page.locator('button.person');
+  expect(downloaded(scripts, SPANISH)).toBe(false);
+  await person.click();
+  await page.getByRole('menuitemradio', { name: 'Español' }).click();
+  await expect(page.getByRole('menuitemradio', { name: 'Español' })).toHaveAttribute('aria-checked', 'true');
+  await expect(page.getByText('Idioma')).toBeVisible();
+  // Spanish is a file of its own, downloaded when it is picked.
+  expect(downloaded(scripts, SPANISH)).toBe(true);
+  await page.keyboard.press('Escape');
+
+  await page.reload();
+  await expect(page.getByRole('button', { name: 'Compartir' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Más acciones' })).toBeVisible();
+  // The draft edited above was not published again.
+  await expect(page.locator('.dash-titles .tag')).toHaveText('Cambios sin publicar');
+  await expectSampleDrawn(page);
+
+  await person.click();
+  await page.getByRole('menuitemradio', { name: 'English' }).click();
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('button', { name: 'Share' })).toBeVisible();
+});
+
+test('signing out ends the session and shows the sign-in page', async () => {
+  await page.locator('button.person').click();
+  await page.getByRole('menuitem', { name: 'Sign out' }).click();
+  await expect(page.getByRole('heading', { name: 'Sign in' })).toBeVisible();
+  await expect(page).toHaveURL(new URL('/', BASE_URL).href);
+  expect((await page.request.get('/api/me')).status()).toBe(401);
+  await page.reload();
+  await expect(page.getByRole('heading', { name: 'Sign in' })).toBeVisible();
+});

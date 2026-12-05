@@ -474,7 +474,7 @@ export function Shell(props: {
               <hr className="menu-sep" />
               <p className="menu-label">{t('nav.language')}</p>
               {(Object.keys(LANGUAGES) as Language[]).map((code) => (
-                <button key={code} type="button" role="menuitemradio" aria-checked={currentLanguage() === code} className="menu-item" lang={code} onClick={() => pickLanguage(code)}>
+                <button key={code} type="button" role="menuitemradio" aria-checked={currentLanguage() === code} className="menu-item" lang={code} onClick={() => void pickLanguage(code)}>
                   <span className="menu-code" aria-hidden="true">
                     {code.toUpperCase()}
                   </span>

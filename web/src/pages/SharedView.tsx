@@ -4,21 +4,11 @@ import { downloadFile, errorText, isApiError, sharing, type FilterValues, type S
 import { relativeTime, t } from '../i18n';
 import { ErrorText, Icon, LanguageSelect } from '../ui';
 import { useLocation } from '../router';
-import {
-  DashboardFrame,
-  DateRangeFilter,
-  DrillPanel,
-  filterValuesFrom,
-  frameWrapClass,
-  ListFilter,
-  own,
-  toParams,
-  useFramePayload,
-  type FrameCommand,
-  type FrameRequest,
-  type PageData,
-} from './DashboardView';
-import { downloadDataUrl, exportName, ExportMenu } from './exportPage';
+import { DrillPanel } from './dashboard/DrillPanel';
+import { FilterBar, filterValuesFrom, toParams, updatedText } from './dashboard/filters';
+import { DashboardFrame, type FrameCommand, type FrameRequest } from './dashboard/frame';
+import { frameWrapClass, own, useFramePayload, type PageData } from './dashboard/payload';
+import { downloadDataUrl, exportName } from './exportPage';
 
 /**
  * A dashboard opened with a share link: the published version, read-only,
@@ -136,6 +126,8 @@ export function SharedView({ token, theme }: { token: string; theme: 'light' | '
       clearTimeout(timer);
       controller.abort();
     };
+    // The page and the filters are read through the version shown and their key (a page read again, or the
+    // same filters as a new object, asks for nothing); whether data is on screen only sets the wait.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [shown, valuesKey, activeTab, key]);
 
@@ -242,7 +234,6 @@ export function SharedView({ token, theme }: { token: string; theme: 'light' | '
     );
   }
 
-  const loadedSources = Object.keys(data?.data ?? {}).filter((s) => !('error' in (data?.data[s] ?? {})));
   return (
     <div className="shared-page">
       {header}
@@ -264,39 +255,22 @@ export function SharedView({ token, theme }: { token: string; theme: 'light' | '
             </div>
           )}
 
-          <div className="dash-filters">
-            <div className="dash-filter-list">
-            {(dash.doc.filters ?? []).filter((f) => !f.tabs || !activeTab || f.tabs.includes(activeTab)).map((f) => {
-              if (f.type === 'list') return <ListFilter key={f.name} filter={f} values={values} data={data} locale={dash.locale} onChange={setValues} />;
-              const resolved = data?.filters[f.name];
-              return (
-                <DateRangeFilter
-                  key={f.name}
-                  filter={f}
-                  values={values}
-                  {...(resolved && !Array.isArray(resolved) ? { resolved } : {})}
-                  locale={dash.locale}
-                  onChange={setValues}
-                />
-              );
-            })}
-            </div>
-            <div className="dash-data">
-              <span className="muted small" role="status">
-                {loading ? t('dash.loading') : data ? t('dash.updated', { time: new Date(data.loaded_at).toLocaleTimeString(dash.locale, { hour: '2-digit', minute: '2-digit' }) }) : ''}
-              </span>
-              <ExportMenu
-                sources={loadedSources.map((s) => ({ id: s, label: own(dash.doc.data, s)?.label ?? s }))}
-                onCsv={downloadCsv}
-                onImage={() => {
-                  setSnapshotting(true);
-                  setCommand((c) => ({ seq: (c?.seq ?? 0) + 1, msg: { type: 'snapshot' } }));
-                }}
-                imageBusy={snapshotting}
-                disabled={!data}
-              />
-            </div>
-          </div>
+          <FilterBar
+            filters={(dash.doc.filters ?? []).filter((f) => !f.tabs || !activeTab || f.tabs.includes(activeTab))}
+            values={values}
+            data={data}
+            locale={dash.locale}
+            onChange={setValues}
+            sources={dash.doc.data}
+            status={loading ? t('dash.loading') : data ? updatedText(data, dash.locale) : ''}
+            loading={loading}
+            onCsv={downloadCsv}
+            onImage={() => {
+              setSnapshotting(true);
+              setCommand((c) => ({ seq: (c?.seq ?? 0) + 1, msg: { type: 'snapshot' } }));
+            }}
+            imageBusy={snapshotting}
+          />
 
           <ErrorText>{error}</ErrorText>
           {frameError && <ErrorText>{t('dash.frameError', { message: frameError })}</ErrorText>}

@@ -1,6 +1,7 @@
 import {
   createContext,
   memo,
+  Suspense,
   useContext,
   useEffect,
   useLayoutEffect,
@@ -16,7 +17,7 @@ import { ArrowRightToLine, ChevronDown, Copy, LoaderCircle, Pin, PinOff, Plus, R
 import { plural, t } from './i18n';
 import { safeDecode, ScopeContext, setAddress, setNavigationHost, type Location, type Navigate, type NavigateOptions } from './router';
 import { hueStyle, moduleOf, recentDashboards, TopBarContext, userKey } from './shell';
-import { confirmAction, Icon, PageErrorBoundary, Popover } from './ui';
+import { confirmAction, Icon, PageErrorBoundary, PageLoading, Popover } from './ui';
 
 /**
  * Tabs of the workspace, in the top bar: each part of the app (the library,
@@ -642,7 +643,10 @@ const TabPage = memo(function TabPage(props: { id: string; active: boolean; loc:
     <ScopeContext.Provider value={scope}>
       <TabContext.Provider value={api}>
         <div className="tab-page" role="tabpanel" id={`tabpanel-${id}`} aria-labelledby={`tab-${id}`} hidden={!active}>
-          <PageErrorBoundary resetKey={props.view}>{props.render(loc)}</PageErrorBoundary>
+          <PageErrorBoundary resetKey={props.view}>
+            {/* A page seen for the first time may still be loading its file: only its tab waits. */}
+            <Suspense fallback={<PageLoading />}>{props.render(loc)}</Suspense>
+          </PageErrorBoundary>
         </div>
       </TabContext.Provider>
     </ScopeContext.Provider>
@@ -691,6 +695,8 @@ function TabBar({ state, actions, onNew }: { state: State; actions: Actions; onN
     };
   }, []);
 
+  // Measured after every draw: the tabs before the button move it. It only sets what changed, so it settles.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   useLayoutEffect(() => {
     const r = more.current?.getBoundingClientRect();
     const left = Boolean(r && r.width && r.left + 340 > window.innerWidth);

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState, type FormEvent, type KeyboardEvent } from 'react';
 import { AppWindow, ArrowRight, Eye, LayoutDashboard, LayoutGrid, LayoutList, Plus, Search, Sparkles, X } from 'lucide-react';
 import { api, chat, errorText, type DashboardSummary, type Me } from '../api';
-import { currentLanguage, plural, relativeTime, t, type MessageKey } from '../i18n';
+import { plural, relativeTime, t, type MessageKey } from '../i18n';
 import { Link, useLocation, useNavigate } from '../router';
 import { areaColor, areasOf, recentDashboards } from '../shell';
 import { ErrorText, Icon, initials } from '../ui';
@@ -187,18 +187,16 @@ export function Home({ team }: { team: Me['teams'][number] }) {
   );
   const areaName = areas.find((a) => a.id === area)?.name;
 
-  // Grouped by area in name order; dashboards without an area go last.
-  const groups = useMemo(() => {
-    const map = new Map<string, { id: string; name: string; items: Entry[] }>();
-    for (const d of shown) {
-      const id = d.area?.id ?? '';
-      const g = map.get(id) ?? { id, name: d.area?.name ?? t('home.noArea'), items: [] };
-      g.items.push(d);
-      map.set(id, g);
-    }
-    return [...map.values()].sort((a, b) => (a.id === '' ? 1 : b.id === '' ? -1 : a.name.localeCompare(b.name)));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [items, scope, area, search]);
+  // Grouped by area in name order; dashboards without an area go last. Made on each draw, like the list it
+  // groups: it is short, and the name of the group without an area follows the language.
+  const groupMap = new Map<string, { id: string; name: string; items: Entry[] }>();
+  for (const d of shown) {
+    const id = d.area?.id ?? '';
+    const g = groupMap.get(id) ?? { id, name: d.area?.name ?? t('home.noArea'), items: [] };
+    g.items.push(d);
+    groupMap.set(id, g);
+  }
+  const groups = [...groupMap.values()].sort((a, b) => (a.id === '' ? 1 : b.id === '' ? -1 : a.name.localeCompare(b.name)));
 
   const recent = recentDashboards(team.id)
     .map((r) => all.find((d) => d.name === r.name))

@@ -186,6 +186,7 @@ export function CreateWizard({
       },
       () => navigate('/new', { replace: true }),
     );
+    // Only another conversation in the address restores: the wizard's own state changes with every step.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [conversation]);
 
@@ -393,6 +394,7 @@ export function CreateWizard({
       autoPlanned.current = true;
       void plan();
     }
+    // On entering the step (or when the options arrive) only: a turn ending or a plan going stale later starts nothing.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [s.step, options]);
 

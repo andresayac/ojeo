@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import type { AuditEntry, AuditPage } from '../api';
 import { currentLanguage, relativeTime, t, type MessageKey } from '../i18n';
 import { ErrorText } from '../ui';
@@ -14,11 +14,12 @@ export function AuditLog(props: { load: (before?: number) => Promise<AuditPage>;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
-  const fetchPage = async (before?: number) => {
+  const { load } = props;
+  const fetchPage = useCallback(async (before?: number) => {
     setBusy(true);
     setError('');
     try {
-      const page = await props.load(before);
+      const page = await load(before);
       setEntries((cur) => (before && cur ? [...cur, ...page.entries] : page.entries));
       setMore(page.more);
     } catch (err) {
@@ -26,12 +27,11 @@ export function AuditLog(props: { load: (before?: number) => Promise<AuditPage>;
     } finally {
       setBusy(false);
     }
-  };
+  }, [load]);
 
   useEffect(() => {
     void fetchPage();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [props.load]);
+  }, [fetchPage]);
 
   return (
     <div className="panel">

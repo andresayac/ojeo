@@ -14,10 +14,13 @@
     "build": "npm run build:server && npm run build:web",
     "build:server": "tsc -p tsconfig.build.json",
     "build:web": "node -e \"require('fs').rmSync('dist/web',{recursive:true,force:true})\" && vite build && vite build -c vite.frame.config.ts",
-    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p web/tsconfig.json",
+    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p web/tsconfig.json && tsc --noEmit -p e2e/tsconfig.json",
     "test": "vitest run",
     "cli": "tsx src/cli.ts",
-    "mcp:try": "tsx scripts/try-mcp.ts"
+    "mcp:try": "tsx scripts/try-mcp.ts",
+    "test:e2e": "npm run build:web && playwright test",
+    "lint": "eslint src web test e2e playwright.config.ts vitest.config.ts eslint.config.js",
+    "test:coverage": "vitest run --coverage"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "1.11.0",
@@ -38,20 +41,28 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@eslint/js": "^10.0.1",
     "@fontsource-variable/geist": "5.2.9",
     "@fontsource-variable/geist-mono": "5.3.0",
     "@fontsource/space-grotesk": "^5.3.0",
+    "@playwright/test": "^1.65.2",
     "@types/node": "^26.6.11",
     "@types/nodemailer": "8.0.2",
     "@types/pg": "^8.23.1",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.3.1",
+    "@vitest/coverage-v8": "^5.1.2",
+    "eslint": "^10.16.0",
+    "eslint-plugin-react-hooks": "^7.1.1",
+    "globals": "^17.15.0",
     "lucide-react": "0.469.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "tsx": "^4.23.15",
     "typescript": "^7.0.2",
+    "typescript-6": "npm:typescript@6.0.3",
+    "typescript-eslint": "^8.74.0",
     "vite": "^8.4.1",
     "vitest": "^5.1.2"
   }

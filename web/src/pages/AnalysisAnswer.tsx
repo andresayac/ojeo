@@ -105,7 +105,7 @@ function VisualFrame({
     };
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
-  }, []);
+  }, [wide]);
 
   useEffect(() => {
     if (!ready || !evidence) return;
@@ -267,11 +267,11 @@ function PinMenu({
       (r) => {
         const editable = r.dashboards.filter((d) => d.can_edit);
         setDashboards(editable);
-        if (!editable.some((d) => d.name === name)) setName(editable[0]?.name ?? '');
+        // The dashboard on screen when it is one the person can edit, else the first that is.
+        setName((now) => (editable.some((d) => d.name === now) ? now : (editable[0]?.name ?? '')));
       },
       (err: unknown) => setError(errorText(err, t('app.error'))),
     );
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => {

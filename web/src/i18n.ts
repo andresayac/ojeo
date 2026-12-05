@@ -1,10 +1,13 @@
 import { en, type MessageKey } from './locales/en';
-import { es, errorsEs } from './locales/es';
 
 /**
  * Interface text. English is the reference catalog; every language has the
  * same keys. Errors from the server come in English with a code, and are
  * shown in the interface language when a translation exists.
+ *
+ * English is part of the app; every other language is a file of its own,
+ * loaded once, when it is chosen: before the first paint for the language the
+ * app starts in, before the switch for one picked later.
  */
 
 export type { MessageKey };
@@ -13,12 +16,40 @@ export type { MessageKey };
 export const LANGUAGES = { en: 'English', es: 'Español' } as const;
 export type Language = keyof typeof LANGUAGES;
 
-const catalogs: Record<Language, Record<MessageKey, string>> = { en, es };
-const errorCatalogs: Partial<Record<Language, Record<string, string>>> = { es: errorsEs };
+interface Catalog {
+  messages: Record<MessageKey, string>;
+  /** Server errors by code; English needs none (the server writes in English). */
+  errors?: Record<string, string>;
+}
+
+const catalogs: Partial<Record<Language, Catalog>> = { en: { messages: en } };
+const loaders: Record<Exclude<Language, 'en'>, () => Promise<Catalog>> = {
+  es: () => import('./locales/es').then((m) => ({ messages: m.es, errors: m.errorsEs })),
+};
+const loading = new Map<Language, Promise<void>>();
 const STORAGE_KEY = 'language';
 const CHANGE_EVENT = 'app-language';
 
 let current: Language = 'en';
+
+/** Loads a language's text, once; a failed load can be tried again. */
+export function loadLanguage(language: Language): Promise<void> {
+  if (catalogs[language] || language === 'en') return Promise.resolve();
+  let pending = loading.get(language);
+  if (!pending) {
+    pending = loaders[language]().then(
+      (catalog) => {
+        catalogs[language] = catalog;
+      },
+      (err: unknown) => {
+        loading.delete(language);
+        throw err;
+      },
+    );
+    loading.set(language, pending);
+  }
+  return pending;
+}
 
 export function toLanguage(value: string | null | undefined): Language | null {
   const code = (value ?? '').split('-')[0]?.toLowerCase() ?? '';
@@ -48,6 +79,7 @@ export function chooseLanguage(installationLocale?: string | null): Language {
   );
 }
 
+/** Sets the language of the interface; its text must be loaded already (loadLanguage), else English shows. */
 export function setLanguage(language: Language) {
   current = language;
   document.documentElement.lang = language;
@@ -57,8 +89,17 @@ export function currentLanguage(): Language {
   return current;
 }
 
-/** Changes the language, remembers it in this browser and tells the app to draw again. */
-export function pickLanguage(language: Language) {
+/**
+ * Changes the language once its text is loaded, remembers it in this browser
+ * and tells the app to draw again. If the text cannot be loaded (offline), the
+ * language stays as it was.
+ */
+export async function pickLanguage(language: Language): Promise<void> {
+  try {
+    await loadLanguage(language);
+  } catch {
+    return;
+  }
   try {
     localStorage.setItem(STORAGE_KEY, language);
   } catch {
@@ -82,7 +123,8 @@ const lookup = (catalog: Record<string, string>, key: string): string | undefine
 
 /** A message in the interface language; the English one if that language lacks it, else the key itself. */
 export function t(key: MessageKey, vars: Record<string, string | number> = {}): string {
-  return fill(lookup(catalogs[current], key) ?? lookup(en, key) ?? String(key), vars);
+  const messages = catalogs[current]?.messages;
+  return fill((messages && lookup(messages, key)) ?? lookup(en, key) ?? String(key), vars);
 }
 
 /** The singular or the plural message for a count, by the language's rules; {n} is the count. */
@@ -92,7 +134,7 @@ export function plural(n: number, one: MessageKey, other: MessageKey, vars: Reco
 
 /** A server error in the interface language, when there is a translation for its code. */
 export function translateError(message: string, code?: string, params?: Record<string, unknown>): string {
-  const catalog = errorCatalogs[current];
+  const catalog = catalogs[current]?.errors;
   const template = code && catalog ? lookup(catalog, code) : undefined;
   return template ? fill(template, params ?? {}) : message;
 }

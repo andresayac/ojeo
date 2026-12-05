@@ -98,6 +98,22 @@ function encodingFor(accept: string | undefined): 'br' | 'gzip' | null {
   return null;
 }
 
+/** A body and its compressed forms, each made the first time it is asked for. */
+interface Encodable {
+  raw: Buffer;
+  br?: Promise<Buffer>;
+  gzip?: Promise<Buffer>;
+}
+
+function encoded(item: Encodable, encoding: 'br' | 'gzip'): Promise<Buffer> {
+  if (encoding === 'br') {
+    return (item.br ??= brotli(item.raw, { params: { [zlib.BROTLI_PARAM_QUALITY]: 9, [zlib.BROTLI_PARAM_SIZE_HINT]: item.raw.length } }));
+  }
+  return (item.gzip ??= gzipAsync(item.raw, { level: 9 }));
+}
+
+const bytes = (b: Buffer) => new Uint8Array(b.buffer, b.byteOffset, b.byteLength);
+
 /** Serves a file inside `root`; anything that escapes it is a 404. */
 async function sendFile(c: Context, root: string, relative: string, headers: Record<string, string> = {}): Promise<Response | null> {
   const base = resolve(root);
@@ -116,17 +132,32 @@ async function sendFile(c: Context, root: string, relative: string, headers: Rec
   // The browser already has this version: nothing to send.
   const known = c.req.header('if-none-match');
   if (known && known.split(',').some((t) => t.trim() === cached.etag)) return new Response(null, { status: 304, headers: common });
-  let body = cached.raw;
   const encoding = COMPRESSIBLE.has(ext) && cached.raw.length > 1024 ? encodingFor(c.req.header('accept-encoding')) : null;
-  if (encoding === 'br') {
-    cached.br ??= brotli(cached.raw, { params: { [zlib.BROTLI_PARAM_QUALITY]: 9, [zlib.BROTLI_PARAM_SIZE_HINT]: cached.raw.length } });
-    body = await cached.br;
-  } else if (encoding === 'gzip') {
-    cached.gzip ??= gzipAsync(cached.raw, { level: 9 });
-    body = await cached.gzip;
-  }
+  const body = encoding ? await encoded(cached, encoding) : cached.raw;
   if (encoding) common['content-encoding'] = encoding;
-  return new Response(new Uint8Array(body.buffer, body.byteOffset, body.byteLength), { headers: common });
+  return new Response(bytes(body), { headers: common });
+}
+
+/**
+ * The frame's page, compressed, per distinct text. It is made on each request
+ * but only changes with the plugins asked for and the hashes of the files it
+ * names, so the same few pages come back again and again.
+ */
+const framePages = new Map<string, Encodable>();
+const FRAME_PAGES_KEPT = 32;
+
+async function sendFramePage(c: Context, html: string, headers: Record<string, string>): Promise<Response> {
+  const common = { 'content-type': 'text/html; charset=utf-8', vary: 'accept-encoding', ...headers };
+  const encoding = encodingFor(c.req.header('accept-encoding'));
+  if (!encoding) return new Response(html, { headers: common });
+  let page = framePages.get(html);
+  if (!page) {
+    // The oldest goes first: a new build or a plugin edited leaves old pages that nobody asks for again.
+    if (framePages.size >= FRAME_PAGES_KEPT) framePages.delete(framePages.keys().next().value!);
+    page = { raw: Buffer.from(html, 'utf8') };
+    framePages.set(html, page);
+  }
+  return new Response(bytes(await encoded(page, encoding)), { headers: { ...common, 'content-encoding': encoding } });
 }
 
 // Files the dashboard frame loads. The frame runs in an opaque origin, so
@@ -387,7 +418,7 @@ export function staticRoutes(app: Hono, plugins: PluginRegistry) {
 </head>
 <body></body>
 </html>`;
-    return c.html(html, 200, {
+    return sendFramePage(c, html, {
       'content-security-policy': csp,
       'x-content-type-options': 'nosniff',
       'referrer-policy': 'no-referrer',
