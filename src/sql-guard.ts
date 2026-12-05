@@ -12,7 +12,7 @@ import { UserError } from './errors.js';
  * round. Where the text could be read two ways, the query is refused.
  */
 
-export type SqlDialect = 'clickhouse' | 'duckdb';
+export type SqlDialect = 'clickhouse' | 'duckdb' | 'postgres' | 'mysql';
 
 const ALLOWED_START = new Set(['SELECT', 'WITH', 'SHOW', 'DESCRIBE', 'DESC', 'EXPLAIN', 'EXISTS']);
 
@@ -192,10 +192,14 @@ function unquote(raw: string, quote: string, backslash: boolean): string {
  * The tokens of a query, without comments and spaces. ClickHouse's rules:
  * comments --, # and // to the end of the line, /* nested *\/; strings in
  * '…' (with \ escapes), ‘…’ and $tag$…$tag$; names in `…`, "…" and “…”.
- * DuckDB's: comments -- and /* *\/; strings '…' and $tag$…$tag$; names "…".
+ * DuckDB's and PostgreSQL's: comments -- and /* nested *\/; strings '…'
+ * (backslashes as written, except in E'…') and $tag$…$tag$; names "…".
+ * MySQL's: comments -- followed by a space, # and /* *\/ that do not nest;
+ * strings '…' and "…" with \ escapes; names `…`.
  */
 function lex(sql: string, dialect: SqlDialect): Token[] {
   const ch = dialect === 'clickhouse';
+  const my = dialect === 'mysql';
   const tokens: Token[] = [];
   const n = sql.length;
   const heredocs = new Heredocs(sql);
@@ -213,7 +217,11 @@ function lex(sql: string, dialect: SqlDialect): Token[] {
       i += 1;
       continue;
     }
-    if ((c === '-' && d === '-') || (ch && c === '#') || (ch && c === '/' && d === '/')) {
+    // MySQL reads -- as a comment only before a space or a control character; "--1" is minus minus one.
+    if (my && c === '-' && d === '-' && i + 2 < n && !/[\s\u0000-\u001f]/.test(sql[i + 2]!)) {
+      throw refuse('Write a space after -- to start a comment, or use /* … */.');
+    }
+    if ((c === '-' && d === '-') || ((ch || my) && c === '#') || (ch && c === '/' && d === '/')) {
       let j = sql.indexOf('\n', i);
       if (j < 0) j = n;
       const cr = sql.slice(i, j).indexOf('\r');
@@ -224,6 +232,17 @@ function lex(sql: string, dialect: SqlDialect): Token[] {
       continue;
     }
     if (c === '/' && d === '*') {
+      // MySQL runs what is inside /*! … */ (and /*M! … */ on MariaDB): it is code, not a comment.
+      if (my && (sql[i + 2] === '!' || (sql[i + 2] === 'M' && sql[i + 3] === '!'))) {
+        throw refuse('Comments that MySQL runs as code (/*! … */) are not allowed. Write the SQL itself.');
+      }
+      if (my) {
+        // MySQL's comments do not nest: the first */ ends them.
+        const close = sql.indexOf('*/', i + 2);
+        if (close < 0) throw refuse('A /* comment in the SQL is not closed with */.');
+        i = close + 2;
+        continue;
+      }
       let depth = 1;
       let j = i + 2;
       while (j < n && depth > 0) {
@@ -239,13 +258,20 @@ function lex(sql: string, dialect: SqlDialect): Token[] {
       i = j;
       continue;
     }
-    if (c === "'") {
-      // DuckDB reads backslashes literally, except in E'…' strings.
+    if (c === "'" || (my && c === '"')) {
+      // DuckDB and PostgreSQL read backslashes literally, except in E'…' strings; MySQL escapes with them.
       const prev = tokens.at(-1);
-      const escapes = ch || (prev?.end === i && prev.kind === 'word' && prev.value.toUpperCase() === 'E');
-      const j = quotedEnd(sql, i, "'", escapes);
-      if (j < 0) throw refuse('A string in the SQL is not closed: a quote (\') is missing.');
-      push('string', j, unquote(sql.slice(i, j), "'", escapes));
+      const escapes = ch || my || (prev?.end === i && prev.kind === 'word' && prev.value.toUpperCase() === 'E');
+      const j = quotedEnd(sql, i, c, escapes);
+      if (j < 0) throw refuse(`A string in the SQL is not closed: a quote (${c}) is missing.`);
+      push('string', j, unquote(sql.slice(i, j), c, escapes));
+      continue;
+    }
+    if (my && c === '`') {
+      // MySQL's quoted names take no backslash escapes; a doubled ` is one.
+      const j = quotedEnd(sql, i, c, false);
+      if (j < 0) throw refuse('A name in the SQL is not closed: a ` is missing.');
+      push('ident', j, unquote(sql.slice(i, j), c, false));
       continue;
     }
     if (c === '"' || (ch && c === '`')) {
@@ -269,7 +295,8 @@ function lex(sql: string, dialect: SqlDialect): Token[] {
       continue;
     }
     if (c === '$') {
-      const j = heredocs.end(i);
+      // MySQL has no $tag$ strings: $name is a name there.
+      const j = my ? -1 : heredocs.end(i);
       if (j >= 0) {
         const tag = sql.indexOf('$', i + 1) - i + 1;
         push('string', j, sql.slice(i + tag, j - tag));
@@ -456,10 +483,10 @@ function notTeamDatabase(db: string, databases: readonly string[]): UserError {
 }
 
 /** A table named database.table: the database must be one of the team's, or a system table that only makes rows. */
-function checkTable(db: string, table: string, databases: readonly string[]): void {
+function checkTable(db: string, table: string, databases: readonly string[], rules: Rules = CLICKHOUSE_RULES): void {
   const lower = db.toLowerCase();
-  if (SYSTEM_DATABASES.has(lower)) {
-    if (lower === 'system' && SYSTEM_TABLES.has(table)) return;
+  if (rules.systemDatabases.has(lower)) {
+    if (lower === 'system' && rules.systemTables.has(table)) return;
     throw refuse(`Reading ${db}.${table} is not allowed. Use the list_tables and describe_table tools to explore the schema.`);
   }
   if (!databases.includes(db)) throw notTeamDatabase(db, databases);
@@ -511,30 +538,140 @@ const NOT_ALIAS = new Set([
   'SEMI', 'SETTINGS', 'UNION', 'USING', 'WHERE', 'WINDOW', 'QUALIFY', 'WITH', 'INTERSECT', 'EXCEPT', 'PASTE', 'LOCAL', 'NATURAL', 'OUTER',
 ]);
 
+/**
+ * What the table check knows of a database's language: how a statement may
+ * start, which databases are its catalog, which table functions only make
+ * rows, which functions reach outside the connection, and the words around
+ * tables. ClickHouse's are the ones the check was written for.
+ */
+interface Rules {
+  start: ReadonlySet<string>;
+  /** The statements allowed, for the message that refuses another. */
+  startList: string;
+  systemDatabases: ReadonlySet<string>;
+  /** Tables of the system database that only make rows (ClickHouse's system.one). */
+  systemTables: ReadonlySet<string>;
+  tableFunctions: ReadonlySet<string>;
+  tableFunctionList: string;
+  externalFn: RegExp;
+  /** Functions whose first argument names a dictionary or a table (ClickHouse's dictGet). */
+  namedObjectFn: RegExp | null;
+  notAlias: ReadonlySet<string>;
+  endOfTables: ReadonlySet<string>;
+  /** Words written before a table without being one: PostgreSQL's LATERAL and ONLY. */
+  beforeTable: ReadonlySet<string>;
+  /** Words that join tables as JOIN does: MySQL's STRAIGHT_JOIN. */
+  joins: ReadonlySet<string>;
+  /** ClickHouse's SHOW, DESCRIBE, EXISTS and EXPLAIN, and its SETTINGS clause. */
+  clickhouse: boolean;
+  /** Unqualified table names with this beginning are the catalog's (PostgreSQL's pg_ views reached through the search path). */
+  catalogPrefix?: string;
+  /** A function named database.function must be in one of these databases, or the team's. */
+  functionSchemas?: ReadonlySet<string>;
+}
+
+const CLICKHOUSE_RULES: Rules = {
+  start: ALLOWED_START,
+  startList: 'SELECT, WITH, SHOW, DESCRIBE, EXPLAIN',
+  systemDatabases: SYSTEM_DATABASES,
+  systemTables: SYSTEM_TABLES,
+  tableFunctions: TABLE_FUNCTIONS,
+  tableFunctionList: 'numbers, zeros, generateSeries, values, view',
+  externalFn: EXTERNAL_FN,
+  namedObjectFn: NAMED_OBJECT_FN,
+  notAlias: NOT_ALIAS,
+  endOfTables: END_OF_TABLES,
+  beforeTable: new Set(),
+  joins: new Set(['JOIN']),
+  clickhouse: true,
+};
+
+/** Words that never alias a table without AS in PostgreSQL and MySQL. */
+const SQL_NOT_ALIAS = new Set([
+  'ALL', 'AS', 'CROSS', 'EXCEPT', 'FETCH', 'FOR', 'FORCE', 'FROM', 'FULL', 'GROUP', 'HAVING', 'IGNORE', 'INNER', 'INTERSECT', 'INTO', 'JOIN',
+  'LATERAL', 'LEFT', 'LIMIT', 'LOCK', 'NATURAL', 'NOT', 'OFFSET', 'ON', 'ORDER', 'OUTER', 'PARTITION', 'RETURNING', 'RIGHT', 'STRAIGHT_JOIN',
+  'TABLESAMPLE', 'UNION', 'USE', 'USING', 'WHERE', 'WINDOW', 'WITH',
+]);
+const SQL_END_OF_TABLES = new Set(['WHERE', 'GROUP', 'ORDER', 'HAVING', 'LIMIT', 'OFFSET', 'UNION', 'EXCEPT', 'INTERSECT', 'WINDOW', 'FETCH', 'FOR', 'INTO', 'QUALIFY', 'LOCK']);
+
+/**
+ * PostgreSQL: one SELECT, WITH or VALUES, tables in the team's schemas (and
+ * the catalog never), set-returning functions that work on values, and none
+ * of the functions that read files, other servers or run SQL written in a
+ * string (query_to_xml), or change settings.
+ */
+const POSTGRES_RULES: Rules = {
+  start: new Set(['SELECT', 'WITH', 'VALUES']),
+  startList: 'SELECT, WITH, VALUES',
+  systemDatabases: new Set(['pg_catalog', 'information_schema', 'pg_toast']),
+  systemTables: new Set(),
+  tableFunctions: new Set([
+    'generate_series', 'generate_subscripts', 'unnest', 'regexp_matches', 'regexp_split_to_table', 'string_to_table',
+    'json_each', 'json_each_text', 'jsonb_each', 'jsonb_each_text', 'json_array_elements', 'json_array_elements_text',
+    'jsonb_array_elements', 'jsonb_array_elements_text', 'json_to_record', 'json_to_recordset', 'jsonb_to_record', 'jsonb_to_recordset',
+    'json_object_keys', 'jsonb_object_keys', 'jsonb_path_query',
+  ]),
+  tableFunctionList: 'generate_series, unnest, regexp_split_to_table, json(b)_each, json(b)_array_elements, json(b)_to_recordset',
+  externalFn:
+    /^(dblink\w*|pg_read_\w+|pg_ls_\w+|pg_stat_file|pg_file_\w+|pg_logdir_ls|lo_\w+|set_config|query_to_xml\w*|table_to_xml\w*|schema_to_xml\w*|database_to_xml\w*|cursor_to_xml\w*|pg_terminate_backend|pg_cancel_backend|pg_reload_conf|pg_rotate_logfile|pg_switch_wal|pg_promote|pg_import_system_collations|pg_create_\w+|pg_drop_\w+|pg_replication_\w+|txid_current|pg_current_xact_id|nextval|setval)$/,
+  namedObjectFn: null,
+  notAlias: SQL_NOT_ALIAS,
+  endOfTables: SQL_END_OF_TABLES,
+  beforeTable: new Set(['LATERAL', 'ONLY']),
+  joins: new Set(['JOIN']),
+  clickhouse: false,
+  catalogPrefix: 'pg_',
+  functionSchemas: new Set(['pg_catalog']),
+};
+
+/**
+ * MySQL and MariaDB: one SELECT or WITH, tables in the team's databases (the
+ * catalogs never), JSON_TABLE as the only table function, no LOAD_FILE, and
+ * functions of the team's databases only.
+ */
+const MYSQL_RULES: Rules = {
+  start: new Set(['SELECT', 'WITH']),
+  startList: 'SELECT, WITH',
+  systemDatabases: new Set(['information_schema', 'mysql', 'performance_schema', 'sys']),
+  systemTables: new Set(),
+  tableFunctions: new Set(['json_table']),
+  tableFunctionList: 'JSON_TABLE',
+  externalFn: /^(load_file|sys_exec|sys_eval|sys_get|sys_set|lib_mysqludf_\w+|get_lock|release_lock|release_all_locks|is_used_lock|is_free_lock|master_pos_wait|source_pos_wait)$/,
+  namedObjectFn: null,
+  notAlias: SQL_NOT_ALIAS,
+  endOfTables: SQL_END_OF_TABLES,
+  beforeTable: new Set(['LATERAL']),
+  joins: new Set(['JOIN', 'STRAIGHT_JOIN']),
+  clickhouse: false,
+  functionSchemas: new Set(),
+};
+
 class ClickHouseCheck {
   readonly #t: Token[];
   readonly #databases: readonly string[];
+  readonly #r: Rules;
   readonly #tablePositions = new Set<number>();
   /** Opening parentheses that belong to a table. */
   readonly #tableParens = new Set<number>();
   /** "IN x.y": a table, unless x names a table of the query in scope (then y is its column). */
   readonly #inNames: { db: string; table: string; frame: Frame }[] = [];
 
-  constructor(tokens: Token[], databases: readonly string[]) {
+  constructor(tokens: Token[], databases: readonly string[], rules: Rules = CLICKHOUSE_RULES) {
     this.#t = tokens;
     this.#databases = databases;
+    this.#r = rules;
   }
 
   run(): void {
     this.#statement();
     this.#walk();
     for (const { db, table, frame } of this.#inNames) {
-      if (!SYSTEM_DATABASES.has(db.toLowerCase()) && !this.#databases.includes(db)) {
+      if (!this.#r.systemDatabases.has(db.toLowerCase()) && !this.#databases.includes(db)) {
         let scope: Frame | undefined = frame;
         while (scope && !scope.aliases.has(db)) scope = scope.parent;
         if (scope) continue;
       }
-      checkTable(db, table, this.#databases);
+      checkTable(db, table, this.#databases, this.#r);
     }
   }
 
@@ -543,7 +680,7 @@ class ClickHouseCheck {
     if (!frame) return;
     const t = this.#t;
     const a = isWord(t[k], 'AS') ? t[k + 1] : t[k];
-    if (a && (a.kind === 'ident' || (a.kind === 'word' && (isWord(t[k], 'AS') || !NOT_ALIAS.has(upper(a)))))) frame.aliases.add(a.value);
+    if (a && (a.kind === 'ident' || (a.kind === 'word' && (isWord(t[k], 'AS') || !this.#r.notAlias.has(upper(a)))))) frame.aliases.add(a.value);
   }
 
   #mustBeTeamDatabase(t: Token | undefined): void {
@@ -551,7 +688,7 @@ class ClickHouseCheck {
     if (t.kind === 'param') throw refuse('A database cannot come from a parameter. Write its name in the SQL.');
     if (!isName(t)) return;
     const db = t.value;
-    if (SYSTEM_DATABASES.has(db.toLowerCase())) throw refuse(`Reading ${db} is not allowed. Use the list_tables and describe_table tools to explore the schema.`);
+    if (this.#r.systemDatabases.has(db.toLowerCase())) throw refuse(`Reading ${db} is not allowed. Use the list_tables and describe_table tools to explore the schema.`);
     if (!this.#databases.includes(db)) throw notTeamDatabase(db, this.#databases);
   }
 
@@ -562,12 +699,10 @@ class ClickHouseCheck {
     while (isSymbol(t[s], '(')) s += 1;
     const first = t[s];
     const word = upper(first);
-    if (!ALLOWED_START.has(word)) {
-      throw refuse(
-        `Only read queries are allowed (SELECT, WITH, SHOW, DESCRIBE, EXPLAIN). This one starts with "${first?.text.slice(0, 20) ?? ''}".`,
-      );
+    if (!this.#r.start.has(word)) {
+      throw refuse(`Only read queries are allowed (${this.#r.startList}). This one starts with "${first?.text.slice(0, 20) ?? ''}".`);
     }
-    this.#statementAt(s);
+    if (this.#r.clickhouse) this.#statementAt(s);
   }
 
   #statementAt(s: number): void {
@@ -667,11 +802,15 @@ class ClickHouseCheck {
     if (tok.kind === 'string') throw refuse(`Name a table, not a string: ${tok.text.slice(0, 60)} cannot be read as a table.`);
     if (!isName(tok)) return j;
     if (tok.kind === 'word' && ['SELECT', 'WITH'].includes(upper(tok))) return j;
+    // LATERAL (SELECT …), ONLY t: the table comes after the word.
+    if (tok.kind === 'word' && this.#r.beforeTable.has(upper(tok)) && t[j + 1] && !isSymbol(t[j + 1], '.') && !isSymbol(t[j + 1], ',')) {
+      return this.#tableAt(j + 1, frame);
+    }
     if (isSymbol(t[j + 1], '(')) {
       const fn = tok.value.toLowerCase();
-      if (!TABLE_FUNCTIONS.has(fn)) {
+      if (!this.#r.tableFunctions.has(fn)) {
         throw refuse(
-          `The table function ${tok.value}() is not allowed: queries may only read the databases of this connection. Table functions that only make rows are allowed: numbers, zeros, generateSeries, values, view.`,
+          `The table function ${tok.value}() is not allowed: queries may only read the databases of this connection. Table functions that only make rows are allowed: ${this.#r.tableFunctionList}.`,
         );
       }
       this.#tableParens.add(j + 1);
@@ -688,7 +827,12 @@ class ClickHouseCheck {
     }
     if (isSymbol(t[k], '(')) throw refuse(`${parts.join('.')}(…) cannot be read as a table: table functions are written without a database.`);
     if (parts.length > 2) throw refuse(`${parts.join('.')} is not a table name: write tables as table or database.table.`);
-    if (parts.length === 2) checkTable(parts[0]!, parts[1]!, this.#databases);
+    if (parts.length === 2) checkTable(parts[0]!, parts[1]!, this.#databases, this.#r);
+    // PostgreSQL finds its catalog's views (pg_user, pg_stat_activity…) without a schema.
+    const prefix = this.#r.catalogPrefix;
+    if (parts.length === 1 && prefix && parts[0]!.toLowerCase().startsWith(prefix)) {
+      throw refuse(`Reading ${parts[0]} is not allowed: it belongs to the database's catalog. Use the list_tables and describe_table tools to explore the schema.`);
+    }
     frame?.aliases.add(parts.at(-1)!);
     this.#alias(k, frame);
     return k;
@@ -731,9 +875,14 @@ class ClickHouseCheck {
       if (tok.kind === 'word' && !isSymbol(prev, '.') && !isWord(prev, 'AS')) {
         const w = upper(tok);
         // SAMPLE 1/10 OFFSET 1/2 belongs to the table before it: "FROM t SAMPLE 1/10 OFFSET 1/2, db.x" goes on listing tables.
-        if (w === 'SAMPLE' && frame.tables) frame.sampled = true;
+        if (this.#r.clickhouse && w === 'SAMPLE' && frame.tables) frame.sampled = true;
         else if (w === 'OFFSET' && frame.sampled) frame.sampled = false;
-        else if (END_OF_TABLES.has(w)) frame.tables = false;
+        else if (this.#r.endOfTables.has(w)) frame.tables = false;
+        // MySQL's STRAIGHT_JOIN joins tables as JOIN does; "SELECT STRAIGHT_JOIN …" is a hint, not a join.
+        if (w !== 'JOIN' && this.#r.joins.has(w) && !isWord(prev, 'SELECT')) {
+          frame.tables = true;
+          this.#tablePositions.add(i + 1);
+        }
         switch (w) {
           case 'FROM': {
             const distinct = isWord(prev, 'DISTINCT') && (isWord(t[i - 2], 'IS') || (isWord(t[i - 2], 'NOT') && isWord(t[i - 3], 'IS')));
@@ -748,7 +897,7 @@ class ClickHouseCheck {
             break;
           }
           case 'JOIN':
-            if (isWord(prev, 'ARRAY')) {
+            if (this.#r.clickhouse && isWord(prev, 'ARRAY')) {
               // ARRAY JOIN takes columns, not tables.
               frame.tables = false;
             } else {
@@ -761,12 +910,14 @@ class ClickHouseCheck {
             break;
           case 'SETTINGS':
             // The clause is SETTINGS name = value; a column named settings is not followed by "name =".
-            if (isName(t[i + 1]) && (isSymbol(t[i + 2], '=') || isSymbol(t[i + 2], '=='))) {
+            if (this.#r.clickhouse && isName(t[i + 1]) && (isSymbol(t[i + 2], '=') || isSymbol(t[i + 2], '=='))) {
               throw refuse('The SETTINGS clause is not allowed: limits and settings belong to the connection. Remove it and try again.');
             }
             break;
           case 'INTO':
             if (isWord(t[i + 1], 'OUTFILE')) throw refuse('INTO OUTFILE is not allowed: results are returned to you, not written to files.');
+            // SELECT … INTO makes a table (PostgreSQL) or writes to variables and files (MySQL).
+            if (!this.#r.clickhouse) throw refuse('SELECT … INTO is not allowed: results are returned to you, never stored.');
             break;
           case 'IN': {
             // The right side of IN is a list, a subquery or a table: "IN db.t" and "IN (db.t)" read a table.
@@ -787,10 +938,19 @@ class ClickHouseCheck {
 
       if (isName(tok)) {
         // system.x and information_schema.x anywhere: as a table, after IN, in a function.
-        if (!isSymbol(prev, '.') && SYSTEM_DATABASES.has(tok.value.toLowerCase()) && isSymbol(t[i + 1], '.') && isName(t[i + 2])) {
-          checkTable(tok.value, t[i + 2]!.value, this.#databases);
+        if (!isSymbol(prev, '.') && this.#r.systemDatabases.has(tok.value.toLowerCase()) && isSymbol(t[i + 1], '.') && isName(t[i + 2])) {
+          // pg_catalog.now() is a built-in function, not a table of the catalog.
+          const builtIn = isSymbol(t[i + 3], '(') && this.#r.functionSchemas?.has(tok.value.toLowerCase());
+          if (!builtIn) checkTable(tok.value, t[i + 2]!.value, this.#databases, this.#r);
         }
         if (isSymbol(t[i + 1], '(') && !isSymbol(prev, '.')) this.#functionCall(i);
+        // schema.function(…): a function of another schema could read what the team cannot.
+        const schemas = this.#r.functionSchemas;
+        if (schemas && !isSymbol(prev, '.') && isSymbol(t[i + 1], '.') && isName(t[i + 2]) && isSymbol(t[i + 3], '(')) {
+          if (!schemas.has(tok.value.toLowerCase()) && !this.#databases.includes(tok.value)) {
+            throw refuse(`The function ${tok.value}.${t[i + 2]!.value}() is not allowed: only functions of this team's ${this.#databases.length === 1 ? 'schema' : 'schemas'} and built-in functions can be called.`);
+          }
+        }
       }
     }
   }
@@ -800,10 +960,10 @@ class ClickHouseCheck {
     const t = this.#t;
     const fn = t[i]!.value;
     const lower = fn.toLowerCase();
-    if (EXTERNAL_FN.test(lower)) {
+    if (this.#r.externalFn.test(lower)) {
       throw refuse(`The function ${fn}() is not allowed: queries may only read the databases of this connection.`);
     }
-    if (!NAMED_OBJECT_FN.test(lower)) return;
+    if (!this.#r.namedObjectFn?.test(lower)) return;
     // The first argument: everything up to the first comma or the closing parenthesis.
     // A name is at most three tokens: a longer argument is an expression, refused below.
     const arg: Token[] = [];
@@ -823,7 +983,7 @@ class ClickHouseCheck {
     if (!parts) {
       throw refuse(`${fn}() must name its ${lower.startsWith('dict') ? 'dictionary' : 'table'} directly, as 'name' or 'database.name', not with an expression or a parameter.`);
     }
-    if (parts.length === 2) checkTable(parts[0]!, parts[1]!, this.#databases);
+    if (parts.length === 2) checkTable(parts[0]!, parts[1]!, this.#databases, this.#r);
   }
 }
 
@@ -851,6 +1011,89 @@ export function checkFileSql(sql: string): string {
     throw refuse(`Only read queries are allowed on imported files (SELECT, WITH or FROM). This one starts with "${tokens[s]?.text.slice(0, 20) ?? ''}".`);
   }
   return text;
+}
+
+/**
+ * What a read in PostgreSQL or MySQL must not hold even inside it: a change in
+ * a WITH or a subquery (WITH d AS (DELETE …)), or a read that locks rows
+ * (FOR UPDATE, FOR SHARE, LOCK IN SHARE MODE). The read-only transaction the
+ * connector opens refuses them too.
+ */
+function onlyReads(tokens: Token[]): void {
+  for (let i = 0; i < tokens.length; i++) {
+    const t = tokens[i]!;
+    if (isSymbol(t, '(') && isWord(tokens[i + 1], 'INSERT', 'UPDATE', 'DELETE', 'MERGE', 'TRUNCATE', 'CALL', 'DO', 'COPY')) {
+      throw refuse(`Only read queries are allowed: ${upper(tokens[i + 1])} cannot run inside a query.`);
+    }
+    if (isWord(t, 'FOR') && (isWord(tokens[i + 1], 'UPDATE', 'SHARE') || (isWord(tokens[i + 1], 'NO', 'KEY') && isWord(tokens[i + 2], 'KEY', 'UPDATE', 'SHARE')))) {
+      throw refuse('Reads that lock rows (FOR UPDATE, FOR SHARE) are not allowed.');
+    }
+    if (isWord(t, 'LOCK') && isWord(tokens[i + 1], 'IN') && isWord(tokens[i + 2], 'SHARE')) {
+      throw refuse('Reads that lock rows (LOCK IN SHARE MODE) are not allowed.');
+    }
+  }
+}
+
+/**
+ * A query for a PostgreSQL connection: one SELECT, WITH or VALUES that reads
+ * tables of the team's schemas only (`schemas`), with {name:Type} parameters
+ * that carry values. The connector checks again how the server planned it
+ * (checkPostgresPlan) and runs it in a read-only transaction.
+ */
+export function checkPostgresSql(sql: string, schemas: readonly string[]): string {
+  const { text, tokens } = prepare(sql, 'postgres');
+  const collapsed = collapseParams(text, tokens, true);
+  new ClickHouseCheck(collapsed, schemas, POSTGRES_RULES).run();
+  onlyReads(collapsed);
+  return text;
+}
+
+/**
+ * A query for a MySQL or MariaDB connection: one SELECT or WITH that reads
+ * tables of the team's databases only, with {name:Type} parameters that carry
+ * values. The connector runs it in a read-only transaction.
+ */
+export function checkMysqlSql(sql: string, databases: readonly string[]): string {
+  const { text, tokens } = prepare(sql, 'mysql');
+  const collapsed = collapseParams(text, tokens, true);
+  new ClickHouseCheck(collapsed, databases, MYSQL_RULES).run();
+  onlyReads(collapsed);
+  return text;
+}
+
+/**
+ * Checks the plan PostgreSQL made for a query (EXPLAIN (VERBOSE, FORMAT JSON),
+ * which names the schema of every table and function it reads): every table
+ * in one of the team's schemas, never the catalog, and functions read as
+ * tables only from the team's schemas or the built-in ones. It sees the query
+ * as the server does, views and search path included.
+ */
+export function checkPostgresPlan(plan: unknown, schemas: readonly string[]): void {
+  const seen = new Set<unknown>();
+  const visit = (node: unknown): void => {
+    if (!node || typeof node !== 'object' || seen.has(node)) return;
+    seen.add(node);
+    if (Array.isArray(node)) {
+      node.forEach(visit);
+      return;
+    }
+    const n = node as Record<string, unknown>;
+    const schema = typeof n['Schema'] === 'string' ? n['Schema'] : undefined;
+    const relation = typeof n['Relation Name'] === 'string' ? n['Relation Name'] : undefined;
+    const fn = typeof n['Function Name'] === 'string' ? n['Function Name'] : undefined;
+    if (relation) {
+      if (!schema) throw refuse(`The plan reads ${relation} without saying its schema: the query cannot be checked.`);
+      if (POSTGRES_RULES.systemDatabases.has(schema.toLowerCase())) {
+        throw refuse(`Reading ${schema}.${relation} is not allowed. Use the list_tables and describe_table tools to explore the schema.`);
+      }
+      if (!schemas.includes(schema)) throw notTeamDatabase(schema, schemas);
+    }
+    if (fn && schema && schema !== 'pg_catalog' && !schemas.includes(schema)) {
+      throw refuse(`The function ${schema}.${fn}() is not allowed: only functions of this team's schemas and built-in functions can be read as tables.`);
+    }
+    for (const value of Object.values(n)) if (value && typeof value === 'object') visit(value);
+  };
+  visit(plan);
 }
 
 // ---------------------------------------------------------------- the parsed query

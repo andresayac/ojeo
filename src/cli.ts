@@ -6,6 +6,8 @@ import { openRuntime, type Runtime } from './runtime.js';
 import {
   addAreaMember,
   CONNECTION_DEFAULTS,
+  connectionKind,
+  connectionUrl,
   createArea,
   createConnection,
   createOrganization,
@@ -25,6 +27,11 @@ import {
   type Role,
 } from './admin.js';
 import { createClickHouseConnector } from './connectors/clickhouse.js';
+import { createMysqlConnector } from './connectors/mysql.js';
+import { createPostgresConnector } from './connectors/postgres.js';
+
+/** A throwaway connector per kind of database, to check a credential before saving it. */
+const PROBES = { clickhouse: createClickHouseConnector, postgres: createPostgresConnector, mysql: createMysqlConnector };
 import { addOrganizationAdmin, createPasswordReset, listPeopleAdmins, removeOrganizationAdmin, setInstallationAdmin } from './access.js';
 
 const HELP = `Dashboard platform administration
@@ -48,7 +55,7 @@ Usage: npm run cli -- <command> [options]
   area add --team <org/team> --area <id> --email <email>
   token create --team <org/team> --email <email> [--name <text>]
   token revoke --prefix <pt_...>
-  connection create --team <org/team> --name <id> --url <http://host:8123> --user <user>
+  connection create --team <org/team> --name <id> --url <http://host:8123 | postgres://host:5432/db | mysql://host:3306> --user <user>
                     [--databases <db1,db2>] [--timeout <seconds>] [--rows <n>]
                     Asks for the password (or reads CONNECTION_PASSWORD).
   connection databases --team <org/team> --name <id> --databases <db1,db2>
@@ -270,7 +277,9 @@ async function run(rt: Runtime, command: string, action: string | undefined, fla
       const timeoutS = positiveInt(flags.timeout, 'timeout');
       const maxRows = positiveInt(flags.rows, 'rows');
       const password = process.env['CONNECTION_PASSWORD'] ?? (await askHidden(`Password for ${username}: `));
-      const probe = createClickHouseConnector(
+      // The kind of database comes from the address: http(s) for ClickHouse, postgres:// or mysql://.
+      const kind = connectionKind(connectionUrl(url));
+      const probe = PROBES[kind](
         { url, username, timeoutMs: 30_000, maxRows: CONNECTION_DEFAULTS.maxRows, maxConcurrent: 1 },
         password,
       );
@@ -286,7 +295,7 @@ async function run(rt: Runtime, command: string, action: string | undefined, fla
       await createConnection(rt.db, rt.box, {
         team,
         name,
-        kind: 'clickhouse',
+        kind,
         url,
         username,
         password,

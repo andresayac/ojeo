@@ -11,11 +11,33 @@ import { listGuides } from './guides.js';
 import { checkParamDefs, resolveParams, type ParamDef } from './params.js';
 import type { DatasetInfo } from './dashboards/validate.js';
 import { MemoryResults, type CachedResult, type ResultCache } from './results.js';
-import { checkFileSql, checkReadOnlySql } from './sql-guard.js';
+import { checkFileSql, checkMysqlSql, checkPostgresSql, checkReadOnlySql, type SqlDialect } from './sql-guard.js';
+
+/** The SQL dialect of a kind of connection: imported files are read with DuckDB. */
+export function dialectOf(kind: string): SqlDialect {
+  return kind === 'files' ? 'duckdb' : kind === 'postgres' ? 'postgres' : kind === 'mysql' ? 'mysql' : 'clickhouse';
+}
+
+/** How a connection's SQL is named to the assistant. */
+const DIALECT_NAMES: Record<SqlDialect, string> = {
+  clickhouse: 'ClickHouse',
+  duckdb: 'DuckDB (files the team imported)',
+  postgres: 'PostgreSQL',
+  mysql: 'MySQL',
+};
 
 /** The read-only checks of a connection's own SQL dialect. */
 function checkSqlFor(conn: { kind: string; databases: string[] }, sql: string): string {
-  return conn.kind === 'files' ? checkFileSql(sql) : checkReadOnlySql(sql, conn.databases);
+  switch (dialectOf(conn.kind)) {
+    case 'duckdb':
+      return checkFileSql(sql);
+    case 'postgres':
+      return checkPostgresSql(sql, conn.databases);
+    case 'mysql':
+      return checkMysqlSql(sql, conn.databases);
+    default:
+      return checkReadOnlySql(sql, conn.databases);
+  }
 }
 
 /**
@@ -344,7 +366,7 @@ export class Workspace {
         name: c.name,
         kind: c.kind,
         // Placeholders are {name:Type} in every dialect.
-        sql_dialect: c.kind === 'files' ? 'DuckDB (files the team imported)' : 'ClickHouse',
+        sql_dialect: DIALECT_NAMES[dialectOf(c.kind)],
         databases: c.databases,
         query_timeout_s: Math.round(c.settings.timeoutMs / 1000),
       })),
@@ -483,7 +505,7 @@ export class Workspace {
     const conn = await this.#connection(input.connection);
     const sql = checkSqlFor(conn, input.sql);
     const parameters = input.parameters ?? [];
-    checkParamDefs(sql, parameters, conn.kind === 'files' ? 'duckdb' : 'clickhouse');
+    checkParamDefs(sql, parameters, dialectOf(conn.kind));
     for (const p of parameters) {
       if (p.default === undefined && p.required !== false) {
         throw new UserError(

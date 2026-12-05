@@ -1,6 +1,7 @@
 import {
   addAreaMember,
   CONNECTION_DEFAULTS,
+  connectionKind,
   connectionUrl,
   createArea,
   createConnection,
@@ -95,11 +96,25 @@ export function connectionProblem(err: unknown): { code: string; text: string } 
   if (/ECONNREFUSED/i.test(message)) return { code: 'connection.refused', text: 'nothing answers at that address and port.' };
   if (/ENOTFOUND|EAI_AGAIN/i.test(message)) return { code: 'connection.unknown_host', text: 'the host name is not known.' };
   if (/ETIMEDOUT|timeout|timed out|EHOSTUNREACH|ENETUNREACH/i.test(message)) return { code: 'connection.timeout', text: 'the server did not answer in time.' };
-  if (/Authentication failed|password is incorrect|AUTHENTICATION_FAILED|REQUIRED_PASSWORD|\b516\b/i.test(message) || status === 401 || status === 403) {
+  const sqlCode = (err as { code?: unknown } | null)?.code;
+  // ClickHouse's 516, PostgreSQL's 28P01 and 28000, MySQL's 1045 (ER_ACCESS_DENIED_ERROR).
+  const refused =
+    /Authentication failed|password is incorrect|AUTHENTICATION_FAILED|REQUIRED_PASSWORD|\b516\b|password authentication failed|role .{1,100} does not exist|Access denied for user/i.test(message) ||
+    sqlCode === '28P01' ||
+    sqlCode === '28000' ||
+    sqlCode === 'ER_ACCESS_DENIED_ERROR';
+  // MySQL 8 checks the password over TLS only (caching_sha2_password): the address must ask for it.
+  if (/caching_sha2_password|serverPublicKey|allowPublicKeyRetrieval/.test(message)) {
+    return { code: 'connection.mysql_tls', text: 'the server checks passwords only over an encrypted connection: add ?ssl=true to the address.' };
+  }
+  if (refused || status === 401 || status === 403) {
     return { code: 'connection.rejected', text: 'the server refused the user or the password.' };
   }
   if (/self[- ]signed|certificate|SSL|TLS/i.test(message)) return { code: 'connection.tls', text: 'the secure connection could not be set up (check https and the certificate).' };
-  return { code: 'connection.failed', text: 'the server did not answer as a ClickHouse server does. Check the address and the port (8123 for http, 8443 for https).' };
+  return {
+    code: 'connection.failed',
+    text: 'the server did not answer as that kind of database does. Check the address and the port (8123 or 8443 for ClickHouse, 5432 for PostgreSQL, 3306 for MySQL).',
+  };
 }
 
 function list(value: unknown): string[] | undefined {
@@ -791,7 +806,7 @@ export function adminRoutes(app: ApiApp, services: PlatformServices, options: Ad
   /** Lists the databases a credential reaches, without saving anything. */
   const reachable = async (settings: { url: string; username: string }, password: string): Promise<string[]> => {
     const probe = pool.probe(
-      'clickhouse',
+      connectionKind(settings.url),
       { url: settings.url, username: settings.username, timeoutMs: 20_000, maxRows: CONNECTION_DEFAULTS.maxRows, maxConcurrent: 1 },
       password,
     );
@@ -871,7 +886,7 @@ export function adminRoutes(app: ApiApp, services: PlatformServices, options: Ad
       await createConnection(db, pool.box, {
         team: teamRef(team),
         name: str(b, 'name') ?? '',
-        kind: 'clickhouse',
+        kind: connectionKind(url),
         url,
         username,
         password,

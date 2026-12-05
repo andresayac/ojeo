@@ -241,6 +241,9 @@ export const en = {
   'team.conn.checking': 'Checking…',
   'team.conn.reaches': 'Databases the credential reaches: {n}. Choose the ones the team uses.',
   'team.conn.choose': 'Databases the team uses',
+  'team.conn.chooseSchemas': 'Schemas the team uses',
+  'team.conn.reachesSchemas': 'Schemas the credential reaches in this database: {n}. Choose the ones the team uses.',
+  'team.conn.urlHint': 'ClickHouse: http://host:8123 or https://host:8443 · PostgreSQL: postgres://host:5432/database · MySQL or MariaDB: mysql://host:3306. Add ?sslmode=require (PostgreSQL) or ?ssl=true (MySQL) for an encrypted connection.',
   'team.conn.extraWarn':
     'The credential also reaches {dbs}. The platform only uses the chosen databases, but real isolation depends on the credential.',
   'team.conn.timeout': 'Time limit per query (seconds)',
@@ -254,6 +257,7 @@ export const en = {
   'team.conn.testOk': 'It works and reaches every chosen database.',
   'team.conn.testMissing': 'It works, but no longer reaches: {dbs}.',
   'team.conn.editDatabases': 'Change databases',
+  'team.conn.editSchemas': 'Change schemas',
   'team.conn.editCredential': 'Change credential',
   'team.conn.credentialHint': 'The new credential is checked before saving: it must reach the databases the team uses.',
   'team.conn.inUse': 'Datasets use this connection ({n}), so it cannot be deleted.',

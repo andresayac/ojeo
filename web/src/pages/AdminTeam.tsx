@@ -9,6 +9,7 @@ import { Guides } from './AdminGuides';
 import { GuideReader } from './GuideReader';
 import { SHOW_PARAM, SHOW_UNMENTIONED } from '../guideReader';
 import { Datasets } from './AdminDatasets';
+import { CONNECTION_KIND_NAMES, connectionKind, type ConnectionKind } from '../../../src/shared/connection-kind';
 import { AuditLog } from './AdminAudit';
 
 const ROLES: Role[] = ['lead', 'editor', 'viewer'];
@@ -577,11 +578,22 @@ function Areas({ team, data, reload }: { team: string; data: TeamAdmin; reload: 
  * The databases to choose from: the ones the credential reaches, and any the team uses that it no longer
  * reaches, marked so, to be unchecked (they cannot be checked again).
  */
-function DatabasePicker({ found, chosen, onChange }: { found: string[]; chosen: string[]; onChange: (next: string[]) => void }) {
+function DatabasePicker({
+  found,
+  chosen,
+  onChange,
+  kind = 'clickhouse',
+}: {
+  found: string[];
+  chosen: string[];
+  onChange: (next: string[]) => void;
+  kind?: ConnectionKind;
+}) {
   const gone = chosen.filter((d) => !found.includes(d));
   return (
     <fieldset className="check-grid">
-      <legend>{t('team.conn.choose')}</legend>
+      {/* A PostgreSQL connection is to one database: the team chooses among its schemas. */}
+      <legend>{t(kind === 'postgres' ? 'team.conn.chooseSchemas' : 'team.conn.choose')}</legend>
       {[...found, ...gone].map((db) => {
         const reachable = found.includes(db);
         return (
@@ -731,7 +743,7 @@ function ConnectionCard({
       <div className="row spread">
         <div className="stack-tight">
           <h2>
-            {conn.name} <span className="tag">{conn.kind}</span>
+            {conn.name} <span className="tag">{CONNECTION_KIND_NAMES[conn.kind as ConnectionKind] ?? conn.kind}</span>
           </h2>
           <span className="muted small">{t('team.conn.meta', { user: conn.username, url: conn.url })}</span>
           <Health health={conn.health} />
@@ -756,7 +768,7 @@ function ConnectionCard({
             {t('team.conn.test')}
           </button>
           <button type="button" className="btn btn-small" disabled={action.busy} onClick={openDatabases}>
-            {t('team.conn.editDatabases')}
+            {t(conn.kind === 'postgres' ? 'team.conn.editSchemas' : 'team.conn.editDatabases')}
           </button>
           <button type="button" className="btn btn-small" onClick={() => setMode('credential')}>
             {t('team.conn.editCredential')}
@@ -804,7 +816,7 @@ function ConnectionCard({
             void action.run(async () => done((await admin.updateConnection(team, conn.name, { databases: chosen })).extra));
           }}
         >
-          <DatabasePicker found={found} chosen={chosen} onChange={setChosen} />
+          <DatabasePicker found={found} chosen={chosen} onChange={setChosen} kind={conn.kind as ConnectionKind} />
           <div className="row">
             <button type="submit" className="btn btn-primary" disabled={action.busy || !chosen.length}>
               {t('common.save')}
@@ -906,12 +918,23 @@ export function NewConnection({ team, onDone, onCancel }: { team: string; onDone
           />
         </label>
         <label className="field grow">
-          <span>{t('team.conn.url')}</span>
-          <input required placeholder="http://10.0.0.5:8123" value={form.url} onChange={set('url')} />
+          <span>
+            {t('team.conn.url')}
+            {form.url.includes('://') && (
+              <>
+                {' '}
+                <span className="tag">{CONNECTION_KIND_NAMES[connectionKind(form.url)]}</span>
+              </>
+            )}
+          </span>
+          <input required placeholder="http://10.0.0.5:8123" value={form.url} onChange={set('url')} aria-describedby="conn-url-hint" />
         </label>
       </div>
       <p id="conn-name-hint" className="muted small">
         {t('team.conn.nameHint')}
+      </p>
+      <p id="conn-url-hint" className="muted small">
+        {t('team.conn.urlHint')}
       </p>
       <div className="row">
         <label className="field grow">
@@ -925,8 +948,8 @@ export function NewConnection({ team, onDone, onCancel }: { team: string; onDone
       </div>
       {found && (
         <>
-          <p className="muted small">{t('team.conn.reaches', { n: found.length })}</p>
-          <DatabasePicker found={found} chosen={chosen} onChange={setChosen} />
+          <p className="muted small">{t(connectionKind(form.url) === 'postgres' ? 'team.conn.reachesSchemas' : 'team.conn.reaches', { n: found.length })}</p>
+          <DatabasePicker found={found} chosen={chosen} onChange={setChosen} kind={connectionKind(form.url)} />
           {chosen.length > 0 && found.length > chosen.length && (
             <Notice tone="warn" live={false}>
               <p>{t('team.conn.extraWarn', { dbs: found.filter((d) => !chosen.includes(d)).join(', ') })}</p>

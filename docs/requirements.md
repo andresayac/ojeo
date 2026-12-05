@@ -101,7 +101,7 @@ Connections:
 | FUE-1 | Each team registers its own connections. There are no shared organization-wide connections. | Support | Done |
 | FUE-4 | Isolation comes from the credential: one database user per team, with access only to its databases. The platform warns if the credential reaches more databases than those chosen. | Support | Done |
 | FUE-10 | Status and freshness of each connection. | Support | Done |
-| FUE-9 | MySQL/MariaDB and PostgreSQL connectors. | Later | Not started |
+| FUE-9 | MySQL/MariaDB and PostgreSQL connectors. | Later | Done. The address says the kind (postgres://, mysql://); read-only transactions with time limits, read-only checks in each dialect, and the PostgreSQL plan checked against the team's schemas |
 | FUE-11 | Tunnel or agent for databases on another network. | Later | Not started |
 | FUE-12 | Finer split: by table or by rows. | Later | Not started |
 | FUE-13 | More connectors and scheduled extracts. | Later | Not started |
@@ -328,7 +328,7 @@ In this order. Each item closes a gap in the core.
 5. **Open source basics** (OSS-1): license, contribution guide and public repository are done; the name is still the owner's decision.
 6. **Components from real reports** (CMP-6): add the ones that actual reports ask for, starting with combo charts, sparklines, progress toward a goal and pivot tables.
 
-After the core, in the order they are most likely to matter: scheduled delivery (SHR-3), MySQL/MariaDB and PostgreSQL connectors (FUE-9), the dashboard screenshot for the assistant (IA-9), design systems (TAB-16), sharing between teams (VIS-5, VIS-6), area dashboards and per-dashboard permissions (VIS-2, VIS-4), SSO (AUT-3), custom components and the plugin kit (CMP-7, CMP-8), other model providers (IA-10), and application connectors over MCP (MCP-2 to MCP-10).
+After the core, in the order they are most likely to matter: scheduled delivery (SHR-3), the dashboard screenshot for the assistant (IA-9), design systems (TAB-16), sharing between teams (VIS-5, VIS-6), area dashboards and per-dashboard permissions (VIS-2, VIS-4), SSO (AUT-3), custom components and the plugin kit (CMP-7, CMP-8), other model providers (IA-10), and application connectors over MCP (MCP-2 to MCP-10).
 
 What has been delivered so far is described in the README: the MCP server and the data layer, the page format with its components and plugins, administration, the Docker installation, the assistant next to the dashboard, the creation wizard, editing by selecting and touching, version history, the analysis assistant, guides, certified datasets, the audit log, and the regional and currency settings.
 

@@ -5,7 +5,8 @@ import { splitBlocks, validateDashboard } from '../dashboards/validate.js';
 import { UserError } from '../errors.js';
 import { PARAM_TYPES, type ParamDef, type ParamType } from '../params.js';
 import { parseCondition } from '../shared/template.js';
-import { Workspace } from '../workspace.js';
+import type { SqlDialect } from '../sql-guard.js';
+import { dialectOf, Workspace } from '../workspace.js';
 import type { Conversations } from './conversations.js';
 
 /**
@@ -32,17 +33,20 @@ export const PinSchema = z.object({
 });
 export type PinInput = z.infer<typeof PinSchema>;
 
-/** The SQL dialect of the connection the query runs on: ClickHouse, or DuckDB for imported files. */
-export type Dialect = 'clickhouse' | 'duckdb';
+/** The SQL dialect of the connection the query runs on: ClickHouse, PostgreSQL, MySQL, or DuckDB for imported files. */
+export type Dialect = SqlDialect;
 
-/** A column name quoted for the dialect: `name` in ClickHouse, "name" in DuckDB (which refuses backticks). */
+/** Dialects that quote names with "…" and double a quote inside a text (standard SQL). */
+const standard = (dialect: Dialect) => dialect === 'duckdb' || dialect === 'postgres';
+
+/** A column name quoted for the dialect: `name` in ClickHouse and MySQL, "name" in DuckDB and PostgreSQL. */
 function ident(name: string, dialect: Dialect): string {
-  return dialect === 'duckdb' ? `"${name.replace(/"/g, '""')}"` : `\`${name.replace(/`/g, '``')}\``;
+  return standard(dialect) ? `"${name.replace(/"/g, '""')}"` : `\`${name.replace(/`/g, '``')}\``;
 }
 
-/** A text value: ClickHouse escapes with backslashes, DuckDB (standard SQL) doubles the quote. */
+/** A text value: ClickHouse and MySQL escape with backslashes, DuckDB and PostgreSQL (standard SQL) double the quote. */
 function literal(value: string, dialect: Dialect): string {
-  return dialect === 'duckdb' ? `'${value.replace(/'/g, "''")}'` : `'${value.replace(/\\/g, '\\\\').replace(/'/g, "\\'")}'`;
+  return standard(dialect) ? `'${value.replace(/'/g, "''")}'` : `'${value.replace(/\\/g, '\\\\').replace(/'/g, "\\'")}'`;
 }
 
 const attr = (value: string) => value.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
@@ -160,7 +164,7 @@ export async function pinVisual(services: PlatformServices, who: Principal, conv
   // The dialect of the connection the query runs on: column names and texts are quoted its way.
   const conns = await services.db.query<{ name: string; kind: string }>('SELECT name, kind FROM connections WHERE team_id = $1', [who.teamId]);
   const conn = connection ? conns.find((c) => c.name === connection) : conns.length === 1 ? conns[0] : undefined;
-  const dialect: Dialect = conn?.kind === 'files' ? 'duckdb' : 'clickhouse';
+  const dialect: Dialect = dialectOf(conn?.kind ?? 'clickhouse');
 
   // A new dataset for this pin: the same query, shaped like the visual.
   const base = `pin_${slug(v.title)}`;

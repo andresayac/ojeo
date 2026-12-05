@@ -189,6 +189,29 @@ The platform also:
 - encrypts each connection password (AES-256-GCM) and never shows it to the AI;
 - warns when a credential reaches more databases than the ones chosen.
 
+### PostgreSQL and MySQL
+
+A connection's address says which kind of database it reaches: `http(s)://` is ClickHouse, `postgres://host:5432/database` is PostgreSQL (one database; the team chooses among its schemas) and `mysql://host:3306` is MySQL or MariaDB. Add `?sslmode=require` (PostgreSQL) or `?ssl=true` (MySQL) to encrypt the connection; MySQL 8 users with `caching_sha2_password` need it. A read-only user per team:
+
+```sql
+-- PostgreSQL
+CREATE ROLE reader_sales LOGIN PASSWORD '...';
+GRANT USAGE ON SCHEMA sales TO reader_sales;
+GRANT SELECT ON ALL TABLES IN SCHEMA sales TO reader_sales;
+-- MySQL / MariaDB
+CREATE USER 'reader_sales'@'%' IDENTIFIED BY '...';
+GRANT SELECT ON sales.* TO 'reader_sales'@'%';
+```
+
+On these connections the platform also:
+
+- reads the SQL with each database's rules (PostgreSQL's `E'…'` and `$$…$$` strings and nested comments; MySQL's `"…"` strings, `#` comments and comments that do not nest), and refuses MySQL's `/*! … */` comments, which MySQL runs as code;
+- accepts one `SELECT`, `WITH` (or, in PostgreSQL, `VALUES`), refuses `SELECT … INTO`, changes inside a query and reads that lock rows, and checks every table against the team's schemas or databases, never the catalogs (`pg_catalog`, `information_schema`, `mysql`, `performance_schema`, `sys`, PostgreSQL's `pg_` views);
+- refuses functions that read files or other servers, change settings or run SQL written in a string (`pg_read_file`, `dblink`, `set_config`, `query_to_xml`, `LOAD_FILE`…) and functions of other schemas;
+- in PostgreSQL, checks the plan the server made for the query (`EXPLAIN (VERBOSE, FORMAT JSON)`), so a view of the team's schema that reads another schema is refused too;
+- runs every query in a read-only transaction with the connection's time limit (`statement_timeout`; `max_execution_time` in MySQL, `max_statement_time` in MariaDB), in a session whose SQL mode reads quotes and backslashes as the checks do, and reads rows through a cursor (PostgreSQL) or a stream (MySQL) that stops at the row limit, keeping the query's own order;
+- binds parameters the database's way: `{from:Date}` becomes `$1::date` in PostgreSQL; in MySQL a list goes where it is written, as in `IN ({channels:Array(String)})`, and an empty one is `NULL`.
+
 ## Configuration
 
 Copy `.env.example` to `.env`.

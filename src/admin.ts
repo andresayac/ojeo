@@ -7,6 +7,7 @@ import type { ConnectionSettings } from './connectors/types.js';
 import type { PluginRegistry } from './plugins.js';
 import { clearSignInBrake, hashPassword } from './sessions.js';
 import { MAX_EMAIL_LENGTH, MAX_PASSWORD_LENGTH } from './limiter.js';
+import { connectionKind, type ConnectionKind } from './shared/connection-kind.js';
 
 /**
  * Administration of organizations, teams, areas, people, tokens, connections
@@ -311,7 +312,7 @@ export async function setPluginEnabled(db: Db, plugins: PluginRegistry, input: {
 export interface ConnectionInput {
   team: string;
   name: string;
-  kind: 'clickhouse';
+  kind: ConnectionKind;
   url: string;
   username: string;
   password: string;
@@ -470,7 +471,13 @@ export async function updateConnection(
 ) {
   const conn = await getConnection(db, input.team, input.name);
   const settings = { ...conn.settings };
-  if (input.url !== undefined) settings.url = connectionUrl(input.url);
+  if (input.url !== undefined) {
+    settings.url = connectionUrl(input.url);
+    // Its datasets are written in its database's SQL: another kind of database is another connection.
+    if (connectionKind(settings.url) !== conn.kind) {
+      throw new UserError('A connection keeps its kind of database. Create a new connection for the other one.', 'invalid', 'connection.kind_changed');
+    }
+  }
   if (input.username !== undefined) {
     if (!input.username.trim()) throw new UserError('The connection needs a database user.', 'invalid', 'connection.user_required');
     settings.username = input.username.trim();
@@ -486,6 +493,8 @@ export async function updateConnection(
 }
 
 /** Checks a connection address and returns it without a trailing slash. */
+export { connectionKind, type ConnectionKind } from './shared/connection-kind.js';
+
 export function connectionUrl(value: string): string {
   let url: URL;
   try {
@@ -493,8 +502,14 @@ export function connectionUrl(value: string): string {
   } catch {
     throw new UserError(`Invalid address: ${value}. Example: http://10.0.0.5:8123`, 'invalid', 'connection.url_invalid', { p1: value });
   }
-  if (url.protocol !== 'http:' && url.protocol !== 'https:') throw new UserError('The address must start with http:// or https://.', 'invalid', 'connection.url_scheme');
+  if (!['http:', 'https:', 'postgres:', 'postgresql:', 'mysql:', 'mariadb:'].includes(url.protocol)) {
+    throw new UserError('The address must start with http:// or https:// (ClickHouse), postgres:// (PostgreSQL) or mysql:// (MySQL, MariaDB).', 'invalid', 'connection.url_scheme');
+  }
   if (url.username || url.password) throw new UserError('Do not put a user or password inside the address.', 'invalid', 'connection.url_credentials');
+  // A PostgreSQL connection is to one database: its name ends the address.
+  if ((url.protocol === 'postgres:' || url.protocol === 'postgresql:') && !url.pathname.replace(/^\//, '')) {
+    throw new UserError('Put the name of the database at the end of the address, for example postgres://10.0.0.5:5432/sales.', 'invalid', 'connection.url_database');
+  }
   // Link-local addresses hold cloud metadata services (credentials of the machine itself), never a database.
   const host = url.hostname.replace(/^\[|\]$/g, '').toLowerCase();
   if (/^169\.254\./.test(host) || /^fe[89ab][0-9a-f]:/.test(host) || host === 'metadata.google.internal' || host === 'fd00:ec2::254') {

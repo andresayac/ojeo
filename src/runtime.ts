@@ -5,6 +5,8 @@ import type { Config } from './config.js';
 import { SecretBox } from './crypto.js';
 import { openDb, type Db } from './db.js';
 import { createClickHouseConnector } from './connectors/clickhouse.js';
+import { createMysqlConnector } from './connectors/mysql.js';
+import { createPostgresConnector } from './connectors/postgres.js';
 import { ConnectorPool } from './connectors/pool.js';
 import { QuerySlots } from './connectors/slots.js';
 import { PluginRegistry } from './plugins.js';
@@ -91,7 +93,11 @@ export async function openRuntime(config: Config, options: { sharing?: Sharing }
   const files = new FileStore(join(config.dataDir, 'files'));
   const sharing = options.sharing ?? defaultSharing(db);
   const { results, slots } = sharedState(db, sharing);
-  const pool = new ConnectorPool({ clickhouse: createClickHouseConnector, files: (settings) => fileConnector(files, settings) }, box, { slots });
+  const pool = new ConnectorPool(
+    { clickhouse: createClickHouseConnector, postgres: createPostgresConnector, mysql: createMysqlConnector, files: (settings) => fileConnector(files, settings) },
+    box,
+    { slots },
+  );
   const plugins = PluginRegistry.load(config.pluginsDir);
   return {
     config,

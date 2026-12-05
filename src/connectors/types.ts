@@ -54,7 +54,7 @@ export interface QueryResult {
 }
 
 /** The SQL a connection speaks. Placeholders are always {name:Type}; each connector binds them its way. */
-export type SqlDialect = 'clickhouse' | 'duckdb';
+export type SqlDialect = 'clickhouse' | 'duckdb' | 'postgres' | 'mysql';
 
 export interface Connector {
   dialect?: SqlDialect;
