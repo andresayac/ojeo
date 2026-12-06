@@ -3,6 +3,7 @@ import { ShieldCheck } from 'lucide-react';
 import { account, errorText, security, type TwoFactorSetup, type TwoFactorStatus } from '../api';
 import { t } from '../i18n';
 import { CopyButton, ErrorText, formatDate, Icon, Notice } from '../ui';
+import { MyAppsSection } from './MyApps';
 
 /**
  * Two-step sign-in in the web app: the code after the password, setting it
@@ -328,6 +329,7 @@ export function SecurityPage() {
           </div>
         )}
       </section>
+      <MyAppsSection />
     </div>
   );
 }

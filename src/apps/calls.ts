@@ -50,6 +50,11 @@ export function asData(app: string, tool: string, text: string, options: { sensi
 }
 
 export type CallOutcome = 'ok' | 'error' | 'timeout' | 'unreachable' | 'refused';
+
+/** How a failure is logged: a refused key is an error; a call without the person's account was not made. */
+export function outcomeOf(failure: { failure: 'timeout' | 'unreachable' | 'rejected' | 'error' | 'account' }): CallOutcome {
+  return failure.failure === 'rejected' ? 'error' : failure.failure === 'account' ? 'refused' : failure.failure;
+}
 export type CallSource = 'assistant' | 'action' | 'dataset';
 
 /** One line of the log of calls; the arguments are left out when `args` is null (a sensitive tool). */

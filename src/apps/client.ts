@@ -1,5 +1,15 @@
 import { createHash } from 'node:crypto';
-import { Client, SdkError, SdkErrorCode, SdkHttpError, StreamableHTTPClientTransport, type CallToolResult, type Tool } from '@modelcontextprotocol/client';
+import {
+  Client,
+  SdkError,
+  SdkErrorCode,
+  SdkHttpError,
+  StreamableHTTPClientTransport,
+  UnauthorizedError,
+  type CallToolResult,
+  type OAuthClientProvider,
+  type Tool,
+} from '@modelcontextprotocol/client';
 // Not from mcp.ts: the workspace reads applications' tools, and mcp.ts is built on the workspace.
 import { SERVER_INFO } from '../server-info.js';
 
@@ -13,14 +23,25 @@ export interface AppEndpoint {
   url: string;
   /** A header sent with every request, such as Authorization or X-API-Key. */
   header?: { name: string; value: string } | undefined;
+  /** A person's own account in the application, signed in with its OAuth (accounts.ts). */
+  account?: OAuthClientProvider | undefined;
   timeoutMs: number;
+}
+
+/** A person's account is needed and they have not connected one, or the application no longer takes it. */
+export class AccountNeeded extends Error {
+  override readonly name = 'AccountNeeded';
 }
 
 /** Tools read from a server at most; more are left out. */
 export const MAX_TOOLS = 200;
 
-/** Why a server could not be used: it did not answer in time, could not be reached, refused the key, or answered wrongly. */
-export type AppFailure = 'timeout' | 'unreachable' | 'rejected' | 'error';
+/**
+ * Why a server could not be used: it did not answer in time, could not be
+ * reached, refused the key, answered wrongly, or wants the person's own
+ * account, which they have not connected (or it expired).
+ */
+export type AppFailure = 'timeout' | 'unreachable' | 'rejected' | 'error' | 'account';
 
 export class AppError extends Error {
   override readonly name = 'AppError';
@@ -77,6 +98,9 @@ export function listedTool(t: Tool): ListedTool {
 /** An error of the client, as a reason the person and the assistant can read. */
 export function appFailure(err: unknown, timeoutMs: number): AppError {
   if (err instanceof AppError) return err;
+  for (let e: unknown = err, i = 0; i < 4 && e instanceof Error; i++, e = e.cause) {
+    if (e instanceof AccountNeeded || e instanceof UnauthorizedError) return new AppError('account', 'it asks for the person’s own account, which they have not connected (or it is no longer valid): they connect it in Security › Applications.');
+  }
   if (err instanceof SdkHttpError) {
     if (err.status === 401 || err.status === 403) return new AppError('rejected', `the server refused the key (HTTP ${err.status}).`);
     return new AppError('error', `the server answered HTTP ${err.status}${err.statusText ? ` ${err.statusText}` : ''}.`);
@@ -124,6 +148,8 @@ export async function openApp(end: AppEndpoint, signal?: AbortSignal): Promise<A
   const client = new Client({ name: `${SERVER_INFO.name}-apps`, version: SERVER_INFO.version }, { listMaxPages: 10 });
   const transport = new StreamableHTTPClientTransport(url, {
     requestInit: { headers: end.header ? { [end.header.name]: end.header.value } : {} },
+    // With a person's account, the transport sends its token and refreshes it when the application says it expired.
+    ...(end.account ? { authProvider: end.account } : {}),
   });
   const options = { timeout: end.timeoutMs, ...(signal ? { signal } : {}) };
   try {

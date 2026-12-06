@@ -4,8 +4,9 @@ import type { Principal } from '../auth.js';
 import type { SecretBox } from '../crypto.js';
 import type { Db } from '../db.js';
 import { EVIDENCE_ROWS, type EvidenceData } from '../ai/analysis.js';
-import { endpointOf, syncTools, type AppRow, type ToolClass } from './apps.js';
-import { actionView, asData, callsToday, logCall, readResult, silenceOf, type ActionRow, type ActionView, type CallOutcome } from './calls.js';
+import { syncTools, type AppRow, type ToolClass } from './apps.js';
+import { endpointFor } from './accounts.js';
+import { actionView, asData, callsToday, logCall, outcomeOf, readResult, silenceOf, type ActionRow, type ActionView, type CallOutcome } from './calls.js';
 import { appFailure, openApp, type AppSession } from './client.js';
 import type { AppCatalogEntry } from './search.js';
 
@@ -49,7 +50,7 @@ interface Offered {
   exposed: string;
   app_id: string;
   app: string;
-  app_row: Pick<AppRow, 'url' | 'header_name' | 'secret' | 'timeout_ms'>;
+  app_row: Pick<AppRow, 'id' | 'name' | 'url' | 'header_name' | 'secret' | 'timeout_ms' | 'sign_in'>;
   name: string;
   title: string | null;
   hash: string;
@@ -122,10 +123,10 @@ export interface AppToolsContext {
 }
 
 /** Opens the applications' tools for one person's turn. */
-export async function openAppTools(services: { db: Db; pool: { box: SecretBox } }, who: Principal, ctx: AppToolsContext): Promise<AppTools> {
+export async function openAppTools(services: { db: Db; pool: { box: SecretBox }; publicUrl?: string | undefined }, who: Principal, ctx: AppToolsContext): Promise<AppTools> {
   const { db } = services;
   const rows = await db.query<Omit<Offered, 'exposed' | 'app_row'> & { app_description: string } & Offered['app_row'] & { description: string; input_schema: Record<string, unknown> }>(
-    `SELECT a.id AS app_id, a.name AS app, a.description AS app_description, a.url, a.header_name, a.secret, a.timeout_ms,
+    `SELECT a.id AS app_id, a.name AS app, a.description AS app_description, a.url, a.header_name, a.secret, a.timeout_ms, a.sign_in,
             t.name, t.title, t.description, t.input_schema, t.hash, t.class, t.max_per_turn, t.max_per_day
        FROM apps a JOIN app_tools t ON t.app_id = a.id
       WHERE a.team_id = $1 AND t.class IN ('read', 'sensitive', 'action') AND t.approved_hash = t.hash
@@ -146,7 +147,7 @@ export async function openAppTools(services: { db: Db; pool: { box: SecretBox } 
       exposed,
       app_id: r.app_id,
       app: r.app,
-      app_row: { url: r.url, header_name: r.header_name, secret: r.secret, timeout_ms: r.timeout_ms },
+      app_row: { id: r.app_id, name: r.app, url: r.url, header_name: r.header_name, secret: r.secret, timeout_ms: r.timeout_ms, sign_in: r.sign_in },
       name: r.name,
       title: r.title,
       hash: r.hash,
@@ -184,7 +185,8 @@ export async function openAppTools(services: { db: Db; pool: { box: SecretBox } 
     let s = sessions.get(t.app_id);
     if (!s) {
       s = (async () => {
-        const session = await openApp(endpointOf(services.pool.box, t.app_row));
+        // The person's own account where the application asks for it (accounts.ts).
+        const session = await openApp(await endpointFor({ db, box: services.pool.box, publicUrl: services.publicUrl ?? '' }, t.app_row, who.userId));
         try {
           const listed = await session.tools();
           // What changed is recorded at once: the lead sees it waiting, and it is not offered again.
@@ -286,7 +288,7 @@ export async function openAppTools(services: { db: Db; pool: { box: SecretBox } 
         }
         const failure = appFailure(err, t.app_row.timeout_ms);
         if (failure.failure === 'timeout' || failure.failure === 'unreachable') silence.missed();
-        await log(t, failure.failure === 'rejected' ? 'error' : failure.failure, { ms, error: failure.message, args });
+        await log(t, outcomeOf(failure), { ms, error: failure.message, args });
         return { text: `The application "${t.app}" could not be used: ${failure.message} ${without}`, isError: true };
       }
     },

@@ -674,6 +674,37 @@ test('a team lead connects another application and decides which of its tools th
   }
 });
 
+test('an application of personal accounts: the lead signs in to it as themselves, at the application, and comes back connected', async () => {
+  const team = ((await (await page.request.get('/api/me')).json()) as { active_team: string }).active_team;
+  // A pretend CRM whose MCP server signs people in (OAuth), each seeing their own customers.
+  const fake = await startFakeApp(0, { oauth: { people: { ada: ['C-1'] } } });
+  try {
+    await page.goto(`/admin/t/${team}?tab=apps`);
+    await page.getByRole('button', { name: 'Add an application' }).click();
+    await page.getByLabel('Name', { exact: true }).fill('people_crm');
+    await page.getByLabel('Address of the MCP server').fill(fake.url);
+    await page.getByLabel('What it is (the assistant reads it)').fill('Customers, as each person sees them');
+    await page.getByLabel('Who the application sees asking').selectOption('person');
+    await page.getByRole('button', { name: 'Connect and read its tools' }).click();
+    await expect(page.getByText('Application added. Connect your account in it to read its tools.')).toBeVisible();
+    const card = page.locator('.panel').filter({ has: page.getByRole('heading', { name: /people_crm/ }) });
+    await expect(card).toContainText('each person’s account (0 connected)');
+    await card.getByRole('button', { name: 'Connect my account' }).click();
+    // The application's own sign-in page, then back to the platform.
+    await page.getByRole('link', { name: 'Sign in as ada' }).click();
+    await expect(page).toHaveURL(/\/security\?app=people_crm#apps$|\/security#apps$/);
+    await expect(page.getByText('Your account in people_crm is connected.')).toBeVisible();
+    const mine = page.getByRole('region', { name: 'Applications' });
+    await expect(mine.getByRole('listitem').filter({ hasText: 'people_crm' })).toContainText('Connected');
+    // Its tools were read with the lead's account.
+    await page.goto(`/admin/t/${team}?tab=apps`);
+    await expect(card).toContainText('each person’s account (1 connected)');
+    await expect(card.getByRole('table', { name: 'Tools of people_crm' })).toContainText('whoami');
+  } finally {
+    await fake.close();
+  }
+});
+
 test('an installation admin installs a plugin from the gallery, and is told it loads at the next start', async () => {
   await page.goto('/admin');
   const panel = page.locator('.panel').filter({ has: page.getByRole('heading', { name: 'Plugins', level: 2 }) });

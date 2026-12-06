@@ -1,5 +1,7 @@
 import type { Hono } from 'hono';
 import { audit } from '../audit.js';
+import { accountsOf, disconnect, endpointFor, finishSignIn, SIGN_IN_CALLBACK, startSignIn } from '../apps/accounts.js';
+import { appNamed, refreshApp } from '../apps/apps.js';
 import { isUserError, UserError } from '../errors.js';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
 import { createOrganization, createTeam, issueToken, listTokens, revokeToken } from '../admin.js';
@@ -453,6 +455,74 @@ export function apiRoutes(root: Hono, services: McpServices, options: ApiOptions
       data_formats: dataFormats(),
       connection_kinds: pluginKinds().map((k) => ({ kind: k.kind, title: k.title, description: k.description, schemes: k.schemes, example: k.example, credentials: k.credentials })),
     });
+  });
+
+  // ---- the person's own accounts in the team's applications (MCP-10) ----
+
+  const accountServices = () => ({ db, box: services.pool.box, publicUrl: options.publicUrl });
+
+  /** The team's applications that use each person's account, and whether this person connected theirs. */
+  app.get('/api/me/apps', async (c) => {
+    const ctx = withTeam(c);
+    if (ctx.error) return ctx.error;
+    const p = ctx.session.principal!;
+    return c.json({ apps: await accountsOf(db, p.teamId, p.userId) });
+  });
+
+  /** Starts signing in to an application as oneself: where to send the browser. */
+  app.post('/api/me/apps/:name/sign-in', async (c) => {
+    const ctx = withTeam(c);
+    if (ctx.error) return ctx.error;
+    const p = ctx.session.principal!;
+    try {
+      const row = await appNamed(db, p.teamId, c.req.param('name'));
+      return c.json(await startSignIn(accountServices(), row, p.userId));
+    } catch (err) {
+      return fail(c, err);
+    }
+  });
+
+  app.delete('/api/me/apps/:name', async (c) => {
+    const ctx = withTeam(c);
+    if (ctx.error) return ctx.error;
+    const p = ctx.session.principal!;
+    try {
+      const row = await appNamed(db, p.teamId, c.req.param('name'));
+      await disconnect(db, row.id, p.userId);
+      await audit(db, { organizationId: p.organizationId, teamId: p.teamId, actorId: p.userId, action: 'app.account_disconnect', target: row.name });
+      return c.json({ ok: true });
+    } catch (err) {
+      return fail(c, err);
+    }
+  });
+
+  /**
+   * The application sends the person back here with a code: their account is
+   * kept, and they land on their applications. A lead who connects one whose
+   * tools were never read (no key of the team's) has them read with it.
+   */
+  app.get(SIGN_IN_CALLBACK, async (c) => {
+    const s = needSession(c);
+    if (!s) return c.redirect('/login');
+    const q = c.req.query();
+    const back = (params: Record<string, string>) => c.redirect(`/security?${new URLSearchParams(params).toString()}#apps`);
+    if (q['error']) return back({ app_error: String(q['error_description'] ?? q['error']).slice(0, 200) });
+    try {
+      const row = await finishSignIn(accountServices(), { state: q['state'] ?? '', code: q['code'] ?? '', userId: s.userId });
+      const p = s.principal;
+      if (p && p.teamId === row.team_id) {
+        await audit(db, { organizationId: p.organizationId, teamId: p.teamId, actorId: p.userId, action: 'app.account_connect', target: row.name });
+        const tools = await db.query('SELECT 1 FROM app_tools WHERE app_id = $1 LIMIT 1', [row.id]);
+        if (p.role === 'lead' && !tools.length) {
+          await refreshApp(db, services.pool.box, p.teamId, row.name, (r) => endpointFor(accountServices(), r, p.userId)).catch((err: unknown) =>
+            console.error('[apps] reading tools with a lead account', err instanceof Error ? err.message : err),
+          );
+        }
+      }
+      return back({ app: row.name });
+    } catch (err) {
+      return back({ app_error: err instanceof Error ? err.message.slice(0, 200) : 'The sign-in did not work.' });
+    }
   });
 
   // ---- the person's own two-step sign-in ----

@@ -3,8 +3,9 @@ import type { Principal } from '../auth.js';
 import type { SecretBox } from '../crypto.js';
 import type { Db } from '../db.js';
 import { UserError } from '../errors.js';
-import { endpointOf, syncTools, type AppRow } from './apps.js';
-import { actionView, asData, callsToday, logCall, readResult, silenceOf, type ActionRow, type ActionView } from './calls.js';
+import { syncTools, type AppRow } from './apps.js';
+import { endpointFor } from './accounts.js';
+import { actionView, asData, callsToday, logCall, outcomeOf, readResult, silenceOf, type ActionRow, type ActionView } from './calls.js';
 import { appFailure, openApp } from './client.js';
 import { exposedName } from './toolbox.js';
 
@@ -35,7 +36,7 @@ async function note(db: Db, conversationId: string, line: string): Promise<void>
  * conversation. Confirming runs it; either way the assistant is told.
  */
 export async function decideAction(
-  services: { db: Db; pool: { box: SecretBox } },
+  services: { db: Db; pool: { box: SecretBox }; publicUrl?: string | undefined },
   who: Principal,
   input: { conversationId: string; actionId: string; confirm: boolean },
 ): Promise<ActionView> {
@@ -104,7 +105,8 @@ export async function decideAction(
   const started = performance.now();
   let session: Awaited<ReturnType<typeof openApp>> | null = null;
   try {
-    session = await openApp(endpointOf(services.pool.box, app));
+    // As the person who confirms it: their own account where the application asks for it.
+    session = await openApp(await endpointFor({ db, box: services.pool.box, publicUrl: services.publicUrl ?? '' }, app, who.userId));
     const listed = await session.tools();
     await syncTools(db, app.id, listed);
     if (listed.find((t) => t.name === action.tool)?.hash !== action.tool_hash) {
@@ -125,7 +127,7 @@ export async function decideAction(
     const ms = Math.round(performance.now() - started);
     const failure = appFailure(err, app.timeout_ms);
     if (failure.failure === 'timeout' || failure.failure === 'unreachable') silence.missed();
-    await logCall(db, { ...base, outcome: failure.failure === 'rejected' ? 'error' : failure.failure, ms, error: failure.message });
+    await logCall(db, { ...base, outcome: outcomeOf(failure), ms, error: failure.message });
     // A call that timed out may still have happened: the person is told so.
     const why = failure.failure === 'timeout' ? `${failure.message} It may still have happened: check in the application.` : failure.message;
     return finish('failed', why, `- The person confirmed your call of ${exposed}, but the application could not be used: ${why}`);

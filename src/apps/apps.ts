@@ -41,6 +41,8 @@ export interface AppRow {
   secret: string | null;
   timeout_ms: number;
   checked_at: string | Date | null;
+  /** Who the application sees asking: the team's key, or each person's own account (accounts.ts). */
+  sign_in: 'team' | 'person' | 'person_or_team';
 }
 
 export interface AppToolRow {
@@ -111,6 +113,8 @@ export function unusable(err: AppError, timeoutMs: number): UserError {
       return new UserError(`The server could not be reached: ${err.message}`, 'invalid', 'app.unreachable', { p1: err.message });
     case 'rejected':
       return new UserError('The server refused the key: check the header and its value.', 'invalid', 'app.rejected');
+    case 'account':
+      return new UserError('The application asks for your own account: connect it in Security › Applications.', 'invalid', 'app.account');
     default:
       return new UserError(`The server did not answer as an MCP server does: ${err.message}`, 'invalid', 'app.failed', { p1: err.message });
   }
@@ -195,10 +199,27 @@ export interface AppInput {
   header_name?: string | undefined;
   secret?: string | undefined;
   timeout_s?: number | undefined;
+  /** Who the application sees asking: the team's key (default), or each person's own account. */
+  sign_in?: string | undefined;
 }
 
-/** Registers an application, once its server answers with its tools. Returns how many tools it offers. */
-export async function createApp(db: Db, box: SecretBox, input: AppInput): Promise<{ tools: number }> {
+const SIGN_IN_VALUES = ['team', 'person', 'person_or_team'] as const;
+
+function signInOf(value: string | undefined, fallback: AppRow['sign_in']): AppRow['sign_in'] {
+  if (value === undefined) return fallback;
+  if (!(SIGN_IN_VALUES as readonly string[]).includes(value)) {
+    throw new UserError('Choose who the application sees asking: team, person or person_or_team.', 'invalid', 'app.bad_sign_in');
+  }
+  return value as AppRow['sign_in'];
+}
+
+/**
+ * Registers an application, once its server answers with its tools. Returns
+ * how many tools it offers. One used with each person's account and no key
+ * of the team's is kept without its tools: a lead connects their account
+ * (Security › Applications) and its tools are read with it.
+ */
+export async function createApp(db: Db, box: SecretBox, input: AppInput): Promise<{ tools: number; needs_account?: true }> {
   const name = input.name.trim();
   if (!NAME.test(name)) {
     throw new UserError('The name is lowercase letters, digits and _, starting with a letter, at most 24.', 'invalid', 'app.bad_name');
@@ -208,17 +229,20 @@ export async function createApp(db: Db, box: SecretBox, input: AppInput): Promis
   const secret = input.secret ?? '';
   if (header && !secret) throw new UserError('Give the value of the header.', 'invalid', 'app.secret_required');
   const timeout = timeoutMs(input.timeout_s) ?? DEFAULT_TIMEOUT_S * 1000;
+  const signIn = signInOf(input.sign_in, 'team');
   if ((await db.query('SELECT 1 FROM apps WHERE team_id = $1 AND name = $2', [input.teamId, name])).length) {
     throw new UserError(`The team already has an application called "${name}".`, 'invalid', 'app.exists', { p1: name });
   }
-  const listed = await readTools({ url, timeoutMs: timeout, ...(header ? { header: { name: header, value: secret } } : {}) });
+  // Without a key of the team's, an application of personal accounts is read with a lead's account, once connected.
+  const later = signIn !== 'team' && !header;
+  const listed = later ? [] : await readTools({ url, timeoutMs: timeout, ...(header ? { header: { name: header, value: secret } } : {}) });
   const id = randomUUID();
   await db.query(
-    `INSERT INTO apps (id, team_id, name, description, url, header_name, secret, timeout_ms, created_by) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
-    [id, input.teamId, name, (input.description ?? '').trim().slice(0, 500), url, header, header ? box.seal(secret) : null, timeout, input.by],
+    `INSERT INTO apps (id, team_id, name, description, url, header_name, secret, timeout_ms, created_by, sign_in) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+    [id, input.teamId, name, (input.description ?? '').trim().slice(0, 500), url, header, header ? box.seal(secret) : null, timeout, input.by, signIn],
   );
   await syncTools(db, id, listed);
-  return { tools: listed.length };
+  return { tools: listed.length, ...(later ? { needs_account: true } : {}) };
 }
 
 /**
@@ -229,7 +253,16 @@ export async function createApp(db: Db, box: SecretBox, input: AppInput): Promis
 export async function updateApp(
   db: Db,
   box: SecretBox,
-  input: { teamId: string; name: string; description?: string | undefined; url?: string | undefined; header_name?: string | null | undefined; secret?: string | undefined; timeout_s?: number | undefined },
+  input: {
+    teamId: string;
+    name: string;
+    description?: string | undefined;
+    url?: string | undefined;
+    header_name?: string | null | undefined;
+    secret?: string | undefined;
+    timeout_s?: number | undefined;
+    sign_in?: string | undefined;
+  },
 ): Promise<{ added: string[]; changed: string[]; removed: string[] }> {
   const app = await findApp(db, input.teamId, input.name);
   const url = input.url !== undefined ? appUrl(input.url) : app.url;
@@ -242,12 +275,18 @@ export async function updateApp(
     else throw new UserError('Give the value of the header.', 'invalid', 'app.secret_required');
   }
   const timeout = timeoutMs(input.timeout_s) ?? app.timeout_ms;
-  const listed = await readTools({ url, timeoutMs: timeout, ...(header && secret ? { header: { name: header, value: secret } } : {}) });
+  const signIn = signInOf(input.sign_in, app.sign_in);
+  // A new address forgets the accounts and the platform's registration there: they belonged to the old one.
+  const moved = url !== app.url;
+  // Without a key of the team's, an application of personal accounts keeps its tools until a lead's account reads them again.
+  const listed = signIn !== 'team' && !header ? null : await readTools({ url, timeoutMs: timeout, ...(header && secret ? { header: { name: header, value: secret } } : {}) });
   await db.query(
-    `UPDATE apps SET description = $2, url = $3, header_name = $4, secret = $5, timeout_ms = $6, updated_at = now() WHERE id = $1`,
-    [app.id, input.description !== undefined ? input.description.trim().slice(0, 500) : app.description, url, header, header && secret ? box.seal(secret) : null, timeout],
+    `UPDATE apps SET description = $2, url = $3, header_name = $4, secret = $5, timeout_ms = $6, sign_in = $7,
+            oauth_client = CASE WHEN $8 THEN NULL ELSE oauth_client END, updated_at = now() WHERE id = $1`,
+    [app.id, input.description !== undefined ? input.description.trim().slice(0, 500) : app.description, url, header, header && secret ? box.seal(secret) : null, timeout, signIn, moved],
   );
-  return syncTools(db, app.id, listed);
+  if (moved) await db.query('DELETE FROM app_accounts WHERE app_id = $1', [app.id]);
+  return listed ? syncTools(db, app.id, listed) : { added: [], changed: [], removed: [] };
 }
 
 export async function deleteApp(db: Db, teamId: string, name: string): Promise<void> {
@@ -255,10 +294,26 @@ export async function deleteApp(db: Db, teamId: string, name: string): Promise<v
   await db.query('DELETE FROM apps WHERE id = $1', [app.id]);
 }
 
-/** Reads the server's tools again: what is new, what changed, what it no longer offers. */
-export async function refreshApp(db: Db, box: SecretBox, teamId: string, name: string): Promise<{ added: string[]; changed: string[]; removed: string[] }> {
+/**
+ * Reads the server's tools again: what is new, what changed, what it no
+ * longer offers. With the team's key, or through the endpoint given (a lead's
+ * own account, for an application without one).
+ */
+export async function refreshApp(
+  db: Db,
+  box: SecretBox,
+  teamId: string,
+  name: string,
+  endpoint?: (app: AppRow) => Promise<AppEndpoint>,
+): Promise<{ added: string[]; changed: string[]; removed: string[] }> {
   const app = await findApp(db, teamId, name);
-  return syncTools(db, app.id, await readTools(endpointOf(box, app)));
+  const end = app.sign_in !== 'team' && !app.secret && endpoint ? await endpoint(app) : endpointOf(box, app);
+  return syncTools(db, app.id, await readTools(end));
+}
+
+/** An application of the team by name: its row. */
+export async function appNamed(db: Db, teamId: string, name: string): Promise<AppRow> {
+  return findApp(db, teamId, name);
 }
 
 /** A lead's decision about one tool, for the version it has now, and its limits. */
@@ -330,8 +385,9 @@ export interface AppCallRow {
 
 /** The team's applications, their tools and what was decided about each, and the latest calls. */
 export async function listApps(db: Db, teamId: string) {
-  const apps = await db.query<AppRow & { created_by_name: string | null }>(
-    `SELECT a.*, u.name AS created_by_name FROM apps a LEFT JOIN users u ON u.id = a.created_by WHERE a.team_id = $1 ORDER BY a.name`,
+  const apps = await db.query<AppRow & { created_by_name: string | null; accounts: number }>(
+    `SELECT a.*, u.name AS created_by_name, (SELECT count(*)::int FROM app_accounts c WHERE c.app_id = a.id) AS accounts
+       FROM apps a LEFT JOIN users u ON u.id = a.created_by WHERE a.team_id = $1 ORDER BY a.name`,
     [teamId],
   );
   const tools = await db.query<AppToolRow & { approved_by_name: string | null; calls_24h: number; failed_24h: number }>(
@@ -356,6 +412,9 @@ export async function listApps(db: Db, teamId: string) {
       header_name: a.header_name,
       has_secret: a.secret !== null,
       timeout_s: Math.round(a.timeout_ms / 1000),
+      sign_in: a.sign_in,
+      // People of the team who connected their own account in it.
+      accounts: a.accounts,
       checked_at: a.checked_at ? new Date(a.checked_at).toISOString() : null,
       created_by: a.created_by_name,
       tools: tools

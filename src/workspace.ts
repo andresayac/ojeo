@@ -1099,7 +1099,17 @@ export class Workspace {
     // One that reads an application keeps its rows briefly by default: a dashboard showing it stays live.
     const ttlMs = ds.cache_seconds === null ? (prepared.built.apps.length ? APP_RESULT_TTL_MS : RESULT_TTL_MS) : ds.cache_seconds * 1000;
     // So is the credential it runs with: rows an area's own database user reads are never served to others.
-    const credential = prepared.access ? `${prepared.access.id}@${prepared.access.stamp}` : 'team';
+    // And an application read with each person's own account shows each one their own rows: never served to others.
+    const ownAccounts = prepared.built.apps.length
+      ? (
+          await this.#s.db.query('SELECT 1 FROM apps WHERE team_id = $1 AND name = ANY($2) AND sign_in <> $3 LIMIT 1', [
+            this.who.teamId,
+            [...new Set(prepared.built.apps.map((a) => a.app))],
+            'team',
+          ])
+        ).length > 0
+      : false;
+    const credential = `${prepared.access ? `${prepared.access.id}@${prepared.access.stamp}` : 'team'}${ownAccounts ? `|person:${this.who.userId}` : ''}`;
     const key = `${this.who.teamId}|${credential}|${ds.id}|${ds.version}|${bases}|${at(ds.connection_at)}|${limit}|${ttlMs}|${JSON.stringify(params)}`;
     const results = this.#s.results ?? processResults;
     if (!options.fresh) {

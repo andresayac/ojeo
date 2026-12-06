@@ -85,6 +85,7 @@ import { clearTwoFactor } from '../two-factor.js';
 import { retentionOf, setRetention } from '../retention.js';
 import { clearAreaAccess, setAreaAccess } from '../connection-access.js';
 import { classifyTool, classifyTools, createApp, deleteApp, listApps, refreshApp, toolsWaiting, updateApp } from '../apps/apps.js';
+import { endpointFor } from '../apps/accounts.js';
 import { createExtract, deleteExtract, listExtracts, runExtract, updateExtract } from '../extracts.js';
 import { principalFor } from '../auth.js';
 import { designFromImage } from '../design-from-image.js';
@@ -1429,6 +1430,7 @@ export function adminRoutes(app: ApiApp, services: PlatformServices, options: Ad
         header_name: str(b, 'header_name'),
         secret: str(b, 'secret'),
         timeout_s: seconds(b['timeout_s']),
+        sign_in: str(b, 'sign_in'),
       });
       return c.json({ ok: true, ...made });
     }),
@@ -1447,6 +1449,7 @@ export function adminRoutes(app: ApiApp, services: PlatformServices, options: Ad
         header_name: b['header_name'] === null ? null : str(b, 'header_name'),
         secret: str(b, 'secret'),
         timeout_s: seconds(b['timeout_s']),
+        sign_in: str(b, 'sign_in'),
       });
       return c.json({ ok: true, ...changes });
     }),
@@ -1465,7 +1468,9 @@ export function adminRoutes(app: ApiApp, services: PlatformServices, options: Ad
     '/api/admin/teams/:org/:team/apps/:name/refresh',
     guarded(async (c, s) => {
       const team = await managedTeam(c, s.userId);
-      return c.json({ ok: true, ...(await refreshApp(db, pool.box, team.id, c.req.param('name') ?? '')) });
+      // Without a key of the team's, the lead's own account reads them.
+      const asLead = (row: Parameters<typeof endpointFor>[1]) => endpointFor({ db, box: pool.box, publicUrl: options.publicUrl }, row, s.userId);
+      return c.json({ ok: true, ...(await refreshApp(db, pool.box, team.id, c.req.param('name') ?? '', asLead)) });
     }),
   );
 

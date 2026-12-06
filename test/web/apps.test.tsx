@@ -40,6 +40,8 @@ const crm = (tools: AppTool[]): TeamApp => ({
   url: 'https://crm.example.com/mcp',
   header_name: 'X-API-Key',
   has_secret: true,
+  sign_in: 'team',
+  accounts: 0,
   timeout_s: 30,
   checked_at: new Date().toISOString(),
   created_by: 'Ana',
@@ -115,7 +117,7 @@ describe('Applications', () => {
     fail = false;
     await user.click(screen.getByRole('button', { name: t('apps.connect') }));
     expect(await screen.findByText(t('apps.added', { n: 4 }))).toBeTruthy();
-    expect(server.to(`POST ${BASE}`)[1]?.body).toEqual({ name: 'crm', url: 'https://crm.example.com/mcp', description: '', header_name: 'X-API-Key', secret: 'k-1', timeout_s: 30 });
+    expect(server.to(`POST ${BASE}`)[1]?.body).toEqual({ name: 'crm', url: 'https://crm.example.com/mcp', description: '', header_name: 'X-API-Key', secret: 'k-1', timeout_s: 30, sign_in: 'team' });
   });
 });
 

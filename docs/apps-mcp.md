@@ -105,6 +105,26 @@ SELECT name, plan, mrr
 - **n8n.** Its *MCP Server Trigger* node publishes a workflow's tools at an address of their own. Build a workflow that reads what the team needs from the application, with the application's credentials kept in n8n, and connect that address here, with n8n's authentication as the header.
 - **Your own server.** The official MCP SDKs (TypeScript, Python and others) make a small server that reads the application's API. Mark tools that only read with `readOnlyHint: true`.
 
-## Not yet
+## Each person's own account
 
-- Signing in to the application as each person (OAuth), so each sees only what they may see there. Today every member of the team reads through the team's key, whatever their area.
+By default the application sees the team asking, through the team's key, so everyone reads what that key reads. When the application has accounts of its own and its MCP server signs people in (OAuth, as MCP servers with accounts do), a lead can choose, under **Who the application sees asking**:
+
+| Choice | What happens |
+|---|---|
+| **The team, with its key** | As before: every call goes with the header. |
+| **Each person, with their own account** | Every call goes as the person it is made for, with their account. Whoever has not connected one cannot use it, and the assistant tells them how. |
+| **Each person, or the team's key** | Whoever connected their account goes as themselves; the others go with the team's key. |
+
+Each person connects their account once, in **Security › Applications**: the platform sends them to the application's own sign-in page, and they come back with their account connected. The platform registers itself with the application the first time (dynamic client registration), uses PKCE, keeps each person's tokens encrypted, and refreshes them when they expire. If the application no longer takes them (the person signed out there, or was removed), the account is forgotten and the person is asked to connect it again.
+
+"Made for" a person means:
+
+- the assistant's calls, in their questions;
+- the actions they confirm;
+- the live tiles of the dashboards they look at, read with their account and kept apart from everyone else's;
+- the deliveries and scheduled questions they set, read as them;
+- a share link, read as whoever shared it.
+
+So what each one sees is what the application lets them see.
+
+Without a key of the team's, an application of personal accounts is added without its tools: the lead connects their own account in it, and its tools are read with it. **Read tools again** uses the lead's account too. Changing an application's address forgets every account in it, and a person who leaves the team loses theirs. Connecting and disconnecting are in the team's activity log.

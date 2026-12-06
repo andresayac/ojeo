@@ -283,7 +283,7 @@ The second thing the assistant does: a person asks a question and it investigate
 | MCP-7 | If a server does not respond, the AI says so, states what it could not verify and continues. | Later | Done |
 | MCP-8 | With many tools, the AI loads only the ones it needs. | Later | Done: from 15 enabled tools (or about 10,000 tokens of definitions), the applications' tools go deferred behind the API's tool search, with a short list of applications and tool names in the system prompt; the platform's own tools stay loaded. Not with OpenAI-compatible models, which get every tool |
 | MCP-9 | New approval if a server's tools change; action tools with human confirmation. | Later | Done: a changed tool is off until a lead approves it again; in the chat, an action runs only when the person confirms the call with its exact arguments, once and within the hour |
-| MCP-10 | Per-user authentication against the application; live tiles from a tool. | Later | Partial: live tiles done (a dataset reads a read tool as a table, {{app:…}}, and a dashboard on data kept a minute or less reads it again by itself). Each person signing in to the application is not done: the team's key is used |
+| MCP-10 | Per-user authentication against the application; live tiles from a tool. | Later | Done. Live tiles: a dataset reads a read tool as a table ({{app:…}}), and a dashboard on data kept a minute or less reads it again by itself. Each person's account: a lead chooses whether the application sees the team (its key), each person (their own account) or each person with the team's key as fallback; each person connects their account once with the application's OAuth (dynamic registration, PKCE, tokens kept encrypted and refreshed), and every call made for them goes with it: questions, confirmed actions, live tiles (kept apart per person), deliveries |
 
 ---
 
@@ -303,7 +303,7 @@ Core requirements, by step of the loop:
 | Sign-in and tokens | 2 | 0 | 0 |
 | **Core, total (61)** | **60** | **1** | **0** |
 
-Around the core: the 33 support requirements are done. Of the 38 later requirements, 32 are done (ANA-12, ANA-13, AUT-3, CMP-7, CMP-8, CMP-9, CMP-10, CON-3, CON-4, CON-6, CRE-12, CRE-14, FUE-9, FUE-12, IA-9, IA-10, MCP-2 to MCP-9, SHR-3, SHR-4, SHR-5, TAB-8, TAB-14, TAB-15, TAB-16, TAB-18), 4 are partly covered (AUT-4, CRE-15, FUE-13, MCP-10) and 2 are not started (EQU-7, FUE-11).
+Around the core: the 33 support requirements are done. Of the 38 later requirements, 33 are done (ANA-12, ANA-13, AUT-3, CMP-7, CMP-8, CMP-9, CMP-10, CON-3, CON-4, CON-6, CRE-12, CRE-14, FUE-9, FUE-12, IA-9, IA-10, MCP-2 to MCP-10, SHR-3, SHR-4, SHR-5, TAB-8, TAB-14, TAB-15, TAB-16, TAB-18), 3 are partly covered (AUT-4, CRE-15, FUE-13) and 2 are not started (EQU-7, FUE-11).
 
 So the loop from creating a report to delivering it is built, and a first report no longer needs a database: a file or the sample data is enough. What is left in the core is the product's name (OSS-1).
 
@@ -328,7 +328,7 @@ In this order. Each item closes a gap in the core.
 5. **Open source basics** (OSS-1): license, contribution guide and public repository are done; the name is still the owner's decision.
 6. **Components from real reports** (CMP-6): done, with dependent and search filters (TAB-13).
 
-After the core, in the order they are most likely to matter: plugins for connectors, themes and formats (CMP-9, done), and application connectors over MCP (MCP-2 to MCP-10, all but per-person sign-in done).
+After the core, in the order they are most likely to matter: plugins for connectors, themes and formats (CMP-9, done), and application connectors over MCP (MCP-2 to MCP-10, done).
 
 What has been delivered so far is described in the README: the MCP server and the data layer, the page format with its components and plugins, administration, the Docker installation, the assistant next to the dashboard, the creation wizard, editing by selecting and touching, version history, the analysis assistant, guides, certified datasets, the audit log, the regional and currency settings, the controls to edit a component by hand, the design systems, the assistant looking at the dashboard, single sign-on, the team's own components, the plugin kit, alerts with reconciliation checks, embedding in other sites, scheduled investigations, two-step sign-in, and investigations shared with the team.
 

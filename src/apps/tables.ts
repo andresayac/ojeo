@@ -5,8 +5,9 @@ import type { SecretBox } from '../crypto.js';
 import type { Db } from '../db.js';
 import { UserError } from '../errors.js';
 import type { AppRef } from '../sql-guard.js';
-import { endpointOf, syncTools, unusable, type AppRow } from './apps.js';
-import { logCall, readResult, silenceOf } from './calls.js';
+import { syncTools, unusable, type AppRow } from './apps.js';
+import { endpointFor } from './accounts.js';
+import { logCall, outcomeOf, readResult, silenceOf } from './calls.js';
 import { AppError, openApp } from './client.js';
 import { tableOf } from './toolbox.js';
 
@@ -91,13 +92,14 @@ function rowsOf(structured: unknown, text: string, call: AppTableCall): { column
 
 /** The rows a tool gives a dataset, with the person's call logged. */
 export async function appTable(
-  services: { db: Db; pool: { box: SecretBox } },
+  services: { db: Db; pool: { box: SecretBox }; publicUrl?: string | undefined },
   who: Principal,
   call: AppTableCall,
 ): Promise<{ name: string; columns: ColumnInfo[]; rows: unknown[][] }> {
   const { db } = services;
   const app = await readableTool(db, who.teamId, call.app, call.tool);
-  const key = `${app.id}|${call.tool}|${app.hash}|${JSON.stringify(call.args)}`;
+  // With each person's account, each person's rows: the same call is shared only between the same person's reads.
+  const key = `${app.id}|${call.tool}|${app.hash}|${JSON.stringify(call.args)}${app.sign_in === 'team' ? '' : `|${who.userId}`}`;
   const now = Date.now();
   for (const [k, v] of recent) if (now - v.at > APP_TABLE_FLOOR_MS) recent.delete(k);
   let entry = recent.get(key);
@@ -113,7 +115,7 @@ export async function appTable(
   return { name: call.table, ...(await entry.table) };
 }
 
-async function fetchTable(services: { db: Db; pool: { box: SecretBox } }, who: Principal, app: AppRow & { hash: string }, call: AppTableCall) {
+async function fetchTable(services: { db: Db; pool: { box: SecretBox }; publicUrl?: string | undefined }, who: Principal, app: AppRow & { hash: string }, call: AppTableCall) {
   const { db } = services;
   const base = { teamId: who.teamId, appId: app.id, app: call.app, tool: call.tool, userId: who.userId, conversationId: null, source: 'dataset' as const, args: call.args };
   const silence = silenceOf(app.id);
@@ -125,7 +127,7 @@ async function fetchTable(services: { db: Db; pool: { box: SecretBox } }, who: P
   const started = performance.now();
   let session: Awaited<ReturnType<typeof openApp>> | null = null;
   try {
-    session = await openApp(endpointOf(services.pool.box, app));
+    session = await openApp(await endpointFor({ db, box: services.pool.box, publicUrl: services.publicUrl ?? '' }, app, who.userId));
     const listed = await session.tools();
     await syncTools(db, app.id, listed);
     if (listed.find((t) => t.name === call.tool)?.hash !== app.hash) {
@@ -154,7 +156,7 @@ async function fetchTable(services: { db: Db; pool: { box: SecretBox } }, who: P
     const failure = err instanceof AppError ? err : null;
     if (!failure) throw err;
     if (failure.failure === 'timeout' || failure.failure === 'unreachable') silence.missed();
-    await logCall(db, { ...base, outcome: failure.failure === 'rejected' ? 'error' : failure.failure, ms: Math.round(performance.now() - started), error: failure.message });
+    await logCall(db, { ...base, outcome: outcomeOf(failure), ms: Math.round(performance.now() - started), error: failure.message });
     throw unusable(failure, app.timeout_ms);
   } finally {
     await session?.close();

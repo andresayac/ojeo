@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { RefreshCw } from 'lucide-react';
-import { admin, type AppCall, type AppInput, type AppTool, type AppToolChanges, type AppToolClass, type TeamApp } from '../api';
+import { admin, api, type AppCall, type AppInput, type AppSignIn, type AppTool, type AppToolChanges, type AppToolClass, type TeamApp } from '../api';
 import { currentLanguage, relativeTime, t, type MessageKey } from '../i18n';
 import { confirmAction, ErrorText, Icon, Notice, useAction, useLoad, WarnTag } from '../ui';
 
@@ -38,9 +38,9 @@ export function Apps({ team, reload }: { team: string; reload: () => Promise<voi
       {adding ? (
         <NewApp
           team={team}
-          onDone={async (tools) => {
+          onDone={async (tools, needsAccount) => {
             setAdding(false);
-            setNotice({ text: t('apps.added', { n: tools }), warn: false });
+            setNotice({ text: needsAccount ? t('apps.addedNeedsAccount') : t('apps.added', { n: tools }), warn: false });
             await refresh();
           }}
           onCancel={() => setAdding(false)}
@@ -103,9 +103,27 @@ function AppCard({ team, app, reload, setNotice }: { team: string; app: TeamApp;
             {app.url}
             {app.header_name ? ` · ${t('apps.meta.header', { header: app.header_name })}` : ` · ${t('apps.meta.noHeader')}`}
             {` · ${t('apps.meta.timeout', { s: app.timeout_s })}`}
+            {app.sign_in !== 'team' && ` · ${t(app.sign_in === 'person' ? 'apps.meta.person' : 'apps.meta.personOrTeam', { n: app.accounts })}`}
             {app.checked_at ? ` · ${t('apps.meta.checked', { when: relativeTime(app.checked_at) })}` : ''}
           </span>
           {waiting > 0 && <WarnTag>{t('apps.waiting', { n: waiting })}</WarnTag>}
+          {app.sign_in !== 'team' && !app.has_secret && app.tools.length === 0 && (
+            <span className="row">
+              <span className="muted small">{t('apps.readWithAccount')}</span>
+              <button
+                type="button"
+                className="btn btn-small btn-primary"
+                disabled={action.busy}
+                onClick={() =>
+                  void action.run(async () => {
+                    location.assign((await api.connectApp(app.name)).url);
+                  })
+                }
+              >
+                {t('myApps.connect')}
+              </button>
+            </span>
+          )}
         </div>
         <div className="row">
           <button
@@ -352,6 +370,15 @@ function AppFields({ form, set, editing }: { form: Required<Omit<AppInput, 'head
         <span>{t('apps.description')}</span>
         <input value={form.description} maxLength={500} onChange={(e) => set({ ...form, description: e.target.value })} placeholder={t('apps.descriptionHint')} />
       </label>
+      <label className="field">
+        <span>{t('apps.signIn')}</span>
+        <select value={form.sign_in} onChange={(e) => set({ ...form, sign_in: e.target.value as AppSignIn })}>
+          <option value="team">{t('apps.signIn.team')}</option>
+          <option value="person">{t('apps.signIn.person')}</option>
+          <option value="person_or_team">{t('apps.signIn.personOrTeam')}</option>
+        </select>
+      </label>
+      {form.sign_in !== 'team' && <p className="muted small">{t(form.sign_in === 'person' ? 'apps.signIn.personHint' : 'apps.signIn.personOrTeamHint')}</p>}
       <div className="row">
         <label className="field">
           <span>{t('apps.header')}</span>
@@ -377,8 +404,8 @@ function AppFields({ form, set, editing }: { form: Required<Omit<AppInput, 'head
   );
 }
 
-function NewApp({ team, onDone, onCancel }: { team: string; onDone: (tools: number) => Promise<void>; onCancel: () => void }) {
-  const [form, setForm] = useState({ name: '', url: '', description: '', header_name: '', secret: '', timeout_s: 30 });
+function NewApp({ team, onDone, onCancel }: { team: string; onDone: (tools: number, needsAccount: boolean) => Promise<void>; onCancel: () => void }) {
+  const [form, setForm] = useState({ name: '', url: '', description: '', header_name: '', secret: '', timeout_s: 30, sign_in: 'team' as AppSignIn });
   const action = useAction();
   return (
     <form
@@ -387,7 +414,7 @@ function NewApp({ team, onDone, onCancel }: { team: string; onDone: (tools: numb
         e.preventDefault();
         void action.run(async () => {
           const r = await admin.createApp(team, { ...form, ...(form.header_name.trim() ? {} : { header_name: '', secret: '' }) });
-          await onDone(r.tools);
+          await onDone(r.tools, Boolean(r.needs_account));
         });
       }}
     >
@@ -407,7 +434,7 @@ function NewApp({ team, onDone, onCancel }: { team: string; onDone: (tools: numb
 }
 
 function EditApp({ team, app, onDone, onCancel }: { team: string; app: TeamApp; onDone: (c: AppToolChanges) => Promise<void>; onCancel: () => void }) {
-  const [form, setForm] = useState({ name: app.name, url: app.url, description: app.description, header_name: app.header_name ?? '', secret: '', timeout_s: app.timeout_s });
+  const [form, setForm] = useState({ name: app.name, url: app.url, description: app.description, header_name: app.header_name ?? '', secret: '', timeout_s: app.timeout_s, sign_in: app.sign_in });
   const action = useAction();
   return (
     <form
@@ -420,6 +447,7 @@ function EditApp({ team, app, onDone, onCancel }: { team: string; app: TeamApp; 
             url: form.url,
             description: form.description,
             timeout_s: form.timeout_s,
+            sign_in: form.sign_in,
             header_name: header ? header : null,
             ...(header && form.secret ? { secret: form.secret } : {}),
           });

@@ -1046,9 +1046,23 @@ export interface TeamApp {
   header_name: string | null;
   has_secret: boolean;
   timeout_s: number;
+  /** Who the application sees asking: the team's key, or each person's own account (with the team's key as fallback). */
+  sign_in: AppSignIn;
+  /** People who connected their own account in it. */
+  accounts: number;
   checked_at: string | null;
   created_by: string | null;
   tools: AppTool[];
+}
+
+export type AppSignIn = 'team' | 'person' | 'person_or_team';
+
+/** A team application that uses each person's account, and whether this person connected theirs. */
+export interface MyAppAccount {
+  name: string;
+  description: string;
+  sign_in: Exclude<AppSignIn, 'team'>;
+  connected_at: string | null;
 }
 
 export interface AppCall {
@@ -1074,6 +1088,7 @@ export interface AppInput {
   header_name?: string | null;
   secret?: string;
   timeout_s?: number;
+  sign_in?: AppSignIn;
 }
 
 /** What reading an application's tools again found. */
@@ -1643,7 +1658,7 @@ export const admin = {
   deleteConnection: (team: string, name: string) => request<{ ok: true }>('DELETE', `${teamPath(team)}/connections/${enc(name)}`),
   /** The team's applications (MCP servers), their tools and the latest calls. */
   apps: (team: string) => request<{ apps: TeamApp[]; calls: AppCall[] }>('GET', `${teamPath(team)}/apps`),
-  createApp: (team: string, input: AppInput) => request<{ ok: true; tools: number }>('POST', `${teamPath(team)}/apps`, input),
+  createApp: (team: string, input: AppInput) => request<{ ok: true; tools: number; needs_account?: true }>('POST', `${teamPath(team)}/apps`, input),
   updateApp: (team: string, name: string, input: AppInput) => request<{ ok: true } & AppToolChanges>('PATCH', `${teamPath(team)}/apps/${enc(name)}`, input),
   deleteApp: (team: string, name: string) => request<{ ok: true }>('DELETE', `${teamPath(team)}/apps/${enc(name)}`),
   refreshApp: (team: string, name: string) => request<{ ok: true } & AppToolChanges>('POST', `${teamPath(team)}/apps/${enc(name)}/refresh`, {}),
@@ -1895,6 +1910,11 @@ export const security = {
 };
 
 export const api = {
+  /** The person's own accounts in the team's applications. */
+  myApps: () => request<{ apps: MyAppAccount[] }>('GET', '/api/me/apps'),
+  /** Starts signing in to an application as oneself: the browser goes to the address returned. */
+  connectApp: (name: string) => request<{ url: string }>('POST', `/api/me/apps/${enc(name)}/sign-in`, {}),
+  disconnectApp: (name: string) => request<{ ok: true }>('DELETE', `/api/me/apps/${enc(name)}`),
   me: () => request<Me>('GET', '/api/me'),
   login: (email: string, password: string) => request<{ ok: true } | SecondStep>('POST', '/api/auth/login', { email, password }),
   logout: () => request<{ ok: true }>('POST', '/api/auth/logout', {}),

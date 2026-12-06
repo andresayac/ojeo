@@ -242,6 +242,9 @@ export async function removeMember(db: Db, input: { team: string; email: string 
       [userId, team.id],
     );
     await tx.query('UPDATE api_tokens SET revoked_at = now() WHERE user_id = $1 AND team_id = $2 AND revoked_at IS NULL', [userId, team.id]);
+    // Their own accounts in the team's applications are forgotten too: no token of theirs stays behind.
+    await tx.query('DELETE FROM app_accounts WHERE user_id = $1 AND app_id IN (SELECT id FROM apps WHERE team_id = $2)', [userId, team.id]);
+    await tx.query('DELETE FROM app_sign_ins WHERE user_id = $1 AND app_id IN (SELECT id FROM apps WHERE team_id = $2)', [userId, team.id]);
     await tx.query('UPDATE share_links SET revoked_at = now() WHERE created_by = $1 AND team_id = $2 AND revoked_at IS NULL', [userId, team.id]);
     await tx.query(
       `UPDATE invitations SET revoked_at = now()
