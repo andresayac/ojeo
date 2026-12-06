@@ -33,7 +33,6 @@ function SourceBadge() {
   const content = (
     <>
       <GitHubMark />
-      {t('login.badge')}
     </>
   );
   return SOURCE_URL ? (

@@ -16,8 +16,6 @@ export const es: Record<MessageKey, string> = {
   'login.forgot': '¿Has olvidado la contraseña? Pide a tu administrador un enlace para elegir una nueva.',
   'login.forgotLink': '¿Has olvidado la contraseña?',
   'login.tagline': 'Pide un informe con tus palabras y tenlo con tus propios datos, listo para compartir con tu equipo.',
-  'login.badge': 'Código abierto en GitHub',
-
   'nav.team': 'Equipo',
   'nav.connect': 'Conectar Claude',
   'nav.admin': 'Administración',

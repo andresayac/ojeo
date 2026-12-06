@@ -14,8 +14,6 @@ export const en = {
   'login.forgot': 'Forgot your password? Ask your administrator for a link to set a new one.',
   'login.forgotLink': 'Forgot your password?',
   'login.tagline': 'Ask for a report in your own words and get it from your own data, ready to share with your team.',
-  'login.badge': 'Open source on GitHub',
-
   'nav.team': 'Team',
   'nav.connect': 'Connect Claude',
   'nav.admin': 'Admin',
