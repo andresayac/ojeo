@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react';
-import { Check, ChevronRight, Pencil, Redo2, Share2, Sparkles, Undo2 } from 'lucide-react';
+import { Check, ChevronRight, MessageSquare, Pencil, Redo2, Share2, Sparkles, Undo2 } from 'lucide-react';
 import { audienceLabel, type Dashboard } from '../../api';
-import { relativeTime, t } from '../../i18n';
+import { plural, relativeTime, t } from '../../i18n';
 import { Link } from '../../router';
 import { Icon } from '../../ui';
 import type { Panel } from './Inspector';
@@ -25,6 +25,8 @@ export function DashboardHeader(props: {
   aiEnabled: boolean;
   /** The side panel open, if any. */
   shown: Panel | null;
+  /** Threads of comments still open; undefined: no comments here (an earlier version). */
+  comments?: number | undefined;
   onToggle: (panel: Panel) => void;
   children: ReactNode;
 }) {
@@ -66,6 +68,19 @@ export function DashboardHeader(props: {
           <button type="button" className="btn btn-ai" aria-pressed={props.shown === 'assistant'} onClick={() => props.onToggle('assistant')}>
             <Icon icon={Sparkles} />
             <span className="btn-label">{t('chat.open')}</span>
+          </button>
+        )}
+        {props.comments !== undefined && !props.studio && (
+          <button
+            type="button"
+            className="btn"
+            aria-pressed={props.shown === 'comments'}
+            onClick={() => props.onToggle('comments')}
+            aria-label={props.comments ? plural(props.comments, 'cm.buttonCount.one', 'cm.buttonCount.other') : t('cm.title')}
+          >
+            <Icon icon={MessageSquare} />
+            <span className="btn-label">{t('cm.title')}</span>
+            {props.comments ? <span className="count" aria-hidden="true">{props.comments}</span> : null}
           </button>
         )}
         {dash.can_edit && !archived && !props.studio && (

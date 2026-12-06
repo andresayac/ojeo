@@ -167,6 +167,8 @@ export function SelectionCard(props: {
   data: DashboardData | null;
   canAsk: boolean;
   onAsk: () => void;
+  /** Comment on the block of the selection; absent where comments are not written (an earlier version). */
+  onComment?: (() => void) | undefined;
   onClear: () => void;
   onPath: (depth: number) => void;
   /** Starts selecting again, from wherever the person is on the page. */
@@ -233,6 +235,11 @@ export function SelectionCard(props: {
         {props.canAsk && (
           <button type="button" className="btn btn-primary btn-small" onClick={props.onAsk}>
             {t('sel.ask')}
+          </button>
+        )}
+        {props.onComment && (
+          <button type="button" className="btn btn-small" onClick={props.onComment}>
+            {t('sel.comment')}
           </button>
         )}
         <button type="button" className="btn btn-small" onClick={props.onSelectAnother}>

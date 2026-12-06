@@ -485,6 +485,34 @@ test('a question scheduled for the analysis assistant runs when asked, and its a
   await expect(page.getByText(SCRIPTED.conclusion)).toBeVisible();
 });
 
+test('a block gets a comment and a reply in the side panel, and the thread is resolved', async () => {
+  await page.goto(`/d/${DASHBOARD}`);
+  await page.getByRole('button', { name: 'Comments', exact: true }).click();
+  await page.getByRole('button', { name: 'New comment' }).click();
+  await page.getByRole('combobox', { name: 'New comment' }).fill('Is this the whole month?');
+  await page.getByRole('button', { name: 'Send' }).click();
+  const thread = page.getByRole('article', { name: /^Thread started by/ });
+  await expect(thread.getByText('Is this the whole month?')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Comments: 1 open' })).toBeVisible();
+  await thread.getByRole('button', { name: 'Reply' }).click();
+  await page.getByRole('combobox', { name: 'Reply' }).fill('Yes, up to yesterday.');
+  await thread.getByRole('button', { name: 'Send' }).click();
+  await expect(thread.getByText('Yes, up to yesterday.')).toBeVisible();
+  for (const theme of ['light', 'dark'] as const) {
+    await page.emulateMedia({ colorScheme: theme });
+    await page.evaluate(async () => {
+      const doc = (globalThis as unknown as { document: { getAnimations(): { finished: Promise<unknown> }[] } }).document;
+      await Promise.all(doc.getAnimations().map((a) => a.finished));
+    });
+    const result = await new AxeBuilder({ page }).include('.comments-panel').withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']).analyze();
+    expect(result.violations.map((v) => `${theme}: ${v.id} at ${v.nodes.map((n) => n.target.join(' ')).join('; ')}`)).toEqual([]);
+  }
+  await page.emulateMedia({ colorScheme: null });
+  await thread.getByRole('button', { name: 'Resolve' }).click();
+  await expect(page.getByText(/^No open comments\./)).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Comments', exact: true })).toBeVisible();
+});
+
 test('a team lead connects another application and decides which of its tools the assistant may read', async () => {
   const team = ((await (await page.request.get('/api/me')).json()) as { active_team: string }).active_team;
   // A pretend CRM behind an MCP server, wanting a key in X-API-Key.

@@ -22,6 +22,7 @@ import { FilterBar, updatedText } from './dashboard/filters';
 import { DashboardFrame, type FrameRequest } from './dashboard/frame';
 import { AssumptionsBody, BlockProperties, Inspector, InspectorEmpty, inspectorPanels, type Panel } from './dashboard/Inspector';
 import { ReadingPanel } from './dashboard/ReadingPanel';
+import { CommentsPanel } from './dashboard/CommentsPanel';
 import { TemplatePanel } from './dashboard/TemplatePanel';
 import { MoreMenu } from './dashboard/MoreMenu';
 import { outlineOf } from './dashboard/outline';
@@ -81,7 +82,11 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
   const [notice, setNotice] = useState('');
   const [drill, setDrill] = useState<Extract<FrameRequest, { type: 'drill' }> | null>(null);
   // The one side panel: the assistant (open when a link names a conversation), the selection, the versions or the assumptions.
-  const [panel, setPanel] = useState<Panel | null>(() => (query.has('chat') ? 'assistant' : null));
+  const [panel, setPanel] = useState<Panel | null>(() => (query.has('chat') ? 'assistant' : query.has('comments') ? 'comments' : null));
+  // Comments: the threads still open, a block to comment on (from a selection), and a thread an email's link names.
+  const [openComments, setOpenComments] = useState<number | null>(null);
+  const [commentOn, setCommentOn] = useState<string | null>(null);
+  const [commentFocus] = useState(() => query.get('comments'));
   // Once opened, the assistant stays alive behind the other panels, so a running answer is not cut.
   const [chatAlive, setChatAlive] = useState(() => query.has('chat'));
   const [chatId] = useState(() => query.get('chat'));
@@ -339,6 +344,8 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
     canEdit: dash.can_edit,
     assumptions: assumptions.length,
     reading: readable || draftEditable,
+    // Not on an earlier version: comments are on the dashboard, read with the version people see.
+    ...(dash.version.kind !== 'history' ? { comments: openComments ?? dash.open_comments ?? 0 } : {}),
   });
   const shown = panel && panels.some((p) => p.id === panel) ? panel : null;
   const toggle = (p: Panel) => setPanel((now) => (now === p ? null : p));
@@ -363,6 +370,14 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
         data={data}
         canAsk={Boolean(aiUsage?.enabled)}
         onAsk={() => setPanel('assistant')}
+        onComment={
+          dash.version.kind !== 'history'
+            ? () => {
+                setCommentOn(selection.block);
+                setPanel('comments');
+              }
+            : undefined
+        }
         onClear={clearSelection}
         onPath={(depth) => tellFrame({ type: 'select-path', depth })}
         onSelectAnother={startSelecting}
@@ -449,6 +464,18 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
         onEdit={(edit) => drafts.applyEdit(edit, dash.version.number)}
       />
     );
+  } else if (shown === 'comments') {
+    body = (
+      <CommentsPanel
+        name={name}
+        blocks={outline.map((b) => ({ name: b.name, label: b.label }))}
+        startOn={commentOn}
+        onStarted={() => setCommentOn(null)}
+        focus={commentFocus}
+        onOpenCount={setOpenComments}
+        readOnly={archived}
+      />
+    );
   } else if (shown === 'assumptions') {
     body = <AssumptionsBody assumptions={assumptions} busy={drafts.busy} onChecked={(keep) => drafts.applyEdit({ op: 'assumptions', keep })} />;
   }
@@ -468,6 +495,7 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
           onToggleEditing={toggleEditing}
           aiEnabled={Boolean(aiUsage?.enabled)}
           shown={shown}
+          comments={dash.version.kind !== 'history' ? (openComments ?? dash.open_comments ?? 0) : undefined}
           onToggle={toggle}
         >
           <MoreMenu
