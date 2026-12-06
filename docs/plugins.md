@@ -113,6 +113,46 @@ A format appears next to CSV:
 
 Writing one file has 30 seconds. Data is as people may read it: never put anything in a file that runs when it is opened (a formula, a macro).
 
+## The gallery
+
+A gallery is an index of plugins others wrote: each one a zip at an address,
+with its fingerprint (sha256). The platform reads the project's own gallery
+(the `gallery` folder of its repository) unless `PLUGIN_GALLERY` names another
+(an https address or a file) or is `off`.
+
+Installation admins see it in **Administration › Plugins**, next to the
+plugins the installation has. **Install** (or `npm run cli -- plugin install
+<name>`, `--upgrade` for a newer version) downloads the zip and checks it
+before anything is written:
+
+- its fingerprint and size are the ones the gallery gives;
+- its files stay inside the plugin's folder and are of the kinds a plugin
+  carries (code, styles, data, pictures, fonts, texts), within 60 MB;
+- its manifest loads as the server will read it, with the name, version, what
+  it adds and whether it has server code that the gallery says;
+- it clashes with nothing installed (a tag, a kind of database, a scheme, a
+  format), and it is not one of the plugins that come with the platform.
+
+It goes in `DATA_DIR/plugins`, kept with the rest of the data (a Docker
+volume), and loads when the server starts again. Team leads then turn on its
+components; its server code, if any, runs only if `SERVER_PLUGINS` names it.
+**Remove** (`plugin remove <name>`) takes it out at the next start. Installing
+and removing are in every organization's activity log.
+
+To publish one, `npm run cli -- plugin pack <folder> --index <gallery>/index.json`
+writes its zip beside the index and adds (or replaces) its entry. The same
+files always make the same zip. An index is JSON:
+
+```json
+{ "plugins": [ { "name": "gauge", "version": "1.0.0", "title": "Gauge", "description": "…",
+  "platform": 1, "adds": ["components"], "server": false,
+  "url": "gauge-1.0.0.zip", "sha256": "…", "size": 3116 } ] }
+```
+
+`url` is absolute or relative to the index; `author`, `homepage` and
+`license` are optional. Any https address can host a gallery. The project's
+takes plugins by pull request: see [gallery/README.md](../gallery/README.md).
+
 ## The kit
 
 From the platform's folder, built (`pnpm build`):
@@ -121,6 +161,7 @@ From the platform's folder, built (`pnpm build`):
 - `npm run cli -- plugin check <folder> [--pictures <folder>] [--browser <path>]`: reads it as the server will (manifest, contract version, code that compiles, tags no other plugin has, themes' colors), loads its server module and writes a file in each format with the sample data, and draws every component's example with the sample data, light and dark, in a headless Chromium; it lists what is wrong and exits with an error when something is. `--pictures` keeps the drawings and the files.
 - `npm run cli -- plugin preview <folder> [--port <n>]`: a page (http://127.0.0.1:4180 by default) that draws each example in the real frame, wide and narrow, light or dark, and draws it again on every save.
 - `npm run cli -- plugin guide`: the contract, as below.
+- `npm run cli -- plugin pack <folder> [--index <index.json>]`: the plugin as a zip for a gallery, and its entry (see the gallery above).
 
 None of them needs the platform's database. `check` (for components) and `preview` need a browser: Playwright's Chromium (`npx playwright install chromium`) or `--browser`.
 

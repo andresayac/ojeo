@@ -191,7 +191,8 @@ Without `DATABASE_URL` an embedded PostgreSQL keeps its files in `./data`. Only 
 | `token create`, `token revoke` | Personal tokens for the MCP server |
 | `connection create`, `connection databases`, `connection test` | Team connections and the databases they use |
 | `plugin list`, `plugin enable`, `plugin disable` | Installed plugins and which teams use them |
-| `plugin new`, `plugin check`, `plugin preview`, `plugin guide` | The plugin kit, without the database: a plugin to start from, a check that draws its examples, a live preview, the contract ([docs/plugins.md](docs/plugins.md)) |
+| `plugin new`, `plugin check`, `plugin preview`, `plugin guide`, `plugin pack` | The plugin kit, without the database: a plugin to start from, a check that draws its examples, a live preview, the contract, a zip for a gallery ([docs/plugins.md](docs/plugins.md)) |
+| `plugin gallery`, `plugin install`, `plugin remove` | The plugin gallery: what it offers, installing (checked first) or removing one in `DATA_DIR/plugins`; it applies at the next start |
 
 Run `npm run cli -- help` for the options.
 
@@ -256,6 +257,7 @@ Copy `.env.example` to `.env`.
 | `SECRET_KEY` | Encryption key (32 bytes, base64). Required with `NODE_ENV=production` |
 | `PLUGINS_DIR` | Folder with the installed plugins. Default `./plugins` |
 | `SERVER_PLUGINS` | Plugins whose server code may run in the server (their connectors and download formats), by folder name and comma separated, e.g. `excel,sqlite`; `none` for none. Unset: the ones that ship with the platform (`excel`, `sqlite`). That code runs with the server's own rights, so name only plugins you trust |
+| `PLUGIN_GALLERY` | Where the plugin gallery's index is: an https address or a file; `off` for none. Unset: the project's own (the `gallery` folder of its repository). Read only when an installation admin opens **Administration › Plugins** or runs `plugin gallery` |
 | `SQLITE_DIR` | Folder of SQLite database files the `sqlite` plugin may open, read-only; a connection names a file in it (`sqlite:sales.db`). Unset: no SQLite connection works |
 | `TIMEZONE` | Time zone that defines "today" for date filters, for teams that set none. Default `UTC` |
 | `LOCALE` | Language tag of the installation (`en-US`, `es-ES`; checked at start) (default interface language and emails) and number and date format in dashboards for teams that set none. Default `en-US` |
@@ -271,6 +273,8 @@ A plugin is a folder in `plugins/` with a `plugin.json` manifest. It can add:
 - **components** for dashboards, with a browser script drawn in the isolated frame; team leads turn them on for their team;
 - **themes**: an organization admin adds one to the organization's design systems (**Administration**, the organization's page), as a copy to change;
 - **connectors** to kinds of database the platform does not have, and **download formats** besides CSV, for data sources, detail lists and scheduled deliveries. These are code that runs in the server, so only plugins named in `SERVER_PLUGINS` run it.
+
+Installation admins install more from the **gallery** (**Administration › Plugins**, or `plugin install <name>`): each plugin is checked against the fingerprint the gallery gives and read as the server will before it goes in `DATA_DIR/plugins`, and loads at the next start. `plugin pack` makes a plugin's zip and its entry for a gallery.
 
 Three ship with the platform as examples of the last three: `sqlite` (SQLite files from `SQLITE_DIR`, read-only, each query in a process of its own that ends at its time limit), `excel` (data as `.xlsx`: numbers as numbers, dates as dates, the header frozen, never a formula) and `themes` (three themes). See [plugins/README.md](plugins/README.md) and [docs/plugins.md](docs/plugins.md).
 

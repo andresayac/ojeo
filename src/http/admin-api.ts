@@ -25,7 +25,8 @@ import {
   type Role,
   type TeamRef,
 } from '../admin.js';
-import { pluginKind, usesCredentials } from '../connectors/kinds.js';
+import { pluginKind, serverCodeRuns, usesCredentials } from '../connectors/kinds.js';
+import { addsOf, installedOnDisk, installedRecords, installPlugin, readGallery, removePlugin, type Gallery } from '../plugin-gallery.js';
 import {
   canManageOrganization,
   canManageTeam,
@@ -297,6 +298,105 @@ export function adminRoutes(app: ApiApp, services: PlatformServices, options: Ad
   };
 
   // ------------------------------------------------------------ installation
+
+  /** An entry in every organization's activity: what the installation admin did affects them all. */
+  const auditEverywhere = async (actorId: string, action: string, target: string, details: Record<string, unknown>) => {
+    for (const o of await db.query<{ id: string }>('SELECT id FROM organizations')) await audit(db, { organizationId: o.id, actorId, action, target, details });
+  };
+
+  const pluginSetup = () => {
+    if (!services.pluginSetup) throw new UserError('Plugins are not managed from here in this installation.', 'invalid', 'gallery.unmanaged');
+    return services.pluginSetup;
+  };
+
+  /**
+   * The plugins of the installation and of its gallery. What was installed or
+   * removed since the server started is told apart: it loads at the next start.
+   */
+  app.get(
+    '/api/admin/plugins',
+    guarded(async (c, s) => {
+      await needInstallationAdmin(s.userId);
+      const setup = pluginSetup();
+      const loaded = services.plugins.list();
+      const records = installedRecords(setup.installedDir);
+      const onDisk = installedOnDisk(setup.installedDir);
+      let gallery: Gallery | null = null;
+      let galleryError: string | null = null;
+      if (setup.gallery) {
+        try {
+          gallery = await readGallery(setup.gallery);
+        } catch (err) {
+          galleryError = err instanceof UserError ? err.message : 'The gallery could not be read.';
+        }
+      }
+      const statusOf = (name: string, version: string) => {
+        const p = loaded.find((x) => x.name === name);
+        if (p && p.source !== 'installed') return 'shipped';
+        const have = records.find((r) => r.name === name)?.version ?? (onDisk.includes(name) ? p?.version : undefined);
+        return have === undefined ? 'available' : have === version ? 'installed' : 'update';
+      };
+      return c.json({
+        installed: loaded.map((p) => ({
+          name: p.name,
+          version: p.version,
+          title: p.title,
+          description: p.description,
+          source: p.source ?? 'shipped',
+          adds: addsOf(p),
+          server: Boolean(p.server),
+          server_runs: Boolean(p.server) && serverCodeRuns(p.name),
+          // Installed from a gallery and gone from the folder: it goes at the next start.
+          removed: p.source === 'installed' && !onDisk.includes(p.name),
+          // On disk in another version than the one running: the other loads at the next start.
+          next_version: p.source === 'installed' ? (records.find((r) => r.name === p.name && r.version !== p.version)?.version ?? null) : null,
+        })),
+        // Installed since the server started: they load at the next start.
+        pending: onDisk.filter((n) => !loaded.some((p) => p.name === n)).map((n) => ({ name: n, version: records.find((r) => r.name === n)?.version ?? '' })),
+        gallery: setup.gallery
+          ? {
+              url: gallery?.url ?? setup.gallery,
+              error: galleryError,
+              problems: gallery?.problems ?? [],
+              plugins: (gallery?.plugins ?? []).map((p) => ({ ...p, status: statusOf(p.name, p.version) })),
+            }
+          : null,
+        server_plugins: setup.serverPlugins,
+      });
+    }),
+  );
+
+  app.post(
+    '/api/admin/plugins/install',
+    guarded(async (c, s) => {
+      await needInstallationAdmin(s.userId);
+      const setup = pluginSetup();
+      if (!setup.gallery) throw new UserError('This installation has no gallery (PLUGIN_GALLERY).', 'invalid', 'gallery.off');
+      const b = await body(c);
+      const name = str(b, 'name') ?? '';
+      const done = await installPlugin({
+        gallery: await readGallery(setup.gallery),
+        name,
+        shippedDir: setup.shippedDir,
+        installedDir: setup.installedDir,
+        upgrade: b['upgrade'] === true,
+      });
+      await auditEverywhere(s.userId, 'plugin.install', done.name, { version: done.version, ...(done.replaced ? { replaced: done.replaced } : {}), server: done.server });
+      return c.json({ ...done, server_runs: done.server && setup.serverPlugins.includes(done.name) });
+    }),
+  );
+
+  app.delete(
+    '/api/admin/plugins/:name',
+    guarded(async (c, s) => {
+      await needInstallationAdmin(s.userId);
+      const setup = pluginSetup();
+      const name = c.req.param('name') ?? '';
+      removePlugin({ name, installedDir: setup.installedDir });
+      await auditEverywhere(s.userId, 'plugin.remove', name, {});
+      return c.json({ ok: true });
+    }),
+  );
 
   app.get(
     '/api/admin/installation',

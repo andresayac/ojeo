@@ -1,0 +1,18 @@
+{
+  "plugins": [
+    {
+      "name": "gauge",
+      "version": "1.0.0",
+      "title": "Gauge",
+      "description": "A figure on a half-circle dial from zero to a maximum, with an optional target mark: how full a quota, a budget or a capacity is at a glance.",
+      "platform": 1,
+      "adds": [
+        "components"
+      ],
+      "server": false,
+      "sha256": "b0810b26ef8bada54a51296b352d09c068fce60342e14b94ba617f5c7225d125",
+      "size": 3116,
+      "url": "gauge-1.0.0.zip"
+    }
+  ]
+}

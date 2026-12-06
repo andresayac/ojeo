@@ -117,13 +117,14 @@ function dosTime(d: Date): { time: number; date: number } {
   };
 }
 
-export function zipFiles(files: { path: string; text: string }[], made = new Date()): Buffer {
+/** Files as a zip: text, or bytes (a plugin's pictures and fonts). The same files and date make the same bytes. */
+export function zipFiles(files: ({ path: string; text: string } | { path: string; data: Buffer })[], made = new Date()): Buffer {
   const { time, date } = dosTime(made);
   const locals: Buffer[] = [];
   const centrals: Buffer[] = [];
   let offset = 0;
   for (const f of files) {
-    const data = Buffer.from(f.text, 'utf8');
+    const data = 'data' in f ? f.data : Buffer.from(f.text, 'utf8');
     const packed = deflateRawSync(data);
     const name = Buffer.from(f.path, 'utf8');
     const crc = crc32(data);

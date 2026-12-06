@@ -131,6 +131,7 @@ const services: McpServices = {
   files: runtime.files,
   plugins: runtime.plugins,
   serverPlugins: runtime.serverPlugins,
+  pluginSetup: { shippedDir: config.pluginsDir, installedDir: config.installedPluginsDir, gallery: config.pluginGallery, serverPlugins: config.serverPlugins },
   timeZone: config.timeZone,
   publicUrl: config.publicUrl,
   currency: config.currency,

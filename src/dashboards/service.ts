@@ -129,11 +129,21 @@ export interface PlatformServices extends Services {
   plugins: PluginRegistry;
   /** Plugin code that runs in the server: its formats to download data in. */
   serverPlugins?: ServerPlugins | undefined;
+  /** Where plugins come from, for the installation admin's gallery; absent where it is not managed (tests). */
+  pluginSetup?: PluginSetup | undefined;
   timeZone: string;
 }
 
 /** Who a published dashboard is for (private, area, team) and who edits it (role, listed): see dashboards/access.ts. */
 export type { EditPolicy, Visibility } from './access.js';
+
+/** The platform's plugins folder, the folder of those installed from a gallery, the gallery, and whose server code runs. */
+export interface PluginSetup {
+  shippedDir: string;
+  installedDir: string;
+  gallery: string | null;
+  serverPlugins: string[];
+}
 export type FilterValues = Record<string, string | string[] | undefined>;
 /** A filter's value for a request: a date range's dates, a list's choices, or the text searched ('' for none). */
 export type FilterState = DateRange | string[] | string;

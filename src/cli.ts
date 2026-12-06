@@ -1,5 +1,6 @@
 import { createInterface } from 'node:readline';
-import { dirname } from 'node:path';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { parseArgs } from 'node:util';
 import { loadConfig, loadDotEnv } from './config.js';
 import { isUserError, UserError } from './errors.js';
@@ -30,6 +31,7 @@ import {
 import { componentGuide } from './plugin-contract.js';
 import { usesCredentials } from './connectors/kinds.js';
 import { checkPlugin, newPlugin, previewPlugin } from './plugin-kit.js';
+import { installedRecords, installPlugin, packPlugin, readGallery, removePlugin } from './plugin-gallery.js';
 import { clearTwoFactor } from './two-factor.js';
 
 /** A throwaway connector per kind of database, to check a credential before saving it. */
@@ -72,6 +74,13 @@ Plugin kit (no database needed; see docs/plugins.md):
                                          Reads it as the server will and draws every example, light and dark
   plugin preview <folder> [--port <n>]   Shows its components in the real frame; draws them again on every save
   plugin guide                           How to write a component: the platform's contract
+  plugin pack <folder> [--out <folder>] [--index <index.json>]
+                                         A plugin as a zip for a gallery, and its entry (added to --index)
+
+Plugin gallery (PLUGIN_GALLERY, or --gallery <address or file>):
+  plugin gallery                         The gallery's plugins, and which are installed
+  plugin install <name> [--upgrade]      Downloads, checks and installs one in DATA_DIR/plugins; it loads at the next start
+  plugin remove <name>                   Removes one installed from a gallery
 
 With the embedded database, stop the server before running these commands.`;
 
@@ -371,11 +380,63 @@ async function run(rt: Runtime, command: string, action: string | undefined, fla
   }
 }
 
+/** The gallery's commands: what it offers, and installing or removing one of its plugins. */
+async function gallery(action: string, target: string | undefined, flags: Flags & { upgrade?: boolean }) {
+  const config = loadConfig();
+  const source = flags.gallery ?? config.pluginGallery;
+  if (action === 'remove') {
+    if (!target) throw new UserError('Name the plugin: npm run cli -- plugin remove <name>');
+    removePlugin({ name: target, installedDir: config.installedPluginsDir });
+    console.log(`Plugin "${target}" removed. It goes when the server starts again.`);
+    return;
+  }
+  if (!source) throw new UserError('There is no gallery: set PLUGIN_GALLERY (an address or a file), or give --gallery.');
+  const g = await readGallery(source);
+  for (const p of g.problems) console.log(`! ${p}`);
+  if (action === 'gallery') {
+    const installed = new Map(installedRecords(config.installedPluginsDir).map((r) => [r.name, r.version]));
+    if (!g.plugins.length) console.log(`The gallery at ${g.url} has no plugins.`);
+    for (const p of g.plugins) {
+      const have = installed.get(p.name);
+      const status = existsSync(join(config.pluginsDir, p.name)) ? 'comes with the platform' : have === p.version ? 'installed' : have ? `installed ${have}, ${p.version} available` : 'not installed';
+      console.log(`${p.name} ${p.version}: ${p.title}. Adds ${p.adds.join(', ')}${p.server ? '; has server code' : ''}. ${status}.`);
+    }
+    return;
+  }
+  if (!target) throw new UserError('Name the plugin: npm run cli -- plugin install <name>');
+  const done = await installPlugin({ gallery: g, name: target, shippedDir: config.pluginsDir, installedDir: config.installedPluginsDir, upgrade: Boolean(flags.upgrade) });
+  console.log(`Plugin "${done.name}" ${done.version} ${done.replaced ? `installed over ${done.replaced}` : 'installed'} in ${config.installedPluginsDir}. Start the server again to load it.`);
+  if (done.server) {
+    console.log(
+      config.serverPlugins.includes(done.name)
+        ? 'Its server code (connectors, formats) runs: SERVER_PLUGINS names it.'
+        : `Its server code (connectors, formats) runs only if SERVER_PLUGINS names it (now: ${config.serverPlugins.join(', ') || 'none'}). Read that code first.`,
+    );
+  }
+}
+
 /** The plugin kit's commands. */
 async function kit(action: string, target: string | undefined, flags: Flags) {
   const pluginsDir = process.env['PLUGINS_DIR'] || 'plugins';
   if (action === 'guide') {
     console.log(componentGuide());
+    return;
+  }
+  if (action === 'pack') {
+    if (!target) throw new UserError("Name the plugin's folder: npm run cli -- plugin pack <folder>");
+    const { zip, entry } = packPlugin(target);
+    const out = flags.out ?? (flags.index ? dirname(flags.index) : '.');
+    mkdirSync(out, { recursive: true });
+    const file = `${entry.name}-${entry.version}.zip`;
+    writeFileSync(join(out, file), zip);
+    const listed = { ...entry, url: file };
+    if (flags.index) {
+      const index = existsSync(flags.index) ? (JSON.parse(readFileSync(flags.index, 'utf8')) as { plugins?: { name: string }[] }) : {};
+      const plugins = [...(index.plugins ?? []).filter((p) => p.name !== entry.name), listed].sort((a, b) => a.name.localeCompare(b.name));
+      writeFileSync(flags.index, `${JSON.stringify({ ...index, plugins }, null, 2)}\n`);
+    }
+    console.log(`${join(out, file)}: ${zip.length} bytes, sha256 ${entry.sha256}${flags.index ? `; listed in ${flags.index}` : ''}`);
+    console.log(JSON.stringify(listed, null, 2));
     return;
   }
   if (!target) throw new UserError(`Name the plugin${action === 'new' ? '' : "'s folder"}: npm run cli -- plugin ${action} <${action === 'new' ? 'name' : 'folder'}>`);
@@ -407,10 +468,13 @@ async function main() {
     allowPositionals: true,
     strict: true,
     options: Object.fromEntries(
-      ['name', 'id', 'org', 'email', 'team', 'role', 'prefix', 'url', 'user', 'databases', 'timeout', 'rows', 'area', 'plugin', 'dir', 'pictures', 'port', 'browser'].map((k) => [
-        k,
-        { type: 'string' as const },
-      ]),
+      [
+        ...['name', 'id', 'org', 'email', 'team', 'role', 'prefix', 'url', 'user', 'databases', 'timeout', 'rows', 'area', 'plugin', 'dir', 'pictures', 'port', 'browser', 'gallery', 'out', 'index'].map((k) => [
+          k,
+          { type: 'string' as const },
+        ]),
+        ['upgrade', { type: 'boolean' as const }],
+      ],
     ),
   });
   const [command, action] = positionals;
@@ -420,8 +484,13 @@ async function main() {
   }
   loadDotEnv();
   // The plugin kit works on a folder, without the platform's database.
-  if (command === 'plugin' && action && ['new', 'check', 'preview', 'guide'].includes(action)) {
+  if (command === 'plugin' && action && ['new', 'check', 'preview', 'guide', 'pack'].includes(action)) {
     await kit(action, positionals[2], values as Flags);
+    return;
+  }
+  // So does the gallery: it works on the folder of installed plugins, which loads at the next start.
+  if (command === 'plugin' && action && ['gallery', 'install', 'remove'].includes(action)) {
+    await gallery(action, positionals[2], values as Flags & { upgrade?: boolean });
     return;
   }
   const rt = await openRuntime(loadConfig());

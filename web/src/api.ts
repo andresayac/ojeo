@@ -1562,8 +1562,53 @@ const teamPath = (team: string) => `/api/admin/teams/${team.split('/').map(enc).
 /** A guide file's path in a URL: each part encoded, the slashes kept. */
 const filePath = (path: string) => path.split('/').map(enc).join('/');
 
+/** What a plugin adds, in the gallery's words. */
+export type PluginAdds = 'components' | 'themes' | 'connectors' | 'formats';
+
+/** The installation's plugins and its gallery, for the installation's admins. */
+export interface PluginsAdmin {
+  installed: {
+    name: string;
+    version: string;
+    title: string;
+    description: string;
+    source: 'shipped' | 'installed';
+    adds: PluginAdds[];
+    server: boolean;
+    server_runs: boolean;
+    /** Removed from the folder: it goes at the next start. */
+    removed: boolean;
+    /** Another version on disk: it loads at the next start. */
+    next_version: string | null;
+  }[];
+  /** Installed since the server started: they load at the next start. */
+  pending: { name: string; version: string }[];
+  gallery: {
+    url: string;
+    error: string | null;
+    problems: string[];
+    plugins: {
+      name: string;
+      version: string;
+      title: string;
+      description: string;
+      author?: string;
+      homepage?: string;
+      license?: string;
+      adds: PluginAdds[];
+      server: boolean;
+      status: 'available' | 'installed' | 'update' | 'shipped';
+    }[];
+  } | null;
+  server_plugins: string[];
+}
+
 export const admin = {
   installation: () => request<InstallationAdmin>('GET', '/api/admin/installation'),
+  plugins: () => request<PluginsAdmin>('GET', '/api/admin/plugins'),
+  installPlugin: (name: string, upgrade = false) =>
+    request<{ name: string; version: string; replaced: string | null; server: boolean; server_runs: boolean }>('POST', '/api/admin/plugins/install', { name, upgrade }),
+  removePlugin: (name: string) => request<{ ok: true }>('DELETE', `/api/admin/plugins/${enc(name)}`),
   createOrganization: (name: string, id?: string) => request<{ id: string; name: string }>('POST', '/api/admin/organizations', { name, id }),
   resetLink: (email: string) => request<{ email: string; url: string; expires_at: string }>('POST', '/api/admin/people/reset-link', { email }),
 

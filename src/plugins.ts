@@ -119,6 +119,8 @@ export interface Plugin extends Omit<ManifestData, 'themes'> {
   dir: string;
   /** Built-in plugins are enabled for every team. */
   builtin: boolean;
+  /** Where it comes from: the platform's plugins folder, or installed from a gallery (plugin-gallery.ts). */
+  source?: 'shipped' | 'installed' | undefined;
 }
 
 /** Kinds of connection and address schemes the platform has itself. */
@@ -193,43 +195,72 @@ export class PluginRegistry {
   }
 
   /**
-   * Reads every plugin folder. Invalid plugins are skipped and reported. The
-   * built-in ones load first, so a plugin that reuses one of their tags is the
-   * one skipped, never the built-in component.
+   * Reads every plugin folder: the platform's plugins folder first, then the
+   * folder of plugins installed from a gallery. Invalid plugins are skipped
+   * and reported. The built-in ones load first, so a plugin that reuses one of
+   * their tags is the one skipped, never the built-in component; and an
+   * installed plugin never replaces one of the platform's folder.
    */
-  static load(dir: string, log: (message: string) => void = console.warn): PluginRegistry {
+  static load(dirs: string | readonly string[], log: (message: string) => void = console.warn): PluginRegistry {
     const plugins: Plugin[] = [];
     const tags = new Set<string>();
     // Connector kinds, address schemes and formats are the first plugin's that names them.
     const kinds = new Set<string>();
     const schemes = new Set<string>();
     const formats = new Set<string>();
-    if (!existsSync(dir)) {
-      log(`Plugins folder not found: ${dir}`);
-      return new PluginRegistry([]);
+    const [first, ...more] = typeof dirs === 'string' ? [dirs] : dirs;
+    for (const dir of [first, ...more]) {
+      if (!dir) continue;
+      const source = dir === first ? 'shipped' : 'installed';
+      if (!existsSync(dir)) {
+        // The installed plugins' folder exists once one is installed.
+        if (source === 'shipped') log(`Plugins folder not found: ${dir}`);
+        continue;
+      }
+      const names = readdirSync(dir)
+        .filter((n) => !n.startsWith('.'))
+        .sort((a, b) => Number(BUILTIN_PLUGINS.has(b)) - Number(BUILTIN_PLUGINS.has(a)) || a.localeCompare(b));
+      for (const name of names) {
+        if (plugins.some((p) => p.name === name)) {
+          log(`Plugin "${name}" in ${dir} skipped: a plugin of that name is already loaded`);
+          continue;
+        }
+        const plugin = PluginRegistry.#read(dir, name, { tags, kinds, schemes, formats }, log);
+        if (plugin) plugins.push({ ...plugin, source });
+      }
     }
-    const names = readdirSync(dir).sort((a, b) => Number(BUILTIN_PLUGINS.has(b)) - Number(BUILTIN_PLUGINS.has(a)) || a.localeCompare(b));
-    for (const name of names) {
+    return new PluginRegistry(plugins);
+  }
+
+  /** One plugin folder, checked against what the plugins before it took (tags, kinds, schemes, formats); null when skipped. */
+  static #read(
+    dir: string,
+    name: string,
+    taken: { tags: Set<string>; kinds: Set<string>; schemes: Set<string>; formats: Set<string> },
+    log: (message: string) => void,
+  ): Plugin | null {
+    const { tags, kinds, schemes, formats } = taken;
+    {
       const folder = join(dir, name);
       const manifestFile = join(folder, 'plugin.json');
       try {
         // A broken link or an unreadable entry skips that folder, not the start of the server.
-        if (!statSync(folder).isDirectory() || !existsSync(manifestFile)) continue;
+        if (!statSync(folder).isDirectory() || !existsSync(manifestFile)) return null;
       } catch (err) {
         log(`Plugin "${name}" skipped: ${err instanceof Error ? err.message : err}`);
-        continue;
+        return null;
       }
       let parsed: ManifestData;
       try {
         const result = Manifest.safeParse(JSON.parse(readFileSync(manifestFile, 'utf8')));
         if (!result.success) {
           log(`Plugin "${name}" skipped: ${z.prettifyError(result.error)}`);
-          continue;
+          return null;
         }
         parsed = result.data;
       } catch (err) {
         log(`Plugin "${name}" skipped: ${err instanceof Error ? err.message : err}`);
-        continue;
+        return null;
       }
       const problems = manifestProblems(parsed);
       if (parsed.name !== name) problems.push(`its folder must be named "${parsed.name}"`);
@@ -251,7 +282,7 @@ export class PluginRegistry {
       for (const f of parsed.formats) if (formats.has(f.id)) problems.push(`format ${f.id} already defined by another plugin`);
       if (problems.length) {
         log(`Plugin "${name}" skipped: ${problems.join('; ')}`);
-        continue;
+        return null;
       }
       for (const c of parsed.components) tags.add(c.tag);
       for (const c of parsed.connectors) {
@@ -259,9 +290,8 @@ export class PluginRegistry {
         for (const scheme of c.schemes) schemes.add(scheme);
       }
       for (const f of parsed.formats) formats.add(f.id);
-      plugins.push(pluginFrom(parsed, resolve(folder), BUILTIN_PLUGINS.has(parsed.name)));
+      return pluginFrom(parsed, resolve(folder), BUILTIN_PLUGINS.has(parsed.name));
     }
-    return new PluginRegistry(plugins);
   }
 
   list(): Plugin[] {

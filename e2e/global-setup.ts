@@ -42,6 +42,8 @@ function serverEnv(dataDir: string, port: number): NodeJS.ProcessEnv {
     PORT: String(port),
     DATA_DIR: dataDir,
     PLUGINS_DIR: join(ROOT, 'plugins'),
+    // The repository's own gallery, read from disk: the suite reaches no other site.
+    PLUGIN_GALLERY: join(ROOT, 'gallery', 'index.json'),
     ADMIN_EMAIL,
     LOCALE: 'en-US',
     TIMEZONE: 'UTC',

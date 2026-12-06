@@ -96,7 +96,8 @@ export async function openRuntime(config: Config, options: { sharing?: Sharing }
   const files = new FileStore(join(config.dataDir, 'files'));
   const sharing = options.sharing ?? defaultSharing(db);
   const { results, slots } = sharedState(db, sharing);
-  const plugins = PluginRegistry.load(config.pluginsDir);
+  // The platform's plugins, then the ones installed from a gallery.
+  const plugins = PluginRegistry.load([config.pluginsDir, config.installedPluginsDir]);
   const serverPlugins = (await ServerPlugins.load(plugins, config.serverPlugins)).register();
   const pool = new ConnectorPool(
     {

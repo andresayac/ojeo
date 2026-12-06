@@ -3,6 +3,7 @@ import { admin, type Me } from '../api';
 import { t } from '../i18n';
 import { Link, useNavigate } from '../router';
 import { CopyButton, ErrorText, formatDate, Notice, useAction, useLoad, WarnTag } from '../ui';
+import { PluginsSetting } from './AdminPlugins';
 
 /** Everything a person administers: the installation, organizations and teams. */
 export function AdminHome({ me }: { me: Me }) {
@@ -28,6 +29,7 @@ export function AdminHome({ me }: { me: Me }) {
         </div>
       </div>
       {scope.installation && <Installation />}
+      {scope.installation && <PluginsSetting />}
       {!scope.installation && scope.organizations.length > 0 && (
         <div className="panel">
           <h2>{t('admin.organizations')}</h2>

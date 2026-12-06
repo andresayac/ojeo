@@ -674,6 +674,21 @@ test('a team lead connects another application and decides which of its tools th
   }
 });
 
+test('an installation admin installs a plugin from the gallery, and is told it loads at the next start', async () => {
+  await page.goto('/admin');
+  const panel = page.locator('.panel').filter({ has: page.getByRole('heading', { name: 'Plugins', level: 2 }) });
+  // The platform's own plugins, and the gallery's (the repository's, read from disk here).
+  await expect(panel.getByRole('listitem').filter({ hasText: 'Excel' })).toContainText('Comes with the platform');
+  const gauge = panel.getByRole('listitem').filter({ hasText: 'A figure on a half-circle dial' });
+  await expect(gauge).toContainText('Adds components.');
+  await gauge.getByRole('button', { name: 'Install' }).click();
+  await expect(panel.getByText('Gauge is installed. Start the server again to load it.')).toBeVisible();
+  await expect(panel.getByText('gauge 1.0.0, installed')).toBeVisible();
+  await expect(gauge).toContainText('Installed');
+  const result = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']).analyze();
+  expect(result.violations.map((v) => `${v.id} at ${v.nodes.map((n) => n.target.join(' ')).join(', ')}`)).toEqual([]);
+});
+
 test('the main pages pass an accessibility check (WCAG 2.1 AA) in both themes, the dashboard with its frame', async () => {
   const team = ((await (await page.request.get('/api/me')).json()) as { active_team: string }).active_team;
   const problems: string[] = [];

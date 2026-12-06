@@ -16,6 +16,7 @@ const Env = z.object({
   PUBLIC_URL: z.string().url().optional(),
   PLUGINS_DIR: z.string().default('./plugins'),
   SERVER_PLUGINS: z.string().optional(),
+  PLUGIN_GALLERY: z.string().optional(),
   TIMEZONE: z.string().default('UTC'),
   LOCALE: z.string().default('en-US'),
   CURRENCY: z.string().default('USD'),
@@ -42,6 +43,10 @@ export interface Config {
   /** Address people use to open the platform, for links. Defaults to http://HOST:PORT. */
   publicUrl: string;
   pluginsDir: string;
+  /** Plugins installed from a gallery: DATA_DIR/plugins, kept with the rest of the data. */
+  installedPluginsDir: string;
+  /** The gallery's index (an address or a file), or null when there is none (PLUGIN_GALLERY=off). */
+  pluginGallery: string | null;
   /**
    * Plugins whose server code (connectors, formats) may run in the server: it
    * runs with the server's own rights, so it is a choice of whoever runs it.
@@ -120,6 +125,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     production,
     publicUrl: (e.PUBLIC_URL ?? `http://${urlHost}:${e.PORT}`).replace(/\/$/, ''),
     pluginsDir: resolve(e.PLUGINS_DIR),
+    installedPluginsDir: join(dataDir, 'plugins'),
+    pluginGallery: galleryOf(e.PLUGIN_GALLERY),
     serverPlugins: serverPluginsOf(e.SERVER_PLUGINS),
     timeZone: e.TIMEZONE,
     locale,
@@ -161,6 +168,21 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     config.mail = { smtpUrl: e.SMTP_URL, from: e.MAIL_FROM };
   }
   return config;
+}
+
+/** The project's own gallery: the index in the gallery folder of its repository. */
+export const DEFAULT_GALLERY = 'https://raw.githubusercontent.com/andresayac/ojeo/master/gallery/index.json';
+
+/** PLUGIN_GALLERY: an https address or a file path of an index; "off" for none; unset for the project's. */
+function galleryOf(value: string | undefined): string | null {
+  const v = value?.trim();
+  if (v === undefined || v === '') return DEFAULT_GALLERY;
+  if (v.toLowerCase() === 'off' || v.toLowerCase() === 'none') return null;
+  if (/^https:\/\//i.test(v) || /^http:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?\//i.test(v)) return v;
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(v) && !/^file:\/\//i.test(v)) {
+    throw new Error(`Invalid configuration: PLUGIN_GALLERY must be an https address, a file, or off; "${v}" is not.`);
+  }
+  return /^file:\/\//i.test(v) ? v : resolve(v);
 }
 
 /** Plugins that ship with the platform and have server code: allowed unless SERVER_PLUGINS says otherwise. */

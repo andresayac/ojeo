@@ -1,0 +1,24 @@
+{
+  "name": "gauge",
+  "version": "1.0.0",
+  "title": "Gauge",
+  "description": "A figure on a half-circle dial from zero to a maximum, with an optional target mark: how full a quota, a budget or a capacity is at a glance.",
+  "entry": "index.js",
+  "platform": 1,
+  "components": [
+    {
+      "tag": "pt-gauge",
+      "title": "Gauge",
+      "description": "One figure (a column added up over the rows) on a half-circle dial from 0 to max, with the figure in the middle and, if given, a mark at the target. For a single share of a known maximum: budget spent, quota reached, capacity used. Not for comparing several figures (use bars).",
+      "attributes": {
+        "data": { "type": "data", "description": "Data source.", "required": true },
+        "value": { "type": "column", "of": "data", "description": "Column with the value, added up over the rows.", "required": true },
+        "max": { "type": "number", "description": "The value that fills the dial.", "required": true, "min": 0 },
+        "target": { "type": "number", "description": "A value to mark on the dial, such as the month's goal.", "min": 0 },
+        "label": { "type": "string", "description": "What the figure is." },
+        "format": { "type": "format", "description": "Format of the value and of the ends of the dial.", "default": "num" }
+      },
+      "example": "<pt-gauge data=\"budget\" value=\"spent\" max=\"5000\" target=\"4000\" label=\"Budget spent\" format=\"money0\"></pt-gauge>"
+    }
+  ]
+}

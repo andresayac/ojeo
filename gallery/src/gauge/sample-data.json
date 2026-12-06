@@ -1,0 +1,13 @@
+{
+  "budget": {
+    "columns": [
+      { "name": "campaign", "type": "String" },
+      { "name": "spent", "type": "Float64" }
+    ],
+    "rows": [
+      ["Search", 2140.5],
+      ["Display", 980],
+      ["Social", 1210.25]
+    ]
+  }
+}
