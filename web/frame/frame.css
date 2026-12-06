@@ -93,7 +93,9 @@ ul, ol { margin: 0; padding-left: 20px; }
 .heading { font-size: 15px; font-weight: 600; }
 .muted { color: var(--muted); }
 .small { font-size: 12px; }
-.big { font-family: var(--display); font-size: 28px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.big { font-family: var(--display); font-size: 28px; line-height: 1.15; font-weight: 600; font-variant-numeric: tabular-nums; }
+/* The opening sentence of a page, a chapter or a scene: larger than the text around it, in the text's own type. */
+.lead { font-size: 17px; line-height: 1.5; }
 .num { text-align: right; font-variant-numeric: tabular-nums; }
 .good { color: var(--good); }
 .bad { color: var(--bad); }
@@ -373,7 +375,10 @@ hr { border: 0; border-top: 1px solid var(--line); margin: 16px 0; }
 :root[data-format='story'] .pt-block { display: flex; flex-direction: column; justify-content: center; gap: 14px; min-height: clamp(320px, 42vw, 540px); padding: 40px 0; }
 :root[data-format='story'] :is(h2, .title) { font-family: var(--display); font-size: clamp(26px, 3.4vw, 38px); line-height: 1.15; font-weight: 600; letter-spacing: -0.015em; text-wrap: balance; }
 :root[data-format='story'] .pt-block:first-child :is(h2, .title) { font-size: clamp(32px, 5vw, 54px); }
-:root[data-format='story'] h3 { font-size: 18px; }
+/* A chapter whose heading came as an h3 still reads as a chapter. */
+:root[data-format='story'] h3 { font-family: var(--display); font-size: clamp(20px, 2.4vw, 26px); line-height: 1.2; font-weight: 600; letter-spacing: -0.01em; text-wrap: balance; }
+:root[data-format='story'] .lead { font-size: clamp(18px, 1.9vw, 22px); }
+:root[data-format='short'] .lead { font-size: clamp(17px, 2vw, 22px); }
 :root[data-format='story'] .pt-block p { max-width: 62ch; }
 :root[data-format='story'] :is(.kpi-value, .big) { font-size: clamp(30px, 4vw, 44px); }
 :root[data-density='compact'][data-format='story'] .pt-block { min-height: clamp(260px, 36vw, 440px); padding: 26px 0; gap: 10px; }

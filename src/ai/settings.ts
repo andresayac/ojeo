@@ -374,9 +374,9 @@ export interface TeamUsage {
 }
 
 export async function teamUsage(db: Db, input: { teamId: string; timeZone: string }): Promise<TeamUsage> {
-  const rows = await db.query<{ used: number | null; own: number | null; org: number | null; configured: boolean; model: string | null }>(
+  const rows = await db.query<{ used: number | null; own: number | null; org: number | null; configured: boolean; model: string | null; provider: string | null }>(
     `SELECT (SELECT sum(cost_usd) FROM ai_usage WHERE team_id = t.id AND created_at >= ${MONTH_START}) AS used,
-            t.ai_monthly_limit_usd AS own, a.team_monthly_limit_usd AS org, a.organization_id IS NOT NULL AS configured, a.model
+            t.ai_monthly_limit_usd AS own, a.team_monthly_limit_usd AS org, a.organization_id IS NOT NULL AS configured, a.model, a.provider
        FROM teams t LEFT JOIN organization_ai a ON a.organization_id = t.organization_id
       WHERE t.id = $1`,
     [input.teamId, input.timeZone],
@@ -385,7 +385,8 @@ export async function teamUsage(db: Db, input: { teamId: string; timeZone: strin
   const own = r?.own ?? null;
   return {
     enabled: Boolean(r?.configured),
-    model_retired: Boolean(r?.configured) && !offeredModel(r?.model),
+    // Another provider's models are named by the organization: the platform has no list of them to retire.
+    model_retired: Boolean(r?.configured) && r?.provider !== 'openai' && !offeredModel(r?.model),
     used_usd: Number(r?.used ?? 0),
     limit_usd: own ?? r?.org ?? DEFAULT_TEAM_LIMIT_USD,
     default_limit: own === null,

@@ -328,6 +328,11 @@ describe('a model the platform no longer offers', () => {
     // Choosing one brings the assistant back.
     expect(await save({ model: 'claude-sonnet-5-5' })).toMatchObject({ model: 'claude-sonnet-5-5', model_retired: false });
     expect((await aiCredentials(world.db, box, orgId()))!.model).toBe('claude-sonnet-5-5');
+    // Another provider's model is the organization's to name: never retired, for the team either.
+    await world.db.query("UPDATE organization_ai SET provider = 'openai', model = 'gpt-4.1-mini', base_url = 'https://api.example.com/v1' WHERE organization_id = $1", [orgId()]);
+    expect(await readAiSettings(world.db, orgId())).toMatchObject({ model_retired: false });
+    expect(await teamUsage(world.db, { teamId: ana.teamId, timeZone: 'UTC' })).toMatchObject({ enabled: true, model_retired: false });
+    await world.db.query("UPDATE organization_ai SET provider = 'anthropic', model = 'claude-sonnet-5-5', base_url = NULL WHERE organization_id = $1", [orgId()]);
   });
 
   it("moves a conversation on a retired model to the organization's model, once, with a notice", async () => {
