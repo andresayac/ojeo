@@ -6,6 +6,7 @@ import { expect, test, type Browser, type BrowserContext, type FrameLocator, typ
 import { SCRIPTED } from './scripted.js';
 import { codeAt, fromBase32, stepOf } from '../src/two-factor.js';
 import { startFakeApp } from '../test/fake-app.js';
+import { parseAllow, runAgent } from '../src/agents/run.js';
 
 /**
  * One installation, from its first start: the admin sets a password with the
@@ -792,6 +793,62 @@ test('an organization admin connects its directory: SCIM adds a person whose gro
     // The sign-in page of the tests that follow offers no provider.
     await page.request.delete(`/api/admin/orgs/${org}/sso`, { headers: { origin: new URL(BASE_URL).origin } });
     idp.close();
+  }
+});
+
+test('a team lead adds a database agent, starts it in the database’s network, and a connection reaches its database through it', async () => {
+  const team = ((await (await page.request.get('/api/me')).json()) as { active_team: string }).active_team;
+  // A ClickHouse the agent reaches: it answers with its databases and a row.
+  const db = createServer((req, res) => {
+    let sql = '';
+    req.on('data', (chunk: Buffer) => (sql += chunk.toString()));
+    req.on('end', () => {
+      const rows = sql.includes('system.databases') ? [['name'], ['String'], ['sales_es']] : [['n'], ['UInt64'], [1]];
+      res.end(`${rows.map((r) => JSON.stringify(r)).join('\n')}\n`);
+    });
+  });
+  await new Promise<void>((resolve) => db.listen(0, '127.0.0.1', resolve));
+  const port = (db.address() as AddressInfo).port;
+  const stop = new AbortController();
+  let running: Promise<void> | undefined;
+  try {
+    await page.goto(`/admin/t/${team}?tab=connections`);
+    const agents = page.getByRole('region', { name: 'Database agents' });
+    await agents.getByRole('button', { name: 'Add an agent' }).click();
+    await agents.getByLabel('Name of the agent').fill('office');
+    await agents.getByRole('button', { name: 'Create and show its token' }).click();
+    const token = await agents.getByLabel('Token of office').inputValue();
+    expect(token).toMatch(/^agt_/);
+    await expect(agents.locator('.agent-command')).toContainText(`AGENT_TOKEN=${token}`);
+    await expect(agents.getByText('Not connected', { exact: true })).toBeVisible();
+
+    // The agent, as `node dist/cli.js agent` runs it, allowed to reach that database only.
+    running = runAgent({ url: BASE_URL, token, allow: parseAllow(`127.0.0.1:${port}`), signal: stop.signal, log: () => undefined });
+    await expect(async () => {
+      await page.reload();
+      await expect(agents.getByText('Connected', { exact: true })).toBeVisible({ timeout: 1_000 });
+    }).toPass({ timeout: 15_000 });
+    await expect(agents).toContainText(`Allows: 127.0.0.1:${port}`);
+
+    await page.getByRole('button', { name: 'New connection' }).click();
+    const form = page.locator('form.panel');
+    await form.getByLabel('Name').fill('remote');
+    await form.getByLabel(/^Address/).fill(`http://127.0.0.1:${port}`);
+    await form.getByLabel('Database user').fill('reader');
+    await form.getByLabel('Password').fill('reader-password');
+    await form.getByLabel('Reached').selectOption('office');
+    await form.getByRole('button', { name: 'Check credential' }).click();
+    await form.getByLabel('sales_es').check();
+    await form.getByRole('button', { name: 'Save connection' }).click();
+    const card = page.locator('.panel').filter({ has: page.getByRole('heading', { name: /^remote/ }) });
+    await expect(card).toContainText('through the agent office');
+    await card.getByRole('button', { name: 'Test' }).click();
+    await expect(card.getByText('It works and reaches every chosen database.')).toBeVisible();
+    await expect(agents).toContainText('Used by: remote');
+  } finally {
+    stop.abort();
+    await running?.catch(() => undefined);
+    db.close();
   }
 });
 

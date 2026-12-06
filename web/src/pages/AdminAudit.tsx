@@ -80,7 +80,7 @@ const KNOWN = new Set([
   'token.create', 'token.revoke', 'ai.question', 'ai.analysis', 'dashboard.archive', 'dashboard.restore', 'dashboard.delete',
   'dashboard.duplicate', 'dashboard.move', 'dashboard.access', 'dashboard.team_share', 'dashboard.team_unshare', 'schedule.create', 'schedule.update', 'schedule.delete', 'schedule.unsubscribe', 'dataset.delete', 'dataset.rename', 'share.create', 'share.revoke', 'org.share_links', 'org.delivery_domains', 'setup',
   'design.create', 'design.update', 'design.delete', 'team.design_system', 'org.sso', 'org.sso_removed', 'sso.provision',
-  'org.scim_token', 'org.scim_token_removed', 'scim.create', 'scim.deactivate', 'scim.reactivate', 'scim.delete', 'scim.group','component.propose', 'component.review', 'component.delete',
+  'org.scim_token', 'org.scim_token_removed', 'agent.create', 'agent.token', 'agent.delete', 'scim.create', 'scim.deactivate', 'scim.reactivate', 'scim.delete', 'scim.group','component.propose', 'component.review', 'component.delete',
 ]);
 
 function actionLabel(action: string): string {

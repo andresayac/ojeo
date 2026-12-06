@@ -33,6 +33,7 @@ import { usesCredentials } from './connectors/kinds.js';
 import { checkPlugin, newPlugin, previewPlugin } from './plugin-kit.js';
 import { installedRecords, installPlugin, packPlugin, readGallery, removePlugin } from './plugin-gallery.js';
 import { clearTwoFactor } from './two-factor.js';
+import { parseAllow, runAgent } from './agents/run.js';
 
 /** A throwaway connector per kind of database, to check a credential before saving it. */
 import { addOrganizationAdmin, createPasswordReset, listPeopleAdmins, removeOrganizationAdmin, setInstallationAdmin } from './access.js';
@@ -81,6 +82,12 @@ Plugin gallery (PLUGIN_GALLERY, or --gallery <address or file>):
   plugin gallery                         The gallery's plugins, and which are installed
   plugin install <name> [--upgrade]      Downloads, checks and installs one in DATA_DIR/plugins; it loads at the next start
   plugin remove <name>                   Removes one installed from a gallery
+
+Database agent, run in the network of databases the platform cannot reach (no database of its own):
+  agent --url <platform> --allow <host:port,...>
+                                         Asks the platform for the queries of the connections that go through
+                                         it, and runs them on the addresses it allows. Its token comes from
+                                         AGENT_TOKEN (or --token); AGENT_URL and AGENT_ALLOW stand for the others.
 
 With the embedded database, stop the server before running these commands.`;
 
@@ -381,6 +388,18 @@ async function run(rt: Runtime, command: string, action: string | undefined, fla
 }
 
 /** The gallery's commands: what it offers, and installing or removing one of its plugins. */
+/** The database agent, until it is stopped (Ctrl+C, or the container stops). */
+async function agent(flags: Flags) {
+  const url = flags['url']?.trim() || process.env['AGENT_URL']?.trim();
+  const token = flags['token']?.trim() || process.env['AGENT_TOKEN']?.trim();
+  const allow = flags['allow'] ?? process.env['AGENT_ALLOW'] ?? '';
+  if (!url || !token) throw new UserError("Give the platform's address (--url or AGENT_URL) and the agent's token (AGENT_TOKEN), as the team's Connections page shows them.");
+  const stop = new AbortController();
+  process.once('SIGINT', () => stop.abort());
+  process.once('SIGTERM', () => stop.abort());
+  await runAgent({ url, token, allow: parseAllow(allow), signal: stop.signal });
+}
+
 async function gallery(action: string, target: string | undefined, flags: Flags & { upgrade?: boolean }) {
   const config = loadConfig();
   const source = flags.gallery ?? config.pluginGallery;
@@ -469,7 +488,7 @@ async function main() {
     strict: true,
     options: Object.fromEntries(
       [
-        ...['name', 'id', 'org', 'email', 'team', 'role', 'prefix', 'url', 'user', 'databases', 'timeout', 'rows', 'area', 'plugin', 'dir', 'pictures', 'port', 'browser', 'gallery', 'out', 'index'].map((k) => [
+        ...['name', 'id', 'org', 'email', 'team', 'role', 'prefix', 'url', 'user', 'databases', 'timeout', 'rows', 'area', 'plugin', 'dir', 'pictures', 'port', 'browser', 'gallery', 'out', 'index', 'token', 'allow'].map((k) => [
           k,
           { type: 'string' as const },
         ]),
@@ -486,6 +505,11 @@ async function main() {
   // The plugin kit works on a folder, without the platform's database.
   if (command === 'plugin' && action && ['new', 'check', 'preview', 'guide', 'pack'].includes(action)) {
     await kit(action, positionals[2], values as Flags);
+    return;
+  }
+  // The database agent runs elsewhere, with no database of the platform's.
+  if (command === 'agent') {
+    await agent(values as Flags);
     return;
   }
   // So does the gallery: it works on the folder of installed plugins, which loads at the next start.

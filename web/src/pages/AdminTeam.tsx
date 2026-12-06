@@ -1,6 +1,6 @@
 import { useCallback, useState, type FormEvent } from 'react';
 import { AppWindow, Blocks, BookOpen, Database, FileCode2, History, Plug, Puzzle, Shapes, Users, type LucideIcon } from 'lucide-react';
-import { admin, installationExtras, type Delivery, type Invitation, type Me, type Role, type TeamAdmin } from '../api';
+import { admin, installationExtras, type DatabaseAgent, type Delivery, type Invitation, type Me, type Role, type TeamAdmin } from '../api';
 import { currentLanguage, plural, relativeTime, t, type MessageKey } from '../i18n';
 import { Link, useLocation } from '../router';
 import { confirmAction, DeliveryNote, ErrorText, formatDate, Icon, Notice, useAction, useLoad, WarnTag } from '../ui';
@@ -16,6 +16,7 @@ import { OwnComponents } from './AdminComponents';
 import { Apps } from './AdminApps';
 import { Extracts } from './AdminExtracts';
 import { AdminPages } from './AdminPages';
+import { AgentsPanel } from './AdminAgents';
 
 const ROLES: Role[] = ['lead', 'editor', 'viewer'];
 /** Offered while typing; any ISO 4217 code works. */
@@ -718,12 +719,13 @@ function Connections({ team, data, reload, active }: { team: string; data: TeamA
         c.kind === 'files' ? (
           <FilesConnectionCard key={c.name} team={team} conn={c} areas={data.areas} reload={reload} active={active} />
         ) : (
-          <ConnectionCard key={c.name} team={team} conn={c} areas={data.areas} reload={reload} setNotice={setNotice} />
+          <ConnectionCard key={c.name} team={team} conn={c} areas={data.areas} agents={data.agents ?? []} reload={reload} setNotice={setNotice} />
         ),
       )}
       {adding ? (
         <NewConnection
           team={team}
+          agents={data.agents ?? []}
           onDone={async (extra) => {
             setAdding(false);
             setNotice(extra.length ? { text: t('team.conn.extraWarn', { dbs: extra.join(', ') }), warn: true } : { text: t('team.conn.saved'), warn: false });
@@ -738,7 +740,31 @@ function Connections({ team, data, reload, active }: { team: string; data: TeamA
           </button>
         </div>
       )}
+      <AgentsPanel team={team} agents={data.agents ?? []} reload={reload} />
     </>
+  );
+}
+
+/** How the platform reaches a database: itself, or through one of the team's agents. */
+function AgentChoice({ agents, value, onChange }: { agents: DatabaseAgent[]; value: string; onChange: (agent: string) => void }) {
+  if (!agents.length && !value) return null;
+  return (
+    <div className="stack-tight">
+      <label className="field">
+        <span>{t('team.conn.reachedBy')}</span>
+        <select value={value} onChange={(e) => onChange(e.target.value)} aria-describedby="conn-agent-hint">
+          <option value="">{t('team.conn.direct')}</option>
+          {agents.map((a) => (
+            <option key={a.name} value={a.name}>
+              {t(a.online ? 'team.conn.throughAgent' : 'team.conn.throughAgentOffline', { name: a.name })}
+            </option>
+          ))}
+        </select>
+      </label>
+      <p id="conn-agent-hint" className="muted small">
+        {t('team.conn.agentHint')}
+      </p>
+    </div>
   );
 }
 
@@ -812,19 +838,21 @@ function ConnectionCard({
   team,
   conn,
   areas,
+  agents,
   reload,
   setNotice,
 }: {
   team: string;
   conn: TeamAdmin['connections'][number];
   areas: TeamAdmin['areas'];
+  agents: DatabaseAgent[];
   reload: () => Promise<void>;
   setNotice: (notice: { text: string; warn: boolean }) => void;
 }) {
   const [mode, setMode] = useState<'view' | 'databases' | 'credential'>('view');
   const [found, setFound] = useState<string[]>([]);
   const [chosen, setChosen] = useState<string[]>(conn.databases);
-  const [cred, setCred] = useState({ url: conn.url, username: conn.username, password: '' });
+  const [cred, setCred] = useState({ url: conn.url, username: conn.username, password: '', agent: conn.agent ?? '' });
   const [test, setTest] = useState<{ ok: boolean; text: string } | null>(null);
   const action = useAction();
   // A plugin's kind may have no user or password (a file): only its address changes.
@@ -852,7 +880,10 @@ function ConnectionCard({
           <h2>
             {conn.name} <span className="tag">{CONNECTION_KIND_NAMES[conn.kind as ConnectionKind] ?? added?.title ?? conn.kind}</span>
           </h2>
-          <span className="muted small">{credentials ? t('team.conn.meta', { user: conn.username, url: conn.url }) : conn.url}</span>
+          <span className="muted small">
+            {credentials ? t('team.conn.meta', { user: conn.username, url: conn.url }) : conn.url}
+            {conn.agent ? ` · ${t('team.conn.viaAgent', { name: conn.agent })}` : ''}
+          </span>
           <Health health={conn.health} />
         </div>
         <div className="row">
@@ -942,7 +973,9 @@ function ConnectionCard({
           onSubmit={(e) => {
             e.preventDefault();
             void action.run(async () => {
-              await done((await admin.updateConnection(team, conn.name, credentials ? cred : { url: cred.url })).extra);
+              const { agent, ...rest } = cred;
+              const reach = agents.length || conn.agent ? { agent } : {};
+              await done((await admin.updateConnection(team, conn.name, { ...(credentials ? rest : { url: rest.url }), ...reach })).extra);
               setCred({ ...cred, password: '' });
             });
           }}
@@ -966,6 +999,7 @@ function ConnectionCard({
             )}
           </div>
           {credentials && <p className="muted small">{t('team.conn.credentialHint')}</p>}
+          <AgentChoice agents={agents} value={cred.agent} onChange={(agent) => setCred({ ...cred, agent })} />
           <div className="row">
             <button type="submit" className="btn btn-primary" disabled={action.busy}>
               {action.busy ? t('team.conn.checking') : t('common.save')}
@@ -980,8 +1014,19 @@ function ConnectionCard({
   );
 }
 
-export function NewConnection({ team, onDone, onCancel }: { team: string; onDone: (extra: string[]) => Promise<void>; onCancel: () => void }) {
-  const [form, setForm] = useState({ name: '', url: '', username: '', password: '', timeout_s: '60', max_rows: '10000' });
+export function NewConnection({
+  team,
+  agents = [],
+  onDone,
+  onCancel,
+}: {
+  team: string;
+  /** The team's database agents, to reach the database through one. */
+  agents?: DatabaseAgent[];
+  onDone: (extra: string[]) => Promise<void>;
+  onCancel: () => void;
+}) {
+  const [form, setForm] = useState({ name: '', url: '', username: '', password: '', agent: '', timeout_s: '60', max_rows: '10000' });
   // Kinds of database plugins add: told by the address's scheme, some without user or password (a file).
   const { kinds } = installationExtras();
   const kind = connectionKind(form.url, kinds);
@@ -992,12 +1037,12 @@ export function NewConnection({ team, onDone, onCancel }: { team: string; onDone
   const action = useAction();
   const set = (key: keyof typeof form) => (e: { target: { value: string } }) => {
     setForm({ ...form, [key]: e.target.value });
-    if (key === 'url' || key === 'username' || key === 'password') setFound(null);
+    if (key === 'url' || key === 'username' || key === 'password' || key === 'agent') setFound(null);
   };
 
   const check = () =>
     void action.run(async () => {
-      const r = await admin.checkConnection(team, { url: form.url, username: form.username, password: form.password });
+      const r = await admin.checkConnection(team, { url: form.url, username: form.username, password: form.password, ...(form.agent ? { agent: form.agent } : {}) });
       setFound(r.databases);
       setChosen([]);
     });
@@ -1011,6 +1056,7 @@ export function NewConnection({ team, onDone, onCancel }: { team: string; onDone
         url: form.url,
         username: form.username,
         password: form.password,
+        ...(form.agent ? { agent: form.agent } : {}),
         databases: chosen,
         timeout_s: Number(form.timeout_s),
         max_rows: Number(form.max_rows),
@@ -1060,6 +1106,7 @@ export function NewConnection({ team, onDone, onCancel }: { team: string; onDone
         ))}
       </p>
       {added && <p className="muted small">{added.description}</p>}
+      {!added && <AgentChoice agents={agents} value={form.agent} onChange={(agent) => set('agent')({ target: { value: agent } })} />}
       {credentials && (
         <div className="row">
           <label className="field grow">

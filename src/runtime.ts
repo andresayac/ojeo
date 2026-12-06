@@ -12,6 +12,7 @@ import { QuerySlots } from './connectors/slots.js';
 import { PluginRegistry } from './plugins.js';
 import { ServerPlugins } from './server-plugins.js';
 import { SharedResults, type ResultCache } from './results.js';
+import { DatabaseRelay, type AgentRelay } from './agents/relay.js';
 
 /**
  * Where a process keeps two things several processes on one database must
@@ -33,8 +34,11 @@ export function defaultSharing(db: Db): Sharing {
 }
 
 /** What a process keeps where `sharing` says: nothing extra for `process`, whose services keep both in memory. */
-export function sharedState(db: Db, sharing: Sharing): { results?: ResultCache; slots?: QuerySlots } {
-  return sharing === 'database' ? { results: new SharedResults(db), slots: new QuerySlots(db) } : {};
+export function sharedState(db: Db, sharing: Sharing, box?: SecretBox): { results?: ResultCache; slots?: QuerySlots; relay?: AgentRelay } {
+  // Jobs for database agents too: any process may queue one, and the agent's request may reach any process.
+  return sharing === 'database'
+    ? { results: new SharedResults(db), slots: new QuerySlots(db), ...(box ? { relay: new DatabaseRelay(db, box) } : {}) }
+    : {};
 }
 
 export interface Runtime {
@@ -95,7 +99,7 @@ export async function openRuntime(config: Config, options: { sharing?: Sharing }
   const box = new SecretBox(config.secretKey);
   const files = new FileStore(join(config.dataDir, 'files'));
   const sharing = options.sharing ?? defaultSharing(db);
-  const { results, slots } = sharedState(db, sharing);
+  const { results, slots, relay } = sharedState(db, sharing, box);
   // The platform's plugins, then the ones installed from a gallery.
   const plugins = PluginRegistry.load([config.pluginsDir, config.installedPluginsDir]);
   const serverPlugins = (await ServerPlugins.load(plugins, config.serverPlugins)).register();
@@ -109,7 +113,7 @@ export async function openRuntime(config: Config, options: { sharing?: Sharing }
       files: (settings) => fileConnector(files, settings),
     },
     box,
-    { slots },
+    { slots, relay },
   );
   return {
     config,

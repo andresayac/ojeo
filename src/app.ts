@@ -19,6 +19,7 @@ import { staticRoutes } from './http/static.js';
 import { embedSitesByPrefix, embedSitesOf } from './shares.js';
 import { unsubscribeRoutes } from './http/unsubscribe.js';
 import { scimRoutes } from './http/scim.js';
+import { agentRoutes } from './http/agent.js';
 import { buildMcpServer, SERVER_INFO, type McpServices } from './mcp.js';
 import type { Mailer } from './mail.js';
 import type { PageRenderer } from './render.js';
@@ -175,6 +176,8 @@ export function createApp(input: McpServices, options: AppOptions) {
   unsubscribeRoutes(app, services);
   // Organizations' directories (SCIM 2.0), each with its organization's token.
   scimRoutes(app, services.db, services.publicUrl);
+  // Database agents in other networks, each with its own token, asking for the queries they run.
+  agentRoutes(app, services.db, services.pool.relay);
   // Share links embedded in other sites: the sites their pages, and the frames in them, may be shown in.
   // Files of pages made outside the platform, each in a sandbox of its own (before the web app's catch-all).
   pageFileRoutes(app, services.db, services.pool.box);

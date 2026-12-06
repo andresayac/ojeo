@@ -972,7 +972,11 @@ export interface TeamAdmin {
     health: ConnectionHealth;
     /** Areas that query it otherwise than with the team's database user. */
     access: AreaConnectionAccess[];
+    /** The database agent that reaches it, by name; null: the platform reaches it itself. */
+    agent?: string | null;
   }[];
+  /** The team's database agents: programs in other networks that reach databases for it. */
+  agents?: DatabaseAgent[];
   plugins: {
     name: string;
     title: string;
@@ -1573,11 +1577,27 @@ export interface InvitationView {
   signed_in_as: string | null;
 }
 
+export interface DatabaseAgent {
+  name: string;
+  prefix: string;
+  created_at: string;
+  last_seen_at: string | null;
+  /** It asked for work in the last 45 seconds. */
+  online: boolean;
+  version: string | null;
+  host: string | null;
+  /** The addresses it says it reaches. */
+  allow: string[];
+  connections: string[];
+}
+
 export interface ConnectionInput {
   name?: string;
   url?: string;
   username?: string;
   password?: string;
+  /** The team's agent that reaches it; '' for none (the platform reaches it itself). */
+  agent?: string;
   databases?: string[];
   timeout_s?: number;
   max_rows?: number;
@@ -1667,6 +1687,10 @@ export const admin = {
   testConnection: (team: string, name: string) =>
     request<{ ok: true; missing: string[]; extra: string[] }>('POST', `${teamPath(team)}/connections/${enc(name)}/test`, {}),
   deleteConnection: (team: string, name: string) => request<{ ok: true }>('DELETE', `${teamPath(team)}/connections/${enc(name)}`),
+  /** A database agent of the team, and its token: shown once. */
+  createAgent: (team: string, name: string) => request<{ name: string; token: string; prefix: string }>('POST', `${teamPath(team)}/agents`, { name }),
+  rotateAgentToken: (team: string, name: string) => request<{ name: string; token: string; prefix: string }>('POST', `${teamPath(team)}/agents/${enc(name)}/token`, {}),
+  deleteAgent: (team: string, name: string) => request<{ ok: true }>('DELETE', `${teamPath(team)}/agents/${enc(name)}`),
   /** The team's applications (MCP servers), their tools and the latest calls. */
   apps: (team: string) => request<{ apps: TeamApp[]; calls: AppCall[] }>('GET', `${teamPath(team)}/apps`),
   createApp: (team: string, input: AppInput) => request<{ ok: true; tools: number; needs_account?: true }>('POST', `${teamPath(team)}/apps`, input),

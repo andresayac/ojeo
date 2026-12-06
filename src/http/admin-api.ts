@@ -77,6 +77,8 @@ import { deleteDesignSystem, listDesignSystems, saveDesignSystem, setTeamDesignS
 import { removeSso, saveSso, SSO_CALLBACK_PATH, ssoSettings } from '../sso.js';
 import { createScimToken, removeScimToken, scimStatus } from '../scim.js';
 import { SCIM_PATH } from './scim.js';
+import { createAgent, deleteAgent, findAgent, rotateAgentToken } from '../agents/service.js';
+import { AGENT_KINDS } from '../agents/protocol.js';
 import { TeamComponents } from '../team-components.js';
 import { approveBundle, pageAddress, pageToken, pendingPages } from '../pages.js';
 import { adminAction, audit, listAudit, redact } from '../audit.js';
@@ -1233,16 +1235,19 @@ export function adminRoutes(app: ApiApp, services: PlatformServices, options: Ad
 
   // ------------------------------------------------------------- connections
 
-  /** Lists the databases a credential reaches, without saving anything. */
-  const reachable = async (settings: { url: string; username: string }, password: string): Promise<string[]> => {
+  /** Lists the databases a credential reaches, directly or through an agent, without saving anything. */
+  const reachable = async (settings: { url: string; username: string }, password: string, agentId?: string | null): Promise<string[]> => {
     const probe = pool.probe(
       connectionKind(settings.url),
       { url: settings.url, username: settings.username, timeoutMs: 20_000, maxRows: CONNECTION_DEFAULTS.maxRows, maxConcurrent: 1 },
       password,
+      agentId,
     );
     try {
       return await probe.listDatabases();
     } catch (err) {
+      // The agent's own words: it is not connected, or does not reach that address.
+      if (err instanceof UserError && /^(agent\.|connection\.agent_)/.test(err.code ?? '')) throw err;
       // What the other end answered stays in the server's log: it may be an internal
       // service's page, and the address is whatever the lead typed.
       console.error('[connection check]', settings.url, err instanceof Error ? err.message : String(err));
@@ -1275,10 +1280,27 @@ export function adminRoutes(app: ApiApp, services: PlatformServices, options: Ad
   };
 
   /**
+   * The team's agent a request names in `agent` (null: none, the platform
+   * reaches the database itself), or what the stored connection has when it
+   * names none. Agents reach the platform's own kinds of database.
+   */
+  const agentFor = async (team: TeamRef, b: Record<string, unknown>, url: string | undefined, stored?: { agent_id?: string | null } | null): Promise<string | null> => {
+    if (!('agent' in b)) return stored?.agent_id ?? null;
+    const name = typeof b['agent'] === 'string' ? b['agent'].trim() : '';
+    if (!name) return null;
+    const agent = await findAgent(db, team.id, name);
+    if (url && !(AGENT_KINDS as readonly string[]).includes(connectionKind(url))) {
+      throw new UserError('An agent reaches ClickHouse, PostgreSQL and MySQL databases only.', 'invalid', 'connection.agent_kind');
+    }
+    return agent.id;
+  };
+
+  /**
    * Credential to check: the one typed now, or the stored one of an existing
-   * connection. A stored password is only sent to the address and user it was
-   * saved for; a new address or user needs the password typed again, so a
-   * saved password can never be sent to a server someone else chooses.
+   * connection. A stored password is only sent to the address, user and
+   * agent it was saved for; a new address, user or agent needs the password
+   * typed again, so a saved password can never be sent to a server someone
+   * else chooses (the same address in another network is another server).
    */
   const credential = async (team: TeamRef, b: Record<string, unknown>) => {
     const name = str(b, 'name');
@@ -1286,7 +1308,8 @@ export function adminRoutes(app: ApiApp, services: PlatformServices, options: Ad
     const url = str(b, 'url') !== undefined ? connectionUrl(str(b, 'url')!) : stored?.settings.url;
     const username = str(b, 'username')?.trim() || stored?.settings.username;
     const typed = str(b, 'password');
-    const sameTarget = Boolean(stored && url === stored.settings.url && username === stored.settings.username);
+    const agentId = await agentFor(team, b, url, stored);
+    const sameTarget = Boolean(stored && url === stored.settings.url && username === stored.settings.username && agentId === (stored.agent_id ?? null));
     if (typed === undefined && stored && !sameTarget) {
       throw new UserError(
         'Type the password again: a saved password is only used with the address and user it was saved for.',
@@ -1295,10 +1318,10 @@ export function adminRoutes(app: ApiApp, services: PlatformServices, options: Ad
       );
     }
     // A kind without credentials (a plugin's file database) has neither user nor password.
-    if (url && !usesCredentials(connectionKind(url))) return { url, username: '', password: '' };
+    if (url && !usesCredentials(connectionKind(url))) return { url, username: '', password: '', agentId };
     const password = typed ?? (stored && sameTarget ? pool.box.open(stored.secret) : undefined);
     if (!url || !username || password === undefined) throw new UserError('Give the address, the database user and the password.', 'invalid', 'connection.credential_required');
-    return { url, username, password };
+    return { url, username, password, agentId };
   };
 
   app.post(
@@ -1306,7 +1329,7 @@ export function adminRoutes(app: ApiApp, services: PlatformServices, options: Ad
     guarded(async (c, s) => {
       const team = await managedTeam(c, s.userId);
       const cred = await credential(team, await body(c));
-      return c.json({ databases: await reachable(cred, cred.password) });
+      return c.json({ databases: await reachable(cred, cred.password, cred.agentId) });
     }),
   );
 
@@ -1321,7 +1344,8 @@ export function adminRoutes(app: ApiApp, services: PlatformServices, options: Ad
       const password = credentials ? (str(b, 'password') ?? '') : '';
       const databases = list(b['databases']) ?? [];
       if (!databases.length) throw new UserError('Choose at least one database for the team.', 'invalid', 'connection.no_databases');
-      const extra = checkChosen(await reachable({ url, username }, password), databases);
+      const agentId = await agentFor(team, b, url);
+      const extra = checkChosen(await reachable({ url, username }, password, agentId), databases);
       const timeout = int(b['timeout_s'], 'The time limit', 1, 600);
       const maxRows = int(b['max_rows'], 'The row limit', 1, 1_000_000);
       await createConnection(db, pool.box, {
@@ -1332,6 +1356,7 @@ export function adminRoutes(app: ApiApp, services: PlatformServices, options: Ad
         username,
         password,
         databases,
+        agentId,
         ...(timeout ? { timeoutMs: timeout * 1000 } : {}),
         ...(maxRows ? { maxRows } : {}),
       });
@@ -1350,7 +1375,7 @@ export function adminRoutes(app: ApiApp, services: PlatformServices, options: Ad
       const databases = list(b['databases']);
       if (databases && !databases.length) throw new UserError('Choose at least one database for the team.', 'invalid', 'connection.no_databases');
       const cred = await credential(team, { ...b, name });
-      const extra = checkChosen(await reachable(cred, cred.password), databases ?? conn.databases);
+      const extra = checkChosen(await reachable(cred, cred.password, cred.agentId), databases ?? conn.databases);
       const timeout = int(b['timeout_s'], 'The time limit', 1, 600);
       const maxRows = int(b['max_rows'], 'The row limit', 1, 1_000_000);
       await updateConnection(db, pool.box, {
@@ -1360,6 +1385,7 @@ export function adminRoutes(app: ApiApp, services: PlatformServices, options: Ad
         ...(str(b, 'username') !== undefined ? { username: cred.username } : {}),
         ...(str(b, 'password') !== undefined ? { password: cred.password } : {}),
         ...(databases ? { databases } : {}),
+        ...('agent' in b ? { agentId: cred.agentId } : {}),
         ...(timeout ? { timeoutMs: timeout * 1000 } : {}),
         ...(maxRows ? { maxRows } : {}),
       });
@@ -1373,7 +1399,7 @@ export function adminRoutes(app: ApiApp, services: PlatformServices, options: Ad
       const team = await managedTeam(c, s.userId);
       const conn = await getConnection(db, teamRef(team), c.req.param('name') ?? '');
       if (conn.kind === 'files') return c.json({ ok: true, missing: [], extra: [] });
-      const found = await reachable(conn.settings, pool.box.open(conn.secret));
+      const found = await reachable(conn.settings, pool.box.open(conn.secret), conn.agent_id);
       return c.json({
         ok: true,
         missing: conn.databases.filter((d) => !found.includes(d)),
@@ -1387,6 +1413,38 @@ export function adminRoutes(app: ApiApp, services: PlatformServices, options: Ad
     guarded(async (c, s) => {
       const team = await managedTeam(c, s.userId);
       await deleteConnection(db, { team: teamRef(team), name: c.req.param('name') ?? '' });
+      return c.json({ ok: true });
+    }),
+  );
+
+  // Database agents: programs the team runs in a network the platform cannot reach. The token is shown once.
+  app.post(
+    '/api/admin/teams/:org/:team/agents',
+    guarded(async (c, s) => {
+      const team = await managedTeam(c, s.userId);
+      return c.json(await createAgent(db, { teamId: team.id, name: str(await body(c), 'name') ?? '', by: s.userId }));
+    }),
+  );
+
+  app.post(
+    '/api/admin/teams/:org/:team/agents/:name/token',
+    guarded(async (c, s) => {
+      const team = await managedTeam(c, s.userId);
+      const agent = await findAgent(db, team.id, c.req.param('name') ?? '');
+      const rotated = await rotateAgentToken(db, team.id, agent.name);
+      // A request the old token keeps open ends now, with nothing.
+      pool.relay.release(agent.id);
+      return c.json(rotated);
+    }),
+  );
+
+  app.delete(
+    '/api/admin/teams/:org/:team/agents/:name',
+    guarded(async (c, s) => {
+      const team = await managedTeam(c, s.userId);
+      const agent = await findAgent(db, team.id, c.req.param('name') ?? '');
+      await deleteAgent(db, team.id, agent.name);
+      pool.relay.release(agent.id);
       return c.json({ ok: true });
     }),
   );
@@ -1409,7 +1467,7 @@ export function adminRoutes(app: ApiApp, services: PlatformServices, options: Ad
         const username = str(b, 'username')?.trim() ?? '';
         const password = str(b, 'password') ?? '';
         if (!username || !password) throw new UserError('Give the database user of the area, and its password.', 'invalid', 'connection.access_credential');
-        const found = await reachable({ url: conn.settings.url, username }, password);
+        const found = await reachable({ url: conn.settings.url, username }, password, conn.agent_id);
         // Databases of the team this user does not reach: the area's queries on them will fail, as its rules may want.
         missing = conn.databases.filter((d) => !found.includes(d));
         await setAreaAccess(db, pool.box, { teamId: team.id, conn, area: c.req.param('area') ?? '', access, username, password, by: s.userId });

@@ -9,6 +9,7 @@ import { clearSignInBrake, hashPassword } from './sessions.js';
 import { MAX_EMAIL_LENGTH, MAX_PASSWORD_LENGTH } from './limiter.js';
 import { kindOfUrl, pluginKinds, serverCodeRuns, usesCredentials } from './connectors/kinds.js';
 import { teamAccess } from './connection-access.js';
+import { listAgents } from './agents/service.js';
 
 /**
  * Administration of organizations, teams, areas, people, tokens, connections
@@ -344,6 +345,8 @@ export interface ConnectionInput {
   timeoutMs?: number;
   maxRows?: number;
   maxConcurrent?: number;
+  /** The team's database agent that reaches it (agents/service.ts), if any. */
+  agentId?: string | null;
 }
 
 export interface ConnectionRow {
@@ -354,6 +357,8 @@ export interface ConnectionRow {
   settings: Omit<ConnectionSettings, 'defaultDatabase'>;
   secret: string;
   databases: string[];
+  /** The database agent that reaches its database, or null when the platform reaches it itself. */
+  agent_id?: string | null;
   updated_at: Date | string;
 }
 
@@ -373,9 +378,9 @@ export async function createConnection(db: Db, box: SecretBox, input: Connection
   const id = randomUUID();
   try {
     await db.query(
-      `INSERT INTO connections (id, team_id, name, kind, settings, secret, databases)
-       VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-      [id, team.id, input.name, input.kind, JSON.stringify(settings), box.seal(input.password), input.databases ?? []],
+      `INSERT INTO connections (id, team_id, name, kind, settings, secret, databases, agent_id)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+      [id, team.id, input.name, input.kind, JSON.stringify(settings), box.seal(input.password), input.databases ?? [], input.agentId ?? null],
     );
   } catch (err) {
     if (isUniqueViolation(err)) throw new UserError(`The team already has a connection named "${input.name}".`, 'invalid', 'connection.exists', { p1: input.name });
@@ -491,6 +496,8 @@ export async function updateConnection(
     databases?: string[];
     timeoutMs?: number;
     maxRows?: number;
+    /** The agent that reaches it now; null: the platform reaches it itself. */
+    agentId?: string | null;
   },
 ) {
   const conn = await getConnection(db, input.team, input.name);
@@ -508,11 +515,12 @@ export async function updateConnection(
   }
   if (input.timeoutMs !== undefined) settings.timeoutMs = input.timeoutMs;
   if (input.maxRows !== undefined) settings.maxRows = input.maxRows;
-  await db.query('UPDATE connections SET settings = $2, secret = $3, databases = $4, updated_at = now() WHERE id = $1', [
+  await db.query('UPDATE connections SET settings = $2, secret = $3, databases = $4, agent_id = $5, updated_at = now() WHERE id = $1', [
     conn.id,
     JSON.stringify(settings),
     input.password !== undefined ? box.seal(input.password) : conn.secret,
     input.databases ?? conn.databases,
+    input.agentId !== undefined ? input.agentId : (conn.agent_id ?? null),
   ]);
 }
 
@@ -661,6 +669,8 @@ export async function teamAdminView(db: Db, plugins: PluginRegistry, teamId: str
   const enabled = new Set(
     (await db.query<{ plugin: string }>('SELECT plugin FROM team_plugins WHERE team_id = $1', [teamId])).map((r) => r.plugin),
   );
+  const agents = await listAgents(db, teamId);
+  const agentNames = new Map((await db.query<{ id: string; name: string }>('SELECT id, name FROM db_agents WHERE team_id = $1', [teamId])).map((a) => [a.id, a.name]));
   return {
     members: members.map((m) => ({
       email: m.email,
@@ -684,11 +694,15 @@ export async function teamAdminView(db: Db, plugins: PluginRegistry, teamId: str
         timeout_s: Math.round(c.settings.timeoutMs / 1000),
         max_rows: c.settings.maxRows,
         datasets: c.datasets,
+        // The database agent that reaches it, by name; null: the platform reaches it itself.
+        agent: c.agent_id ? (agentNames.get(c.agent_id) ?? null) : null,
         health: await connectionHealth(db, c.id),
         // Areas that query it otherwise than with the team's credential: their own database user, or none.
         access: access.filter((x) => x.connection === c.name).map(({ area, area_name, access: kind, username }) => ({ area, area_name, access: kind, username })),
       })),
     ),
+    // The team's database agents (agents/service.ts).
+    agents,
     plugins: plugins.list().map((p) => ({
       name: p.name,
       title: p.title,
