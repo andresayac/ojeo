@@ -81,7 +81,7 @@ import { canonicalLocale, DEFAULT_CURRENCY, isCurrency, isTimeZone } from '../sh
 import { clearTwoFactor } from '../two-factor.js';
 import { retentionOf, setRetention } from '../retention.js';
 import { clearAreaAccess, setAreaAccess } from '../connection-access.js';
-import { classifyTool, createApp, deleteApp, listApps, refreshApp, toolsWaiting, updateApp } from '../apps/apps.js';
+import { classifyTool, classifyTools, createApp, deleteApp, listApps, refreshApp, toolsWaiting, updateApp } from '../apps/apps.js';
 
 /**
  * Administration API. Installation admins manage organizations and people,
@@ -1302,6 +1302,23 @@ export function adminRoutes(app: ApiApp, services: PlatformServices, options: Ad
     guarded(async (c, s) => {
       const team = await managedTeam(c, s.userId);
       return c.json({ ok: true, ...(await refreshApp(db, pool.box, team.id, c.req.param('name') ?? '')) });
+    }),
+  );
+
+  // The same decision about several tools at once.
+  app.put(
+    '/api/admin/teams/:org/:team/apps/:name/tools',
+    guarded(async (c, s) => {
+      const team = await managedTeam(c, s.userId);
+      const b = await body(c);
+      const result = await classifyTools(db, {
+        teamId: team.id,
+        app: c.req.param('name') ?? '',
+        tools: list(b['tools']) ?? [],
+        class: str(b, 'class') ?? '',
+        by: s.userId,
+      });
+      return c.json({ ok: true, ...result });
     }),
   );
 

@@ -48,6 +48,8 @@ class Browser {
 
 /** The code an app shows for a secret, now or some steps later. */
 const code = (secret: string, ahead = 0) => codeAt(fromBase32(secret), stepOf(Date.now()) + ahead);
+/** The code that turned it on: never good again, even when the next test runs in another 30 seconds. */
+let enrolledWith = '';
 
 beforeAll(async () => {
   world = await buildWorld();
@@ -117,7 +119,8 @@ describe('a person turns it on', () => {
       status: 400,
       json: { code: 'two_factor.wrong_code' },
     });
-    const confirmed = await ana.req('POST', '/api/me/two-factor/confirm', { code: code(secret) });
+    enrolledWith = code(secret);
+    const confirmed = await ana.req('POST', '/api/me/two-factor/confirm', { code: enrolledWith });
     expect(confirmed.status).toBe(200);
     recovery = confirmed.json.recovery_codes;
     expect(recovery).toHaveLength(10);
@@ -138,7 +141,7 @@ describe('a person turns it on', () => {
     // No session yet.
     expect((await b.req('GET', '/api/me')).status).toBe(401);
     // The code used to turn it on does not work again.
-    expect((await b.req('POST', '/api/auth/two-factor', { ticket: first.json.ticket, code: code(secret) })).json.code).toBe('two_factor.wrong_code');
+    expect((await b.req('POST', '/api/auth/two-factor', { ticket: first.json.ticket, code: enrolledWith })).json.code).toBe('two_factor.wrong_code');
     expect((await b.req('POST', '/api/auth/two-factor', { ticket: first.json.ticket, code: code(secret, 1) })).json).toEqual({ ok: true });
     expect((await b.req('GET', '/api/me')).status).toBe(200);
     // A ticket signs in once.

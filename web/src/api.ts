@@ -1403,6 +1403,9 @@ export const admin = {
   /** A lead's decision about a tool, for the version it has now, and its limits. */
   classifyTool: (team: string, app: string, tool: string, body: { class: AppToolClass; max_per_turn?: number; max_per_day?: number }) =>
     request<{ ok: true; status: AppToolStatus }>('PUT', `${teamPath(team)}/apps/${enc(app)}/tools/${enc(tool)}`, body),
+  /** The same decision about several tools at once. */
+  classifyTools: (team: string, app: string, tools: string[], cls: AppToolClass) =>
+    request<{ ok: true; decided: number }>('PUT', `${teamPath(team)}/apps/${enc(app)}/tools`, { tools, class: cls }),
   /** An area queries the connection as a database user of its own (tried first), or not at all. */
   setAreaAccess: (team: string, conn: string, area: string, body: { access: 'own'; username: string; password: string } | { access: 'none' }) =>
     request<{ access: 'own' | 'none'; missing: string[] }>('PUT', `${teamPath(team)}/connections/${enc(conn)}/access/${enc(area)}`, body),

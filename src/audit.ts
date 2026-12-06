@@ -104,6 +104,7 @@ const ADMIN_ACTIONS: [method: string, pattern: string, action: string][] = [
   ['DELETE', '/api/admin/teams/:org/:team/apps/:name', 'app.delete'],
   ['POST', '/api/admin/teams/:org/:team/apps/:name/refresh', 'app.refresh'],
   ['PUT', '/api/admin/teams/:org/:team/apps/:name/tools/:tool', 'app.tool_class'],
+  ['PUT', '/api/admin/teams/:org/:team/apps/:name/tools', 'app.tools_class'],
   ['PUT', '/api/admin/teams/:org/:team/plugins/:plugin', 'plugin.enable'],
   ['PUT', '/api/admin/teams/:org/:team/region', 'team.region'],
   ['DELETE', '/api/admin/teams/:org/:team/plugins/:plugin', 'plugin.disable'],

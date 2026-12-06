@@ -513,6 +513,14 @@ test('a team lead connects another application and decides which of its tools th
     await expect(row.getByText('Enabled', { exact: true })).toBeVisible();
     await expect(page.getByText('Tools to decide about: 4')).toBeVisible();
     await expect(page.getByRole('link', { name: /Applications/ })).toContainText('4');
+    // Tools the team has no use for, blocked together.
+    await page.getByRole('radio', { name: 'To decide (4)' }).click();
+    await tools.getByRole('checkbox', { name: 'Select open_tickets' }).check();
+    await tools.getByRole('checkbox', { name: 'Select slow_report' }).check();
+    await page.getByRole('group', { name: 'Selected: 2' }).getByRole('button', { name: 'Block' }).click();
+    await expect(page.getByText('Decided: 2 tools, as Blocked.')).toBeVisible();
+    await expect(page.getByText('Tools to decide about: 2')).toBeVisible();
+    await page.getByRole('radio', { name: 'All (5)' }).click();
 
     // An action: the assistant proposes it in the chat, and it runs only when the person confirms it.
     const del = tools.getByRole('row').filter({ hasText: 'delete_customer' });

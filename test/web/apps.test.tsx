@@ -119,6 +119,46 @@ describe('Applications', () => {
   });
 });
 
+describe('many tools', () => {
+  it('are filtered by what was decided, and several get one decision at once', async () => {
+    const server = fakeServer({
+      [`GET ${BASE}`]: () => ({
+        apps: [
+          crm([
+            tool('find_customer', { class: 'read', status: 'enabled' }),
+            tool('read_file'),
+            tool('tail_file'),
+            tool('list_directory'),
+            tool('sip_show_users', { class: 'blocked', status: 'blocked' }),
+          ]),
+        ],
+        calls: [],
+      }),
+      [`PUT ${BASE}/crm/tools`]: () => ({ ok: true, decided: 3 }),
+    });
+    render(<Apps team="demo/spain" reload={() => undefined} />);
+    const user = userEvent.setup({ delay: null });
+    const filters = await screen.findByRole('radiogroup', { name: t('apps.filter', { name: 'crm' }) });
+    const table = () => screen.getByRole('table', { name: t('apps.toolsOf', { name: 'crm' }) });
+    expect(within(table()).getAllByRole('row')).toHaveLength(6);
+    await user.click(within(filters).getByRole('radio', { name: t('apps.filter.pending', { n: 3 }) }));
+    expect(within(table()).getAllByRole('row')).toHaveLength(4);
+    await user.click(within(filters).getByRole('radio', { name: t('apps.filter.enabled', { n: 1 }) }));
+    expect(within(table()).getByRole('checkbox', { name: t('apps.select', { tool: 'find_customer' }) })).toBeTruthy();
+    expect(within(table()).queryByRole('checkbox', { name: t('apps.select', { tool: 'read_file' }) })).toBeNull();
+    // The three waiting, chosen together and blocked in one go.
+    await user.click(within(filters).getByRole('radio', { name: t('apps.filter.pending', { n: 3 }) }));
+    await user.click(screen.getByRole('checkbox', { name: t('apps.selectShown', { n: 3 }) }));
+    const bar = screen.getByRole('group', { name: t('apps.bulk', { n: 3 }) });
+    await user.click(within(bar).getByRole('button', { name: t('apps.bulk.blocked') }));
+    await waitFor(() => expect(server.to(`PUT ${BASE}/crm/tools`)[0]?.body).toEqual({ tools: ['read_file', 'tail_file', 'list_directory'], class: 'blocked' }));
+    expect(await screen.findByText(t('apps.bulkDone', { n: 3, cls: t('apps.class.blocked') }))).toBeTruthy();
+    // One unticked: only the others are chosen.
+    await user.click(screen.getByRole('checkbox', { name: t('apps.select', { tool: 'tail_file' }) }));
+    expect(screen.queryByRole('group', { name: /3/ })).toBeNull();
+  });
+});
+
 describe('an application’s answer in the assistant', () => {
   it('names the application and tool in the steps and in the evidence, with the arguments it was asked with', async () => {
     expect(toolLabel('app_crm__find_customer')).toBe(t('chat.tool.app', { app: 'crm', tool: 'find_customer' }));

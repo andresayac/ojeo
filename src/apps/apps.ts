@@ -287,6 +287,32 @@ export async function classifyTool(
   return { status: statusOf(rows[0]) };
 }
 
+/** Tools decided together at most. */
+export const MAX_BULK_TOOLS = 200;
+
+/** The same decision about several tools of an application, each for the version it has now; their limits stay. */
+export async function classifyTools(db: Db, input: { teamId: string; app: string; tools: string[]; class: string; by: string }): Promise<{ decided: number }> {
+  if (!(TOOL_CLASSES as readonly string[]).includes(input.class)) {
+    throw new UserError('Choose read, sensitive, action or blocked.', 'invalid', 'app.bad_class');
+  }
+  const names = [...new Set(input.tools)];
+  if (!names.length || names.length > MAX_BULK_TOOLS) {
+    throw new UserError(`Choose from 1 to ${MAX_BULK_TOOLS} tools.`, 'invalid', 'app.bulk_count', { p1: MAX_BULK_TOOLS });
+  }
+  const app = await findApp(db, input.teamId, input.app);
+  return db.transaction(async (tx) => {
+    const rows = await tx.query<{ name: string }>(
+      `UPDATE app_tools SET class = $3, approved_hash = hash, approved_by = $4, approved_at = now()
+        WHERE app_id = $1 AND name = ANY($2) RETURNING name`,
+      [app.id, names, input.class, input.by],
+    );
+    const missing = names.filter((n) => !rows.some((r) => r.name === n));
+    // All or none: a name it does not offer (any more) undoes the rest.
+    if (missing.length) throw new UserError(`The application "${input.app}" offers no tool "${missing[0]}".`, 'not_found', 'app.no_tool', { p1: input.app, p2: missing[0]! });
+    return { decided: rows.length };
+  });
+}
+
 export interface AppCallRow {
   at: string;
   app: string;

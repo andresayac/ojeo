@@ -258,6 +258,26 @@ describe('what the assistant may use', () => {
   });
 });
 
+describe('deciding about several tools at once', () => {
+  it('applies one decision to all of them, or to none when one is not offered', async () => {
+    expect((await ana.req('PUT', `${APPS}/crm/tools`, { tools: ['open_tickets', 'nope'], class: 'blocked' })).json.code).toBe('app.no_tool');
+    // Nothing changed: open_tickets is still in use.
+    expect((await toolsOf()).find((t) => t.name === 'open_tickets')!.status).toBe('enabled');
+    expect((await ana.req('PUT', `${APPS}/crm/tools`, { tools: [], class: 'blocked' })).json.code).toBe('app.bulk_count');
+    expect((await ana.req('PUT', `${APPS}/crm/tools`, { tools: ['open_tickets'], class: 'everything' })).json.code).toBe('app.bad_class');
+    expect((await luis.req('PUT', `${APPS}/crm/tools`, { tools: ['open_tickets'], class: 'blocked' })).status).toBe(404);
+    expect((await ana.req('PUT', `${APPS}/crm/tools`, { tools: ['open_tickets', 'slow_report'], class: 'blocked' })).json).toEqual({ ok: true, decided: 2 });
+    const tools = await toolsOf();
+    expect(tools.filter((t) => t.status === 'blocked').map((t) => t.name)).toEqual(['open_tickets', 'slow_report']);
+    const box = await openAppTools(world.services, anaWho, { conversationId: await newConversation(), sensitive: true });
+    expect(box.has('app_crm__open_tickets')).toBe(false);
+    const [entry] = await world.db.query<{ target: string; details: Record<string, unknown> }>("SELECT target, details FROM audit_log WHERE action = 'app.tools_class' ORDER BY id DESC LIMIT 1");
+    expect(entry).toMatchObject({ target: 'crm', details: { tools: ['open_tickets', 'slow_report'], class: 'blocked' } });
+    // Back as it was, for the tests after.
+    expect((await ana.req('PUT', `${APPS}/crm/tools`, { tools: ['open_tickets'], class: 'read' })).json.decided).toBe(1);
+  });
+});
+
 describe('an application that does not answer', () => {
   it('is said not to answer, and is not waited for again at once', async () => {
     expect((await ana.req('POST', APPS, { name: 'slow', url: fake.url, header_name: 'X-API-Key', secret: 'test-key', timeout_s: 1 })).json.ok).toBe(true);

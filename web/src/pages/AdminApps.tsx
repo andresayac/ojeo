@@ -68,10 +68,29 @@ function changesText(c: AppToolChanges): { text: string; warn: boolean } {
   return { text: parts.join(' '), warn: c.added.length > 0 || c.changed.length > 0 };
 }
 
+/** Which tools the table shows: all, the ones the assistant uses, the ones waiting for a decision, the blocked ones. */
+type ToolFilter = 'all' | 'enabled' | 'pending' | 'blocked';
+const FILTERS: ToolFilter[] = ['all', 'enabled', 'pending', 'blocked'];
+const inFilter = (tool: AppTool, f: ToolFilter) =>
+  f === 'all' || (f === 'enabled' ? tool.status === 'enabled' : f === 'blocked' ? tool.status === 'blocked' : tool.status === 'unclassified' || tool.status === 'changed');
+
 function AppCard({ team, app, reload, setNotice }: { team: string; app: TeamApp; reload: () => Promise<void>; setNotice: (n: { text: string; warn: boolean }) => void }) {
   const [editing, setEditing] = useState(false);
   const action = useAction();
+  const bulk = useAction();
   const waiting = app.tools.filter((x) => x.status === 'unclassified' || x.status === 'changed').length;
+  const [filter, setFilter] = useState<ToolFilter>('all');
+  const [selected, setSelected] = useState<string[]>([]);
+  const shown = app.tools.filter((x) => inFilter(x, filter));
+  const allShown = shown.length > 0 && shown.every((x) => selected.includes(x.name));
+  const toggle = (name: string) => setSelected((now) => (now.includes(name) ? now.filter((n) => n !== name) : [...now, name]));
+  const decideSelected = (cls: AppToolClass) =>
+    void bulk.run(async () => {
+      const r = await admin.classifyTools(team, app.name, selected, cls);
+      setSelected([]);
+      setNotice({ text: t('apps.bulkDone', { n: r.decided, cls: t(`apps.class.${cls}` as MessageKey) }), warn: false });
+      await reload();
+    });
   return (
     <div className="panel">
       <div className="row spread">
@@ -141,11 +160,54 @@ function AppCard({ team, app, reload, setNotice }: { team: string; app: TeamApp;
       ) : (
         <>
           <p className="muted small">{t('apps.classes')}</p>
+          <div className="row spread app-tools-bar">
+            <div className="seg" role="radiogroup" aria-label={t('apps.filter', { name: app.name })}>
+              {FILTERS.map((f) => (
+                <button
+                  key={f}
+                  type="button"
+                  role="radio"
+                  aria-checked={filter === f}
+                  onClick={() => {
+                    setFilter(f);
+                    setSelected([]);
+                  }}
+                >
+                  {t(`apps.filter.${f}` as MessageKey, { n: app.tools.filter((x) => inFilter(x, f)).length })}
+                </button>
+              ))}
+            </div>
+            {selected.length > 0 && (
+              <div className="row app-bulk" role="group" aria-label={t('apps.bulk', { n: selected.length })}>
+                <span className="small">{t('apps.bulk', { n: selected.length })}</span>
+                {CLASSES.map((c) => (
+                  <button key={c} type="button" className="btn btn-small" disabled={bulk.busy} onClick={() => decideSelected(c)}>
+                    {t(`apps.bulk.${c}` as MessageKey)}
+                  </button>
+                ))}
+                <button type="button" className="btn btn-small btn-ghost" onClick={() => setSelected([])}>
+                  {t('apps.bulk.clear')}
+                </button>
+              </div>
+            )}
+          </div>
+          <ErrorText>{bulk.error}</ErrorText>
+          {shown.length === 0 ? (
+            <p className="muted small">{t('apps.filterEmpty')}</p>
+          ) : (
           <div className="table-wrap">
           <table className="admin-table app-tools">
             <caption className="sr-only">{t('apps.toolsOf', { name: app.name })}</caption>
             <thead>
               <tr>
+                <th scope="col" className="app-pick">
+                  <input
+                    type="checkbox"
+                    checked={allShown}
+                    onChange={() => setSelected(allShown ? [] : shown.map((x) => x.name))}
+                    aria-label={t('apps.selectShown', { n: shown.length })}
+                  />
+                </th>
                 <th scope="col">{t('apps.col.tool')}</th>
                 <th scope="col">{t('apps.col.decision')}</th>
                 <th scope="col">{t('apps.col.limits')}</th>
@@ -156,12 +218,21 @@ function AppCard({ team, app, reload, setNotice }: { team: string; app: TeamApp;
               </tr>
             </thead>
             <tbody>
-              {app.tools.map((tool) => (
-                <ToolRow key={`${tool.name}:${tool.status}:${tool.class ?? ''}`} team={team} app={app.name} tool={tool} reload={reload} />
+              {shown.map((tool) => (
+                <ToolRow
+                  key={`${tool.name}:${tool.status}:${tool.class ?? ''}`}
+                  team={team}
+                  app={app.name}
+                  tool={tool}
+                  reload={reload}
+                  selected={selected.includes(tool.name)}
+                  onSelect={() => toggle(tool.name)}
+                />
               ))}
             </tbody>
           </table>
           </div>
+          )}
         </>
       )}
     </div>
@@ -177,7 +248,8 @@ function StatusTag({ tool }: { tool: AppTool }) {
   return <span className="tag">{t(`apps.status.${tool.status}` as MessageKey)}</span>;
 }
 
-function ToolRow({ team, app, tool, reload }: { team: string; app: string; tool: AppTool; reload: () => Promise<void> }) {
+function ToolRow(props: { team: string; app: string; tool: AppTool; reload: () => Promise<void>; selected: boolean; onSelect: () => void }) {
+  const { team, app, tool, reload } = props;
   const [cls, setCls] = useState<AppToolClass | ''>(tool.class ?? '');
   const [perTurn, setPerTurn] = useState(String(tool.max_per_turn));
   const [perDay, setPerDay] = useState(String(tool.max_per_day));
@@ -186,8 +258,11 @@ function ToolRow({ team, app, tool, reload }: { team: string; app: string; tool:
   const pending = tool.status === 'unclassified' || tool.status === 'changed';
   const dirty = cls !== (tool.class ?? '') || perTurn !== String(tool.max_per_turn) || perDay !== String(tool.max_per_day);
   return (
-    <tr>
-      <td>
+    <tr className={props.selected ? 'selected' : undefined}>
+      <td className="app-pick">
+        <input type="checkbox" checked={props.selected} onChange={props.onSelect} aria-label={t('apps.select', { tool: tool.name })} />
+      </td>
+      <td className="app-tool">
         <div className="stack-tight">
           <code>{tool.name}</code>
           {tool.title && <strong className="small">{tool.title}</strong>}

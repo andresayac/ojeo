@@ -335,9 +335,13 @@ input[type='checkbox'], input[type='radio'] { min-height: 0; accent-color: var(-
 .admin-table td.actions { text-align: right; white-space: nowrap; }
 .admin-table select { min-height: 32px; }
 .app-tools td { vertical-align: top; }
-.app-tools td:first-child { min-width: 200px; max-width: 360px; overflow-wrap: anywhere; }
+.app-tools td.app-tool { min-width: 200px; max-width: 360px; overflow-wrap: anywhere; }
 .app-tools select { max-width: 160px; }
 .app-limits { display: flex; gap: var(--space-2); }
+.app-tools-bar { flex-wrap: wrap; gap: var(--space-2); }
+.app-bulk { flex-wrap: wrap; gap: 6px; align-items: center; }
+.app-tools th.app-pick, .app-tools td.app-pick { width: 32px; padding-right: 0; }
+.app-tools tr.selected td { background: color-mix(in srgb, var(--accent) 6%, transparent); }
 .app-limits .field > span { font-size: 12px; white-space: nowrap; }
 .app-tools input[type='number'] { width: 76px; }
 .app-tools pre { max-height: 240px; overflow: auto; font-size: 12px; margin: var(--space-1) 0 0; }
