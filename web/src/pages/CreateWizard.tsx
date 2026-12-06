@@ -16,7 +16,7 @@ import {
   type TeamTemplate,
   type WizardChoices,
 } from '../api';
-import { STARTER_LAYOUTS, Wireframe } from './Wireframe';
+import { STARTER_FORMATS, STARTER_LAYOUTS, Wireframe } from './Wireframe';
 import { currentLanguage, t, translateError, type MessageKey } from '../i18n';
 import { noticeText } from '../notices';
 import { Link, useNavigate } from '../router';
@@ -621,7 +621,10 @@ export function CreateWizard({
                         role="radio"
                         className="choice tpl-choice"
                         aria-checked={!!s.template && 'starter' in s.template && s.template.starter === k}
-                        onClick={() => set({ template: { starter: k }, ...(k === 'review' ? { look: { ...s.look, format: 'report' } } : {}) })}
+                        onClick={() => {
+                          const format = STARTER_FORMATS[k];
+                          set({ template: { starter: k }, ...(format ? { look: { ...s.look, format } } : {}) });
+                        }}
                       >
                         {STARTER_LAYOUTS[k] && <Wireframe blocks={STARTER_LAYOUTS[k]} />}
                         <strong>{t(`wizard.starter.${k}` as MessageKey)}</strong>

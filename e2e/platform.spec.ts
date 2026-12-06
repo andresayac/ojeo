@@ -378,6 +378,50 @@ test('editing by touching saves drafts that undo and redo, with the buttons and 
   await expectSampleDrawn(page);
 });
 
+test('as an animated summary the page plays scene after scene, is moved through with its controls, and passes an accessibility check', async () => {
+  const pickFormat = async (name: RegExp) => {
+    await page.getByRole('button', { name: 'Edit' }).click();
+    await page.getByRole('tab', { name: 'Look' }).click();
+    await page.getByRole('radio', { name }).click();
+    await expect(page.locator('.edit-status')).toHaveText(/Saved as version \d+/);
+    await page.getByRole('button', { name: 'Done' }).click();
+  };
+  await pickFormat(/Animated summary/);
+  const frame = frameOf(page);
+  const controls = frame.getByRole('group', { name: 'Animated summary' });
+  await expect(controls).toBeVisible();
+  // Its five blocks are five scenes, one shown at a time, and it plays by itself.
+  await expect(controls.getByRole('button', { name: 'Pause' })).toBeVisible();
+  await expect(frame.locator('.pt-block')).toHaveCount(5);
+  await expect(frame.locator('.pt-block.pt-scene-on')).toHaveCount(1);
+  await controls.getByRole('button', { name: 'Pause' }).click();
+  const scene = async () => Number(/Scene (\d) of 5/.exec((await controls.locator('.pt-player-count').textContent()) ?? '')?.[1]);
+  const at = await scene();
+  await controls.getByRole('button', { name: 'Next scene' }).click();
+  await expect(controls.locator('.pt-player-count')).toHaveText(`Scene ${Math.min(at + 1, 5)} of 5`);
+  await controls.getByRole('button', { name: 'Previous scene' }).click();
+  await expect(controls.locator('.pt-player-count')).toHaveText(`Scene ${at} of 5`);
+
+  for (const theme of ['light', 'dark'] as const) {
+    await page.emulateMedia({ colorScheme: theme });
+    await page.evaluate(async () => {
+      const doc = (globalThis as unknown as { document: { getAnimations(): { finished: Promise<unknown> }[] } }).document;
+      await Promise.all(doc.getAnimations().map((a) => a.finished));
+    });
+    const result = await new AxeBuilder({ page }).include('iframe.dash-frame').withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']).analyze();
+    expect(result.violations.map((v) => `${theme}: ${v.id} at ${v.nodes.map((n) => n.target.join(' ')).join('; ')}`)).toEqual([]);
+  }
+  await page.emulateMedia({ colorScheme: null });
+
+  // Editing shows every scene, still, one under another; back to a panel, it is the sample as it was.
+  await page.getByRole('button', { name: 'Edit' }).click();
+  await expect(frame.locator('.pt-player')).toBeHidden();
+  await expect(frame.locator('.pt-block').last()).toBeVisible();
+  await page.getByRole('button', { name: 'Done' }).click();
+  await pickFormat(/^Panel/);
+  await expectSampleDrawn(page);
+});
+
 test('the interface switches to Spanish, keeps it after a reload, and back to English', async () => {
   const person = page.locator('button.person');
   expect(downloaded(scripts, SPANISH)).toBe(false);

@@ -1,3 +1,4 @@
+import type { PageFormat } from '../../../src/shared/template';
 import type { LayoutBlock } from '../api';
 import { t, type MessageKey } from '../i18n';
 
@@ -47,4 +48,16 @@ export const STARTER_LAYOUTS: Record<string, LayoutBlock[]> = {
     { label: '', width: 'full', kind: 'chart' },
     { label: '', width: 'full', kind: 'text' },
   ],
+  highlights: [
+    { label: '', width: 'full', kind: 'text' },
+    { label: '', width: 'half', kind: 'figures' },
+    { label: '', width: 'half', kind: 'figures' },
+    { label: '', width: 'full', kind: 'chart' },
+  ],
+};
+
+/** The format a common layout is written in, when it is not a panel. */
+export const STARTER_FORMATS: Record<string, PageFormat | undefined> = {
+  review: 'report',
+  highlights: 'short',
 };

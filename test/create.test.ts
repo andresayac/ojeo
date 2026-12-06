@@ -234,7 +234,7 @@ describe('the creation wizard', () => {
     const o = await ana.req('GET', '/api/create/options');
     expect(o.status).toBe(200);
     expect(o.json).toMatchObject({ connections: [{ name: 'replica', databases: ['sales_es'] }], datasets: 1, certified: 0, can_save_datasets: true });
-    expect(o.json.starters).toEqual(['overview', 'funnel', 'ranking', 'review']);
+    expect(o.json.starters).toEqual(['overview', 'funnel', 'ranking', 'review', 'highlights']);
   });
 
   it('explores the data, read-only, and ends with proposals', async () => {

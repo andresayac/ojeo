@@ -1,6 +1,6 @@
 import { useEffect, useState, type CSSProperties } from 'react';
 import { PLATFORM_SYSTEM, themeColors } from '../../../src/shared/design';
-import { ACCENT_NAMES, ACCENTS, DENSITIES, PAGE_FORMATS, type Look } from '../../../src/shared/template';
+import { ACCENT_NAMES, ACCENTS, DENSITIES, PAGE_FORMATS, type Look, type PageFormat } from '../../../src/shared/template';
 import { api, type DesignChoices, type DesignSystemInfo } from '../api';
 import { t, type MessageKey } from '../i18n';
 
@@ -27,6 +27,9 @@ export function designOf(look: Look, choices: DesignChoices | null): DesignSyste
   const find = (id: string | null | undefined) => (id ? (choices.systems.find((s) => s.id === id) ?? null) : null);
   return find(look.design) ?? find(choices.default);
 }
+
+/** Marks in each format's small glyph: cards of a panel, lines of a document, screens of a story, the stage of a summary. */
+const GLYPH_MARKS: Record<PageFormat, number> = { panel: 4, report: 3, story: 2, short: 2 };
 
 /** Format, design system, accent and density of a dashboard, with a small preview drawn in the chosen look. */
 export function LookPicker(props: {
@@ -57,7 +60,7 @@ export function LookPicker(props: {
           {PAGE_FORMATS.map((f) => (
             <button key={f} type="button" role="radio" aria-checked={format === f} className="choice" onClick={() => onChange({ ...look, format: f })}>
               <span className="look-glyph" data-format={f} aria-hidden="true">
-                {Array.from({ length: f === 'panel' ? 4 : 3 }, (_, i) => (
+                {Array.from({ length: GLYPH_MARKS[f] }, (_, i) => (
                   <i key={i} />
                 ))}
               </span>
@@ -172,7 +175,7 @@ export function LookPicker(props: {
                   <i />
                 </div>
               </>
-            ) : (
+            ) : format === 'report' ? (
               <>
                 <div className="pv-heading" />
                 <div className="pv-text" />
@@ -184,6 +187,34 @@ export function LookPicker(props: {
                 </div>
                 <div className="pv-text" />
                 <div className="pv-text short" />
+              </>
+            ) : format === 'story' ? (
+              <>
+                <div className="pv-heading" />
+                <div className="pv-text" />
+                <div className="pv-chart">
+                  {[40, 58, 52, 76, 94].map((h, i) => (
+                    <span key={i} style={{ height: `${h}%` }} />
+                  ))}
+                </div>
+                <div className="pv-heading next" />
+              </>
+            ) : (
+              <>
+                <div className="pv-steps">
+                  <i className="done" />
+                  <i className="on" />
+                  <i />
+                  <i />
+                </div>
+                <div className="pv-heading" />
+                <div className="pv-big" />
+                <div className="pv-text short" />
+                <div className="pv-controls">
+                  <i />
+                  <i />
+                  <i />
+                </div>
               </>
             )}
           </div>

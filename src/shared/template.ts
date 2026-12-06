@@ -493,8 +493,13 @@ export function formatValue(value: unknown, format: Format | undefined, locale: 
 
 // ---- Look -------------------------------------------------------------------
 
-/** How a dashboard reads: a panel of figures and charts, or a visual analysis (a narrated document with charts and conclusions). */
-export const PAGE_FORMATS = ['panel', 'report'] as const;
+/**
+ * How a dashboard reads: a panel of figures and charts; a visual analysis (a
+ * narrated document with charts and conclusions); a scrolling story, whose
+ * chapters come in as they are scrolled to; or a short animated summary, whose
+ * scenes play one after another.
+ */
+export const PAGE_FORMATS = ['panel', 'report', 'story', 'short'] as const;
 export type PageFormat = (typeof PAGE_FORMATS)[number];
 
 export const DENSITIES = ['comfortable', 'compact'] as const;

@@ -101,7 +101,12 @@ export const DashboardDocSchema = z.object({
     .describe('Detail lists that open when someone clicks a figure.'),
   look: z
     .object({
-      format: z.enum(PAGE_FORMATS).optional().describe('panel (default): figures and charts in a grid. report: a visual analysis, a narrated document in one column.'),
+      format: z
+        .enum(PAGE_FORMATS)
+        .optional()
+        .describe(
+          'panel (default): figures and charts in a grid. report: a visual analysis, a narrated document in one column. story: a scrolling story, a chapter per block that comes in as people scroll. short: an animated summary, a scene per block, played one after another.',
+        ),
       accent: z.enum(ACCENT_NAMES).optional().describe(`Accent color. Default: emerald.`),
       density: z.enum(DENSITIES).optional().describe('comfortable (default) or compact: less space between and inside blocks.'),
       design: z

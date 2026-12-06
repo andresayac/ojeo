@@ -363,6 +363,98 @@ hr { border: 0; border-top: 1px solid var(--line); margin: 16px 0; }
 :root[data-format='report'] h2 { font-size: 24px; }
 :root[data-format='report'] h3 { font-size: 17px; }
 
+/* Look: a scrolling story. Each block is a chapter read on its own: one column, large type and
+   room around it. Chapters come in as they are scrolled to (present.ts); with less motion, while
+   editing or selecting, on paper and in pictures (.pt-still) they are simply there. */
+:root[data-format='story'] body { font-size: 17px; line-height: 1.6; }
+:root[data-format='story'] .pt-page { grid-template-columns: minmax(0, 1fr); max-width: 820px; margin: 0 auto; gap: 0; }
+:root[data-format='story'] .pt-block[data-width] { grid-column: 1 / -1; }
+/* Near a screen of its own. vw is the frame's width, which never depends on what is drawn in it. */
+:root[data-format='story'] .pt-block { display: flex; flex-direction: column; justify-content: center; gap: 14px; min-height: clamp(320px, 42vw, 540px); padding: 40px 0; }
+:root[data-format='story'] :is(h2, .title) { font-family: var(--display); font-size: clamp(26px, 3.4vw, 38px); line-height: 1.15; font-weight: 600; letter-spacing: -0.015em; text-wrap: balance; }
+:root[data-format='story'] .pt-block:first-child :is(h2, .title) { font-size: clamp(32px, 5vw, 54px); }
+:root[data-format='story'] h3 { font-size: 18px; }
+:root[data-format='story'] .pt-block p { max-width: 62ch; }
+:root[data-format='story'] :is(.kpi-value, .big) { font-size: clamp(30px, 4vw, 44px); }
+:root[data-density='compact'][data-format='story'] .pt-block { min-height: clamp(260px, 36vw, 440px); padding: 26px 0; gap: 10px; }
+@media (prefers-reduced-motion: no-preference) {
+  :root.pt-motion[data-format='story']:not(.pt-still) .pt-block > * { opacity: 0; transition: opacity 0.7s ease; }
+  /* The ⓘ of the block only fades: it is placed against the block, and a moving parent would carry it along. */
+  :root.pt-motion[data-format='story']:not(.pt-still) .pt-block > :not(.pt-note) {
+    transform: translateY(26px);
+    transition: opacity 0.7s ease, transform 0.8s cubic-bezier(0.2, 0.7, 0.2, 1);
+  }
+  :root.pt-motion[data-format='story']:not(.pt-still) .pt-block.pt-in > * { opacity: 1; transform: none; }
+  :root.pt-motion[data-format='story']:not(.pt-still) .pt-block.pt-in > :nth-child(2) { transition-delay: 0.12s; }
+  :root.pt-motion[data-format='story']:not(.pt-still) .pt-block.pt-in > :nth-child(3) { transition-delay: 0.24s; }
+  :root.pt-motion[data-format='story']:not(.pt-still) .pt-block.pt-in > :nth-child(4) { transition-delay: 0.36s; }
+  :root.pt-motion[data-format='story']:not(.pt-still) .pt-block.pt-in > :nth-child(n + 5) { transition-delay: 0.48s; }
+}
+
+/* Look: a short animated summary. Each block is a scene of one stage, and the scenes play one
+   after another (present.ts). The stage is as tall as its tallest scene, and at least 16:9. */
+:root[data-format='short'] body { font-size: 17px; line-height: 1.5; }
+:root[data-format='short'] .pt-page {
+  grid-template-columns: minmax(0, 1fr); gap: 0; padding: 0; max-width: 1040px; margin: 0 auto;
+  aspect-ratio: 16 / 9; position: relative;
+  background: var(--surface); border: 1px solid var(--line); border-radius: 12px;
+}
+:root[data-format='short'] .pt-block[data-width] { grid-area: 1 / 1; }
+:root[data-format='short'] .pt-block { display: flex; flex-direction: column; justify-content: center; gap: 16px; min-width: 0; padding: 48px clamp(20px, 7vw, 80px) 72px; text-align: center; }
+:root[data-format='short'] .pt-block :is(.pt-component, .table, table, ul, ol) { text-align: start; }
+:root[data-format='short'] :is(h2, .title) { font-family: var(--display); font-size: clamp(24px, 3.8vw, 44px); line-height: 1.12; font-weight: 600; letter-spacing: -0.015em; text-wrap: balance; }
+:root[data-format='short'] .pt-block p { max-width: 50ch; margin-inline: auto; font-size: clamp(16px, 1.8vw, 20px); }
+:root[data-format='short'] :is(.kpi-value, .big) { font-size: clamp(32px, 5.2vw, 64px); }
+:root[data-format='short'] .pt-note > summary { top: 26px; right: 14px; }
+/* Figures in a row of cards, in a story or a summary: as large as their card lets them be, so a long amount still fits. */
+:root:is([data-format='story'], [data-format='short']) .kpis .kpi { container-type: inline-size; }
+:root:is([data-format='story'], [data-format='short']) .kpis .kpi-value { font-size: clamp(22px, 12.5cqi, 48px); }
+:root[data-density='compact'][data-format='short'] .pt-block { gap: 10px; padding: 40px clamp(16px, 5vw, 56px) 64px; }
+/* On a phone the stage stands upright. */
+@media (max-width: 520px) {
+  :root[data-format='short'] .pt-page { aspect-ratio: 4 / 5; }
+  :root[data-format='short'] .pt-block { padding: 40px 18px 68px; }
+}
+:root[data-format='short']:not(.pt-still) .pt-block:not(.pt-scene-on) { visibility: hidden; }
+@media (prefers-reduced-motion: no-preference) {
+  /* The ⓘ of the block stays put: it is placed against the block, and a moving parent would carry it along. */
+  :root[data-format='short']:not(.pt-still) .pt-block.pt-scene-on > :not(.pt-note) { animation: pt-scene-in 0.65s cubic-bezier(0.2, 0.7, 0.2, 1) backwards; }
+  :root[data-format='short']:not(.pt-still) .pt-block.pt-scene-on > :nth-child(2) { animation-delay: 0.1s; }
+  :root[data-format='short']:not(.pt-still) .pt-block.pt-scene-on > :nth-child(3) { animation-delay: 0.2s; }
+  :root[data-format='short']:not(.pt-still) .pt-block.pt-scene-on > :nth-child(4) { animation-delay: 0.3s; }
+  :root[data-format='short']:not(.pt-still) .pt-block.pt-scene-on > :nth-child(n + 5) { animation-delay: 0.4s; }
+  @keyframes pt-scene-in { from { opacity: 0; transform: translateY(18px); } }
+}
+/* The summary's controls: a line per scene at the top, the buttons at the bottom. */
+.pt-player { display: none; }
+:root[data-format='short']:not(.pt-still) .pt-player {
+  grid-area: 1 / 1; z-index: 3; min-width: 0; pointer-events: none;
+  display: flex; flex-direction: column; justify-content: space-between; padding: 14px 16px;
+}
+.pt-player-steps { display: flex; gap: 4px; }
+.pt-player-steps > span { flex: 1; height: 3px; border-radius: 2px; overflow: hidden; background: color-mix(in srgb, var(--ink) 14%, transparent); }
+.pt-player-steps > span > i { display: block; height: 100%; background: var(--accent); transform: scaleX(0); transform-origin: left center; }
+.pt-player-bar {
+  align-self: center; display: flex; align-items: center; gap: 4px; padding: 4px; pointer-events: auto;
+  border: 1px solid var(--line); border-radius: 8px; background: color-mix(in srgb, var(--surface) 90%, transparent);
+}
+.pt-player-bar button { display: grid; place-items: center; width: 32px; height: 32px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--ink); cursor: pointer; }
+.pt-player-bar button:hover:not(:disabled) { background: var(--sunken); }
+.pt-player-bar button:disabled { color: var(--muted); opacity: 0.45; cursor: default; }
+.pt-player-bar button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.pt-player-bar button.pt-player-play, .pt-player-bar button.pt-player-play:hover { background: var(--ink); color: var(--bg); }
+.pt-player-bar svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.pt-player-bar svg.pt-icon-fill { fill: currentColor; stroke: none; }
+.pt-player-count { padding: 0 8px 0 4px; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+/* Still, the scenes are cards one under another, numbered. */
+:root[data-format='short'].pt-still .pt-page { display: flex; flex-direction: column; gap: 16px; aspect-ratio: auto; background: none; border: 0; border-radius: 0; counter-reset: pt-scene; }
+:root[data-format='short'].pt-still .pt-block { aspect-ratio: 16 / 9; position: relative; padding-top: 44px; padding-bottom: 44px; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; counter-increment: pt-scene; }
+:root[data-format='short'].pt-still .pt-block::before {
+  content: counter(pt-scene); position: absolute; top: 12px; left: 14px;
+  min-width: 22px; height: 22px; padding: 0 6px; display: grid; place-items: center;
+  border-radius: 4px; background: var(--sunken); color: var(--muted); font: 600 12px/1 var(--font);
+}
+
 /* Look: compact density, less space between and inside blocks. */
 :root[data-density='compact'] body { font-size: 13px; }
 :root[data-density='compact'] .pt-page { gap: 10px; }
@@ -409,4 +501,7 @@ hr { border: 0; border-top: 1px solid var(--line); margin: 16px 0; }
   .pt-block { break-inside: avoid; }
   /* A table's search box and download button do nothing on paper. */
   .pt-table-tools { display: none; }
+  /* A story's chapters need no screen of their own on paper; a summary's scenes get a sheet each. */
+  :root[data-format='story'] .pt-block { min-height: 0; padding: 14px 0; }
+  :root[data-format='short'] .pt-block + .pt-block { break-before: page; }
 }

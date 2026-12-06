@@ -108,6 +108,12 @@ describe('a dashboard as a PDF', () => {
     expect(sheets.length).toBeGreaterThan(3);
   }, 60_000);
 
+  it('prints an animated summary with a sheet for each scene', async () => {
+    const html = ['One', 'Two', 'Three'].map((n) => `<section data-block="${n}"><h2>Scene ${n}</h2><p>Short.</p></section>`).join('');
+    const pdf = await renderer.pdf(page({ html, look: { format: 'short' } }));
+    expect(readable(pdf).match(/\/Type\s*\/Page[^s]/g) ?? []).toHaveLength(3);
+  }, 60_000);
+
   it('says why when the page cannot be drawn, and makes the next one all the same', async () => {
     await expect(renderer.pdf(page({ html: '<section data-block="A"><pt-no-such-thing></pt-no-such-thing></section>', data: {} }))).resolves.toBeInstanceOf(Buffer);
     const many = await Promise.all([renderer.pdf(page()), renderer.pdf(page()), renderer.pdf(page())]);
@@ -176,6 +182,17 @@ describe('a dashboard pictured for the assistant', () => {
     expect(shot.shown).toBe(MAX_SHOTS * 880);
     expect(shot.height).toBeGreaterThan(shot.shown);
     for (const image of shot.images) expect(jpegSize(image)).toEqual({ width: 1280, height: 880 });
+  }, 90_000);
+
+  it('pictures every scene of an animated summary, one under another, and every chapter of a story', async () => {
+    const html = ['One', 'Two', 'Three'].map((n) => `<section data-block="${n}"><h2>Scene ${n}</h2></section>`).join('');
+    const short = await renderer.screenshot(shotOf({ html, data: {}, look: { format: 'short' } }));
+    // Three 16:9 scenes of a 1040 px stage, not one stage.
+    expect(short.height).toBeGreaterThan(3 * 585);
+    // The last chapter of a story is there without scrolling to it: a block alone is pictured.
+    const story = await renderer.screenshot(shotOf({ html, data: {}, look: { format: 'story' }, block: 'Three' }));
+    expect(story.height).toBeGreaterThan(200);
+    expect(story.problems).toEqual({ errors: [], overflow: [], empty: [] });
   }, 90_000);
 
   it('pictures a phone at twice its pixels, in the dark theme', async () => {

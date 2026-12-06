@@ -173,7 +173,7 @@ Datasets (the named, reusable queries behind every figure):
 | TAB-8 | "How to read this dashboard" note and a description per block. | Later | Done. **How to read this dashboard**, under the title, opens the dashboard's description and each block with what it measures and its rules. A block's description (data-description, up to 300 characters) opens from an ⓘ on the block, also in share links and embeds, and is left out of PDFs; the assistant writes one for each block, and editors write or change it by hand |
 | TAB-14 | Templates and dashboard gallery. | Later | Done. A dashboard published for the team or an area is offered as a template by its owner or a lead (**Share › Team template**), with what it is good for; offering it and stopping are in the activity log. **Templates** in the library and the creation wizard show the team's templates, those other teams share and the common layouts, each drawn as the shape of its page (its blocks, their widths and whether each shows key figures, a chart, a table or text; never data); a card opens the wizard with it, and the assistant is told what the template is good for. The team's other dashboards stay a start, folded under the gallery |
 | TAB-16 | Design systems: the organization defines its own (colors, fonts and component styles) and each team chooses the default one. A dashboard can switch design system without being rebuilt. | Later | Done. Accent, chart colors, text and title fonts, corners, cards and table rows; the accent must read at 4.5:1 and the dark theme's shades are worked out from it |
-| TAB-18 | More formats: scrolling story and short animated summary. | Later | Not started |
+| TAB-18 | More formats: scrolling story and short animated summary. | Later | Done. A story shows a chapter per block in large type, one column; each comes in as it is scrolled to, its charts drawn and its figures counted up, and a chapter seen stays when the page is drawn again. A summary plays a scene per block on a 16:9 stage (upright on a phone), each for as long as it takes to read (4 to 11 s), with pause, previous and next, the arrow keys, k and a swipe; it plays only in view, keeps its place when filters change and opens paused on a scene the assistant changed. Both are still while editing or selecting, on paper (a sheet per scene) and in pictures, and for less motion. The wizard offers them, with a "Highlights of the period" layout |
 | TAB-15 | Publish a ready-made page from outside the platform, with its own code, that runs isolated. | Later | Not started |
 
 Catalog families (CMP-6):
@@ -444,7 +444,7 @@ Open source projects to learn from: open-artifacts (publishing pages with teams,
 | Reference experience | Ask, see, adjust and share, with drag and drop. With its own look |
 | Publishing | Reports are published on the platform itself, not on external services |
 | Existing reports | Not uploaded or migrated: they are rebuilt with the platform, reading the data directly |
-| Formats | Panel and visual analysis today; scrolling story and animated summary later |
+| Formats | Panel, visual analysis, scrolling story and animated summary |
 | Components | A catalog that grows with real reports, extensible with plugins |
 | Money | Any currency, and many on one page; amounts in different currencies are never added up |
 | Regional settings | Each team sets its currency, time zone and number and date format; the installation gives the defaults |

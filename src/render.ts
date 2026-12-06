@@ -427,6 +427,8 @@ export function createPageRenderer(plugins: PluginRegistry, options: { executabl
       theme: screen.theme,
       locale: input.locale,
       currency: input.currency,
+      // On paper and in pictures a story or a summary shows every chapter and scene, nothing moving.
+      still: true,
       ...(input.tab ? { tab: input.tab } : {}),
       ...(input.look ? { look: input.look } : {}),
       ...(input.design ? { design: input.design } : {}),

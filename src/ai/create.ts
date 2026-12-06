@@ -31,6 +31,8 @@ export const STARTERS = {
     'A ranking: the best and the worst items of one dimension by the main figure, as a bar chart of the top 10 and a table with every item and its other figures.',
   review:
     'A periodic review as a visual analysis (format report): what happened in the period in two sentences, the main figures against the previous period, what moved the result, and what to watch next.',
+  highlights:
+    'The highlights of the period as an animated summary (format short): a first scene with what it covers and the period, a scene for each of the three or four key figures against the previous period, one with the main trend as a small chart, and a last scene with the conclusion.',
 } as const;
 export type Starter = keyof typeof STARTERS;
 export const STARTER_NAMES = Object.keys(STARTERS) as [Starter, ...Starter[]];

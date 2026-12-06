@@ -36,6 +36,7 @@ import {
 } from '../../src/shared/template.js';
 import { PLATFORM_CONTRACT } from '../../src/shared/contract.js';
 import { cleanDesign, DEFAULT_PALETTE, designVariables, MAX_PALETTE, themeColors, type DesignTokens } from '../../src/shared/design.js';
+import { countUp, finishCounting, present, type Presenter } from './present.js';
 
 type Column = { name: string; type: string };
 
@@ -65,6 +66,8 @@ interface RenderMessage {
   skeleton?: boolean;
   /** The version of the dashboard being drawn; edits made on it carry it back. */
   rev?: number;
+  /** Drawn for paper or a picture: a story or a summary shows everything at once, nothing moving. */
+  still?: boolean;
 }
 
 /** A data point inside a component: a table cell, a bar. */
@@ -276,6 +279,13 @@ const MESSAGES: Record<string, Record<string, string>> = {
     'light.warn': 'Watch',
     'light.bad': 'Off target',
     'attr.lights': 'lights: "{item}" is not valid. Write column:better:good:warn, with better up or down and two numbers, e.g. margin:up:0.3:0.15.',
+    'short.label': 'Animated summary',
+    'short.play': 'Play',
+    'short.pause': 'Pause',
+    'short.replay': 'Play again',
+    'short.previous': 'Previous scene',
+    'short.next': 'Next scene',
+    'short.scene': 'Scene {n} of {total}',
   },
   es: {
     'data.empty': 'No hay datos para esta selección.',
@@ -387,6 +397,13 @@ const MESSAGES: Record<string, Record<string, string>> = {
     'light.warn': 'Vigilar',
     'light.bad': 'Fuera de objetivo',
     'attr.lights': 'lights: «{item}» no es válido. Escribe columna:mejor:bueno:aviso, con mejor up o down y dos números, p. ej. margin:up:0.3:0.15.',
+    'short.label': 'Resumen animado',
+    'short.play': 'Reproducir',
+    'short.pause': 'Pausar',
+    'short.replay': 'Volver a ver',
+    'short.previous': 'Escena anterior',
+    'short.next': 'Escena siguiente',
+    'short.scene': 'Escena {n} de {total}',
   },
 };
 
@@ -1146,6 +1163,7 @@ function setSelecting(on: boolean) {
   selecting = on;
   document.documentElement.classList.toggle('pt-selecting', on);
   if (!on && hoverBox) hoverBox.hidden = true;
+  updateStill();
 }
 
 document.addEventListener(
@@ -1415,6 +1433,7 @@ function setEditing(on: boolean) {
     finishTyping(true);
     hideBar();
   }
+  updateStill();
   markTypeable();
 }
 
@@ -1550,6 +1569,56 @@ let printing = false;
 /** The components of the drawing on screen. */
 let drawn: HTMLElement[] = [];
 
+/** What moves a story or a summary on screen; null for the other formats. */
+let presenter: Presenter | null = null;
+/** The parent asked for a drawing for paper or a picture. */
+let drawnStill = false;
+/** The page is being printed, or pictured as an image. */
+let printingPage = false;
+let snapshotting = false;
+
+/** Whether everything shows at once, nothing moving: while editing or selecting, on paper and in pictures. */
+function isStill(): boolean {
+  return drawnStill || editing || selecting || printingPage || snapshotting;
+}
+
+function updateStill() {
+  const still = isStill();
+  document.documentElement.classList.toggle('pt-still', still);
+  if (still) finishCounting();
+  presenter?.setStill(still);
+}
+
+/**
+ * A block of a story or a summary comes in: its charts are drawn again, so they animate, and its figures count up.
+ * Charts drawn a moment ago (fresh) are animating already.
+ */
+function enter(block: HTMLElement, fresh = false) {
+  const theme = readTheme(shownMode);
+  if (!fresh) for (const el of drawn) if (el.isConnected && block.contains(el) && el.querySelector('svg, canvas')) redraw(el, theme);
+  for (const figure of Array.from(block.querySelectorAll<HTMLElement>('.kpi-value, .big'))) countUp(figure, locale);
+}
+
+function startPresenter(page: HTMLElement, msg: RenderMessage, waiting: boolean) {
+  const format = shownLook.format;
+  if (format !== 'story' && format !== 'short') return;
+  presenter = present(format, page, blocks(), { enter, t: translate }, {
+    still: isStill(),
+    waiting,
+    highlight: waiting ? [] : (msg.highlight ?? []),
+    tab: typeof msg.tab === 'string' ? msg.tab : '',
+  });
+}
+
+window.addEventListener('beforeprint', () => {
+  printingPage = true;
+  updateStill();
+});
+window.addEventListener('afterprint', () => {
+  printingPage = false;
+  updateStill();
+});
+
 /** Draws one component again, in another theme: its own cleanups first. */
 function redraw(el: HTMLElement, theme: Theme) {
   runCleanups(cleanups.get(el));
@@ -1585,6 +1654,9 @@ window.addEventListener('afterprint', () => {
 });
 
 function render(msg: RenderMessage) {
+  presenter?.stop();
+  presenter = null;
+  finishCounting();
   for (const list of cleanups.values()) runCleanups(list);
   cleanups = new Map();
   pending.length = 0;
@@ -1622,6 +1694,8 @@ function render(msg: RenderMessage) {
   shownLook = cleanLook(msg.look);
   shownDesign = cleanDesign(msg.design);
   applyLook(shownLook, shownDesign, mode);
+  drawnStill = msg.still === true;
+  updateStill();
 
   const template = new DOMParser().parseFromString(`<body>${msg.html}</body>`, 'text/html').body;
   const page = document.createElement('main');
@@ -1652,12 +1726,14 @@ function render(msg: RenderMessage) {
   document.body.replaceChildren(page);
   if (msg.skeleton) {
     for (const el of pending) drawSkeleton(el);
+    startPresenter(page, msg, true);
     reportHeight();
     return;
   }
   const theme = readTheme(mode);
   drawn = pending.slice();
   for (const el of drawn) drawComponent(el, theme);
+  startPresenter(page, msg, false);
   if (editing) markTypeable();
   markPicked(false);
   reportHeight();
@@ -1783,7 +1859,7 @@ function copyStyles(from: Element, to: Element, parent: CSSStyleDeclaration | nu
  * drawn through an SVG on a canvas. Nothing leaves the frame but the image.
  * The frame cannot load anything, so text uses the system's fonts.
  */
-async function snapshot(): Promise<string> {
+async function snapshot(copied: () => void = () => undefined): Promise<string> {
   const page = document.querySelector<HTMLElement>('.pt-page');
   if (!page) throw new Error(translate('snapshot.empty'));
   // Too much to copy: a clear refusal instead of a frozen tab or a blank image.
@@ -1798,9 +1874,11 @@ async function snapshot(): Promise<string> {
     copyStyles(page, clone, null, baselines);
   } finally {
     baselines.remove();
+    // The copy has every style it needs: the page on screen may move again.
+    copied();
   }
   // Controls only for the screen (selection boxes, edit bars) are left out of the image.
-  clone.querySelectorAll('.pt-select-hover, .pt-select-select, .pt-edit-bar, .pt-drop-line').forEach((n) => n.remove());
+  clone.querySelectorAll('.pt-select-hover, .pt-select-select, .pt-edit-bar, .pt-drop-line, .pt-player').forEach((n) => n.remove());
   const background = getComputedStyle(document.body).backgroundColor;
   const xml = new XMLSerializer().serializeToString(clone);
   const svg =
@@ -1873,7 +1951,17 @@ window.addEventListener('message', (event: MessageEvent) => {
     return;
   }
   if (control?.type === 'snapshot') {
-    snapshot().then(
+    // A story or a summary is pictured whole, every chapter and every scene: still while it is copied.
+    snapshotting = true;
+    updateStill();
+    const copied = () => {
+      if (!snapshotting) return;
+      snapshotting = false;
+      updateStill();
+    };
+    snapshot(copied)
+      .finally(copied)
+      .then(
       (url) => window.parent.postMessage({ type: 'snapshot', url }, '*'),
       (err: unknown) => window.parent.postMessage({ type: 'snapshot', error: err instanceof Error ? err.message : String(err) }, '*'),
     );
