@@ -19,6 +19,8 @@ export interface FakeAppState {
   changedAction: boolean;
   /** How long slow_report takes. */
   slowMs: number;
+  /** More read tools, report_01 … report_NN: a large application. */
+  extraTools?: number;
   calls: { tool: string; args: unknown }[];
 }
 
@@ -99,6 +101,21 @@ function build(state: FakeAppState): McpServer {
       return { content: [{ type: 'text', text: INJECTION }] };
     },
   );
+  for (let i = 1; i <= (state.extraTools ?? 0); i++) {
+    const name = `report_${String(i).padStart(2, '0')}`;
+    server.registerTool(
+      name,
+      {
+        description: `Report ${i} of the CRM: monthly figures of area ${i}, by week, with the totals of the year so far.`,
+        inputSchema: z.object({ month: z.string().describe('The month, as YYYY-MM') }),
+        annotations: { readOnlyHint: true },
+      },
+      (args) => {
+        record(name, args);
+        return { content: [{ type: 'text', text: `${name}: 42` }] };
+      },
+    );
+  }
   return server;
 }
 

@@ -708,7 +708,11 @@ export class Conversations {
             items.push(item);
           }
         }
-        else if (b.type === 'tool_use') {
+        else if (b.type === 'tool_search_tool_result') {
+          // The API ran the search: its result is in the same answer.
+          const tool = tools.get(b.tool_use_id);
+          if (tool) tool.ok = b.content.type !== 'tool_search_tool_result_error';
+        } else if (b.type === 'tool_use' || b.type === 'server_tool_use') {
           const tool: Extract<ChatItem, { kind: 'tool' }> = { kind: 'tool', turn: r.turn, id: b.id, name: b.name, ok: null };
           tools.set(b.id, tool);
           items.push(tool);

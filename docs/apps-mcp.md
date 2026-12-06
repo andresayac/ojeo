@@ -49,6 +49,7 @@ The analysis assistant and the chat offer the enabled tools; the creation wizard
 - **Evidence.** In an analysis, the answer of a read tool becomes evidence (E1, E2…) that the answer cites like a query: a list of records as a table, anything else as its text. The evidence panel shows the application, the tool and the arguments it was asked with.
 - **An application that does not answer.** If a call takes longer than the time limit, or the server cannot be reached, the assistant is told so and goes on without it, saying in its answer what it could not verify. The application is then not asked again for 30 seconds, so a question does not wait for it again and again.
 - **Size.** Answers are cut at 50,000 characters, before the end mark.
+- **Many tools.** When the team has 15 or more tools enabled, or their descriptions are long (about 10,000 tokens), the assistant does not get them all with each question. It gets a short list instead (each application, what it is, and the names of its tools) and searches for the ones a question needs with the API's tool search; only those are loaded, and stay loaded for the rest of the conversation. The platform's own tools are always loaded. The person sees the search as a step (**Search the applications' tools**). A conversation that searched keeps searching even if the tools become fewer, so what it found stays valid; a tool turned off since is left out of what is sent. With a model of another provider (OpenAI-compatible), which has no tool search, every enabled tool is sent as before.
 
 ### Actions
 
@@ -106,5 +107,4 @@ SELECT name, plan, mrr
 
 ## Not yet
 
-- Loading only the tools a question needs, when an application offers many.
 - Signing in to the application as each person (OAuth), so each sees only what they may see there. Today every member of the team reads through the team's key, whatever their area.

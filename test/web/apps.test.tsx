@@ -163,6 +163,8 @@ describe('an application’s answer in the assistant', () => {
   it('names the application and tool in the steps and in the evidence, with the arguments it was asked with', async () => {
     expect(toolLabel('app_crm__find_customer')).toBe(t('chat.tool.app', { app: 'crm', tool: 'find_customer' }));
     expect(toolLabel('run_query')).toBe(t('chat.tool.run_query'));
+    // The search for the applications' tools (MCP-8) is a step of its own.
+    expect(toolLabel('tool_search_tool_bm25')).toBe(t('chat.tool.search_apps'));
     fakeServer({
       'GET /api/chat/c1/evidence/E1': () => ({
         id: 'E1',

@@ -899,6 +899,7 @@ export const es: Record<MessageKey, string> = {
   'apps.outcome.unreachable': 'No contesta',
   'apps.outcome.refused': 'No se ejecutó: límite o cambio',
   'chat.tool.app': 'Aplicación {app}: {tool}',
+  'chat.tool.search_apps': 'Buscar herramientas de las aplicaciones',
   'ana.evidence.app': 'Respuesta de la aplicación {app} (herramienta {tool})',
   'ana.evidence.args': 'Consultada con:',
   'ana.sensitive': 'Privada',

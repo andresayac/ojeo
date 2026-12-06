@@ -7,6 +7,7 @@ import { EVIDENCE_ROWS, type EvidenceData } from '../ai/analysis.js';
 import { endpointOf, syncTools, type AppRow, type ToolClass } from './apps.js';
 import { actionView, asData, callsToday, logCall, readResult, silenceOf, type ActionRow, type ActionView, type CallOutcome } from './calls.js';
 import { appFailure, openApp, type AppSession } from './client.js';
+import type { AppCatalogEntry } from './search.js';
 
 /**
  * The tools of the team's applications, as the assistant sees them (MCP-4 to
@@ -36,6 +37,8 @@ export interface AppToolOutput {
 
 export interface AppTools {
   tools: BetaTool[];
+  /** The applications and the names of their tools, for the short list the model sees when the tools are searched for. */
+  catalog: AppCatalogEntry[];
   has(name: string): boolean;
   /** useId: the model's id of the call, which a proposed action keeps to show beside it. */
   call(name: string, input: unknown, signal?: AbortSignal, useId?: string): Promise<AppToolOutput>;
@@ -55,7 +58,7 @@ interface Offered {
   max_per_day: number;
 }
 
-export const NO_APPS: AppTools = { tools: [], has: () => false, call: async () => ({ text: 'No application tools here.', isError: true }), close: async () => undefined };
+export const NO_APPS: AppTools = { tools: [], catalog: [], has: () => false, call: async () => ({ text: 'No application tools here.', isError: true }), close: async () => undefined };
 
 /** A tool's name as the model may call it: letters, digits, _ and -, at most 64. */
 export function exposedName(app: string, tool: string): string {
@@ -131,6 +134,7 @@ export async function openAppTools(services: { db: Db; pool: { box: SecretBox } 
   );
   const offered = new Map<string, Offered>();
   const tools: BetaTool[] = [];
+  const catalog: AppCatalogEntry[] = [];
   for (const r of rows) {
     if (r.class === 'sensitive' && !ctx.sensitive) continue;
     if (r.class === 'action' && !ctx.actions) continue;
@@ -165,6 +169,10 @@ export async function openAppTools(services: { db: Db; pool: { box: SecretBox } 
       description: about.length > DESCRIPTION_MAX ? `${about.slice(0, DESCRIPTION_MAX)}…` : about,
       input_schema: { ...schema, type: 'object' } as BetaTool['input_schema'],
     });
+    // Rows come ordered by application, so each one's tools follow each other.
+    const entry = catalog.at(-1);
+    if (entry?.app === r.app) entry.tools.push(r.name);
+    else catalog.push({ app: r.app, description: r.app_description, tools: [r.name] });
   }
   if (!offered.size) return NO_APPS;
 
@@ -224,6 +232,7 @@ export async function openAppTools(services: { db: Db; pool: { box: SecretBox } 
 
   return {
     tools,
+    catalog,
     has: (name) => offered.has(name),
     async call(name, input, signal, useId) {
       const t = offered.get(name);

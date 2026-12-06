@@ -897,6 +897,7 @@ export const en = {
   'apps.outcome.unreachable': 'Not answering',
   'apps.outcome.refused': 'Not run: limit or change',
   'chat.tool.app': 'Application {app}: {tool}',
+  'chat.tool.search_apps': 'Search the applications’ tools',
   'ana.evidence.app': 'Answer of the application {app} (tool {tool})',
   'ana.evidence.args': 'Asked with:',
   'ana.sensitive': 'Private',

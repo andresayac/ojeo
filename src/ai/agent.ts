@@ -65,6 +65,7 @@ import {
 } from './create.js';
 import type { FileRef } from './conversations.js';
 import { NO_APPS, openAppTools, type AppTools } from '../apps/toolbox.js';
+import { appToolsFor, fitToTools, type ModelTool } from '../apps/search.js';
 import type { ActionView } from '../apps/calls.js';
 
 /**
@@ -179,7 +180,8 @@ export type NoticeCode =
   | 'context_full';
 
 export interface StreamHandlers {
-  onBlock(kind: 'text' | 'progress' | 'tool', block: { id?: string; name?: string }): void;
+  /** A block starts; a tool the API runs itself (tool search) starts as 'tool' and ends with 'tool_done' when its result comes. */
+  onBlock(kind: 'text' | 'progress' | 'tool' | 'tool_done', block: { id?: string; name?: string; ok?: boolean }): void;
   onText(delta: string): void;
   onThinking(delta: string): void;
   /**
@@ -243,7 +245,10 @@ export function streamingModel(client: Anthropic): ModelCall {
           const block = event.content_block;
           if (block.type === 'text') on.onBlock('text', {});
           else if (block.type === 'thinking') on.onBlock('progress', {});
-          else if (block.type === 'tool_use') on.onBlock('tool', { id: block.id, name: block.name });
+          else if (block.type === 'tool_use' || block.type === 'server_tool_use') on.onBlock('tool', { id: block.id, name: block.name });
+          else if (block.type === 'tool_search_tool_result') {
+            on.onBlock('tool_done', { id: block.tool_use_id, ok: block.content.type !== 'tool_search_tool_result_error' });
+          }
           return;
         }
       }
@@ -455,10 +460,23 @@ export function refusesContextManagement(err: unknown): boolean {
   );
 }
 
+/**
+ * Whether this process defers the applications' tools behind the API's tool
+ * search (MCP-8). If the API ever refuses it, the call is made again with
+ * every tool loaded and the process stops deferring, so the assistant keeps
+ * working (with all the tools in each call, as before).
+ */
+let toolSearchOn = true;
+
+/** True when an API error is a refusal of the tool search or of deferred tools. */
+export function refusesToolSearch(err: unknown): boolean {
+  return err instanceof Anthropic.BadRequestError && /tool[_ ]search|defer_loading|tool reference/i.test(err.message);
+}
+
 /** The request for one model call. Everything before `messages` is the same on every call. */
 export function buildRequest(
   model: string,
-  tools: BetaTool[],
+  tools: ModelTool[],
   messages: BetaMessageParam[],
   system = CHAT_SYSTEM_PROMPT,
   options: { contextManagement?: boolean } = {},
@@ -686,12 +704,18 @@ export async function runTurn(deps: TurnDeps, input: TurnInput, emit: (e: ChatEv
       console.error('[apps] could not open the applications’ tools', err);
     }
   }
-  const tools = analysis
-    ? [...box.tools.filter((t) => ANALYSIS_TOOLS.has(t.name)), ...apps.tools, SUBMIT_ANALYSIS_TOOL]
-    : creating
-      ? [...box.tools, SUBMIT_PLAN_TOOL, SUBMIT_PROPOSALS_TOOL]
-      : [...box.tools, ...apps.tools];
-  const systemPrompt = analysis ? ANALYSIS_SYSTEM_PROMPT : creating ? CREATE_SYSTEM_PROMPT : CHAT_SYSTEM_PROMPT;
+  const history = await conversations.messages(conv.id);
+  // Many application tools are searched for, not all sent (MCP-8); the platform's own stay loaded.
+  let appPlan = toolSearchOn ? appToolsFor(apps, { provider: deps.provider, history }) : { tools: apps.tools, note: null };
+  const toolsWith = (appTools: ModelTool[]): ModelTool[] =>
+    analysis
+      ? [...box.tools.filter((t) => ANALYSIS_TOOLS.has(t.name)), ...appTools, SUBMIT_ANALYSIS_TOOL]
+      : creating
+        ? [...box.tools, SUBMIT_PLAN_TOOL, SUBMIT_PROPOSALS_TOOL]
+        : [...box.tools, ...appTools];
+  const basePrompt = analysis ? ANALYSIS_SYSTEM_PROMPT : creating ? CREATE_SYSTEM_PROMPT : CHAT_SYSTEM_PROMPT;
+  let tools = toolsWith(appPlan.tools);
+  let systemPrompt = appPlan.note ? `${basePrompt}\n\n${appPlan.note}` : basePrompt;
   const budget = analysis
     ? ANALYSIS_BUDGET
     : planning
@@ -722,7 +746,7 @@ export async function runTurn(deps: TurnDeps, input: TurnInput, emit: (e: ChatEv
   let pendingNote: BetaMessageParam | null = null;
   /** Per dashboard: the version before the assistant's first save in this turn. */
   const firstVersion = new Map<string, number>();
-  let messages = [...(await conversations.messages(conv.id)), ...(refs.length ? await conversations.withFiles(conv.id, opening) : opening)];
+  let messages = [...history, ...(refs.length ? await conversations.withFiles(conv.id, opening) : opening)];
   /** Tools this turn used and how many times, for the audit log. */
   const toolsUsed = new Map<string, number>();
   /** Reasoning the API reported setting aside in this turn, each logged once. */
@@ -777,10 +801,11 @@ export async function runTurn(deps: TurnDeps, input: TurnInput, emit: (e: ChatEv
       let partial: BetaUsage | null = null;
       try {
         message = await deps.model(
-          buildRequest(model, tools, messages, systemPrompt, { contextManagement: contextManagementOn }),
+          buildRequest(model, tools, fitToTools(messages, tools), systemPrompt, { contextManagement: contextManagementOn }),
           {
             onBlock: (kind, block) => {
               if (kind === 'tool') emit({ type: 'tool', id: block.id ?? '', name: block.name ?? '' });
+              else if (kind === 'tool_done') emit({ type: 'tool_done', id: block.id ?? '', ok: block.ok ?? true });
               else emit({ type: 'block', kind });
             },
             onText: (delta) => {
@@ -815,6 +840,15 @@ export async function runTurn(deps: TurnDeps, input: TurnInput, emit: (e: ChatEv
         if (contextManagementOn && refusesContextManagement(err)) {
           contextManagementOn = false;
           console.warn('[ai] the API refused the context-management options; long conversations are no longer trimmed by it.', err instanceof Error ? err.message : err);
+          continue;
+        }
+        // The API refused the tool search: the same call again with every tool loaded, from now on.
+        if (appPlan.note && refusesToolSearch(err)) {
+          toolSearchOn = false;
+          console.warn('[ai] the API refused the tool search; the applications’ tools are sent whole from now on.', err instanceof Error ? err.message : err);
+          appPlan = { tools: apps.tools, note: null };
+          tools = toolsWith(appPlan.tools);
+          systemPrompt = basePrompt;
           continue;
         }
         // A broken-off stream, an unreadable tool input or an API overloaded mid-answer: ask again, a few times, after a pause.
@@ -861,6 +895,8 @@ export async function runTurn(deps: TurnDeps, input: TurnInput, emit: (e: ChatEv
         if (b.type === 'tool_use' && !content.includes(b)) emit({ type: 'tool_done', id: b.id, ok: false });
       }
       const toolUses = content.filter((b): b is BetaToolUseBlock => b.type === 'tool_use');
+      // Searches the API ran for tools count too.
+      for (const b of content) if (b.type === 'server_tool_use') toolsUsed.set(b.name, (toolsUsed.get(b.name) ?? 0) + 1);
       if (message.stop_reason === 'max_tokens' && toolUses.length) {
         // A cut-off tool call can look valid; never run it.
         emit({ type: 'notice', code: 'truncated', message: 'The answer was too long and was cut off. Ask for a smaller change.' });

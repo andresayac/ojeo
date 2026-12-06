@@ -104,6 +104,8 @@ const TOOL_KEYS = new Set([
 
 export function toolLabel(name: string): string {
   if (TOOL_KEYS.has(name)) return t(`chat.tool.${name}` as MessageKey);
+  // The API's tool search, for the tools of the team's applications.
+  if (name.startsWith('tool_search_tool')) return t('chat.tool.search_apps');
   const app = appToolOf(name);
   return app ? t('chat.tool.app', app) : name;
 }
