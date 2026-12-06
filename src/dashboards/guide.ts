@@ -58,6 +58,9 @@ style accepts layout, spacing, color and typography properties (no positioning, 
 
 {{source.column}}             value of the first row
 {{source.column|sum|num}}     aggregate over all rows (${AGGREGATES.join(', ')}), then a format
+{{t.revenue / t.spend|dec2}}  a calculation: figures joined by + - * / and parentheses, then a format
+{{sum(s.spend) / sum(s.valid_sales)|money0}}  aggregates go on each figure of a calculation
+{{r.sales / r.leads * 100|dec1}}  in a loop, with the row's figures; a missing figure or a division by zero shows –
 {{r.column|pct}}              inside a loop
 {{filters.period.from|date}}  filter values: from, to, previous_from, previous_to, preset
 Formats: ${formats}.
@@ -117,6 +120,7 @@ A dashboard whose document has "page" is drawn by a page made outside the platfo
 ## Components
 
 Charts, tables and figures are components: <pt-...> tags. Call list_components to see the ones this team has, with their attributes and an example. Use only those. Components draw themselves: leave them empty.
+Every component that reads a data source also takes where="condition": it reads only the rows that match, e.g. where="is_total == 0" to leave a total row out of a chart, or where="leads > 0". One column, an operator (== != < <= > >=) and a number, a 'text' or another column.
 When none can show what is needed, the team can have a component of its own (pt-x-…): read get_component_guide and write it with propose_component. Drafts use it at once; a dashboard using it is published only once a team lead has approved it.
 
 ## Workflow

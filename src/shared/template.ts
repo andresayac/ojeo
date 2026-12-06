@@ -47,11 +47,138 @@ export const IDENT = /^[A-Za-z_][A-Za-z0-9_]*$/;
 export const BINDING = /\{\{\s*([^{}|\s](?:[^{}|]*[^{}|\s])?)\s*((?:\|\s*[A-Za-z0-9_]+(?::[A-Za-z0-9_.]+)?\s*)*)\}\}/g;
 
 export interface Binding {
+  /** The reference shown; empty for a calculation (expr). */
   path: string[];
   aggregate?: Aggregate;
   format?: Format;
   /** For money and money0: where the currency comes from, when not the page's. */
   currency?: CurrencyRef;
+  /** A calculation over figures: {{t.revenue / t.spend|dec2}}, {{sum(s.spend) / sum(s.sales)|money0}}. */
+  expr?: Expr;
+}
+
+/**
+ * A calculation in a binding: numbers and references (source.column, a loop's
+ * r.column, or an aggregate of a source's column such as sum(sales.revenue))
+ * joined by + - * / with parentheses. It is worked out with numbers only, no
+ * code: a missing value, or a division by zero, leaves the figure empty.
+ */
+export type Expr =
+  | { kind: 'number'; value: number }
+  | { kind: 'ref'; path: string[]; aggregate?: Aggregate }
+  | { kind: 'neg'; value: Expr }
+  | { kind: 'op'; op: '+' | '-' | '*' | '/'; left: Expr; right: Expr };
+
+/** Longest calculation, and most references in one: a figure, not a program. */
+const MAX_EXPRESSION = 300;
+const MAX_REFS = 12;
+
+/** Reads a calculation, or says what is wrong with it. */
+export function parseExpression(text: string): Expr | string {
+  if (text.length > MAX_EXPRESSION) return `The calculation {{${text.slice(0, 40)}…}} is too long: keep it under ${MAX_EXPRESSION} characters.`;
+  const tokens = text.match(/\s+|\d+(?:\.\d+)?|[A-Za-z_][A-Za-z0-9_]*(?:\s*\.\s*[A-Za-z_][A-Za-z0-9_]*)*|[-+*/()]|./g) ?? [];
+  const list = tokens.filter((t) => !/^\s+$/.test(t));
+  let at = 0;
+  let refs = 0;
+  const fail = (why: string) => {
+    throw new Error(why);
+  };
+  const peek = () => list[at];
+  const take = () => list[at++];
+  function factor(): Expr {
+    const t = take();
+    if (t === undefined) return fail('it ends where a figure is missing');
+    if (t === '-') return { kind: 'neg', value: factor() };
+    if (t === '(') {
+      const inside = sum();
+      if (take() !== ')') fail('a "(" is not closed');
+      return inside;
+    }
+    if (/^\d/.test(t)) return { kind: 'number', value: Number(t) };
+    if (/^[A-Za-z_]/.test(t)) {
+      const name = t.replace(/\s+/g, '');
+      if (peek() === '(') {
+        // An aggregate of a data source's column: sum(sales.revenue).
+        if (!isAggregate(name)) fail(`"${name}(" is not an aggregate; use ${AGGREGATES.join(', ')}`);
+        take();
+        const ref = take() ?? '';
+        if (take() !== ')') fail(`write ${name}(source.column)`);
+        const path = ref.replace(/\s+/g, '').split('.');
+        if (path.length !== 2 || !path.every((p) => IDENT.test(p))) fail(`write ${name}(source.column)`);
+        if (++refs > MAX_REFS) fail(`it uses more than ${MAX_REFS} figures`);
+        return { kind: 'ref', path, aggregate: name as Aggregate };
+      }
+      const path = name.split('.');
+      if (path.length < 2) fail(`"${name}" is not a reference: write source.column`);
+      if (++refs > MAX_REFS) fail(`it uses more than ${MAX_REFS} figures`);
+      return { kind: 'ref', path };
+    }
+    return fail(`"${t}" cannot go there`);
+  }
+  function product(): Expr {
+    let left = factor();
+    while (peek() === '*' || peek() === '/') {
+      const op = take() as '*' | '/';
+      left = { kind: 'op', op, left, right: factor() };
+    }
+    return left;
+  }
+  function sum(): Expr {
+    let left = product();
+    while (peek() === '+' || peek() === '-') {
+      const op = take() as '+' | '-';
+      left = { kind: 'op', op, left, right: product() };
+    }
+    return left;
+  }
+  try {
+    const expr = sum();
+    if (at < list.length) fail(`"${list[at]}" cannot go there`);
+    return expr;
+  } catch (err) {
+    return `The calculation {{${text}}} cannot be read: ${err instanceof Error ? err.message : String(err)}. Write figures joined by + - * /, e.g. {{t.revenue / t.spend|dec2}} or {{sum(s.spend) / sum(s.sales)|money0}}.`;
+  }
+}
+
+/** The references a calculation reads. */
+export function exprRefs(expr: Expr): { path: string[]; aggregate?: Aggregate }[] {
+  switch (expr.kind) {
+    case 'number':
+      return [];
+    case 'ref':
+      return [{ path: expr.path, ...(expr.aggregate ? { aggregate: expr.aggregate } : {}) }];
+    case 'neg':
+      return exprRefs(expr.value);
+    default:
+      return [...exprRefs(expr.left), ...exprRefs(expr.right)];
+  }
+}
+
+/** Works a calculation out: null when a figure is missing or not a number, or something is divided by zero. */
+export function evaluate(expr: Expr, resolve: (ref: { path: string[]; aggregate?: Aggregate }) => unknown): number | null {
+  switch (expr.kind) {
+    case 'number':
+      return expr.value;
+    case 'ref':
+      return toNumber(resolve(expr));
+    case 'neg': {
+      const v = evaluate(expr.value, resolve);
+      return v === null ? null : -v;
+    }
+    default: {
+      const a = evaluate(expr.left, resolve);
+      const b = evaluate(expr.right, resolve);
+      if (a === null || b === null) return null;
+      const out = expr.op === '+' ? a + b : expr.op === '-' ? a - b : expr.op === '*' ? a * b : b === 0 ? null : a / b;
+      return out !== null && Number.isFinite(out) ? out : null;
+    }
+  }
+}
+
+/** The data sources and loop variables a binding reads: the heads of its references. */
+export function bindingHeads(b: Binding): string[] {
+  const paths = b.expr ? exprRefs(b.expr).map((r) => r.path) : [b.path];
+  return [...new Set(paths.map((p) => p[0] ?? '').filter(Boolean))];
 }
 
 /** Where a money figure takes its currency from: a fixed ISO code, or a column (of the row, or of a data source). */
@@ -104,15 +231,24 @@ export function isAggregate(value: string): value is Aggregate {
 /** Parses the inside of a binding. Returns an error message when it is not valid. */
 export function parseBinding(expression: string, pipes: string): Binding | string {
   const path = expression.split('.').map((p) => p.trim());
-  if (!path.length || path.some((p) => !IDENT.test(p))) {
+  let binding: Binding;
+  if (path.length && path.every((p) => IDENT.test(p))) binding = { path };
+  else if (/[-+*/()^%]|\s/.test(expression)) {
+    // A calculation: its aggregates go on each figure, its format after it.
+    const expr = parseExpression(expression);
+    if (typeof expr === 'string') return expr;
+    binding = { path: [], expr };
+  } else {
     return `"{{${expression}}}" is not a valid reference. Write source.column, e.g. {{sales.total}}; give columns plain names with AS in the dataset SQL.`;
   }
-  const binding: Binding = { path };
   const parts = pipes
     .split('|')
     .map((p) => p.trim())
     .filter(Boolean);
   for (const part of parts) {
+    if (isAggregate(part) && binding.expr) {
+      return `In a calculation, put the aggregate on each figure that combines rows: {{sum(s.revenue) / sum(s.spend)|dec2}}, not {{${expression}|${part}}}.`;
+    }
     if (isAggregate(part)) {
       if (binding.aggregate || binding.format) return `In {{${expression}|…}}, put one aggregate (${AGGREGATES.join(', ')}) before the format.`;
       binding.aggregate = part;
@@ -123,6 +259,9 @@ export function parseBinding(expression: string, pipes: string): Binding | strin
         return `"${part}" in {{${expression}|${part}}} is not a format. Only money and money0 take a currency: money:EUR (fixed) or money:r.currency (a column with ISO codes).`;
       }
       binding.format = spec.format;
+      if (spec.currency && 'path' in spec.currency && binding.expr) {
+        return `A calculation's money is in one currency: the page's (money), or a fixed one such as money:EUR, not money:${spec.currency.path.join('.')}.`;
+      }
       if (spec.currency) binding.currency = spec.currency;
     } else {
       return `Unknown "${part}" in {{${expression}|${part}}}. Formats: ${FORMATS.join(', ')} (money and money0 take a currency: money:EUR or money:r.currency). Aggregates: ${AGGREGATES.join(', ')}.`;
@@ -174,6 +313,23 @@ export function compare(a: unknown, op: Condition['op'], b: unknown): boolean {
     default:
       return x !== y;
   }
+}
+
+/**
+ * Whether a row of a data source passes a component's where: a condition on
+ * its columns, such as is_total == 0 or brand != ''. A condition that cannot
+ * be read lets no row through (the page was checked when saved).
+ */
+export function rowMatches(where: string, row: Record<string, unknown>): boolean {
+  return rowFilter(where)(row);
+}
+
+/** The same test, with the condition read once: for filtering many rows. */
+export function rowFilter(where: string): (row: Record<string, unknown>) => boolean {
+  const c = parseCondition(where);
+  if (!c) return () => false;
+  const value = (row: Record<string, unknown>, column: string | undefined) => (column !== undefined && Object.hasOwn(row, column) ? row[column] : undefined);
+  return (row) => compare(value(row, c.left[0]), c.op, c.right.kind === 'path' ? value(row, c.right.value[0]) : c.right.value);
 }
 
 // ---- Styles -----------------------------------------------------------------

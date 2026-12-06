@@ -312,6 +312,18 @@ describe('the key figures of an email', () => {
     ]);
   });
 
+  it('add up only the rows the figure’s where lets through, as the page does', () => {
+    const figures = figuresOf(
+      doc('<pt-kpi label="Leads" data="t" value="leads" aggregate="sum" where="is_total == 0"></pt-kpi><pt-kpi label="All" data="t" value="leads" aggregate="sum"></pt-kpi>'),
+      { t: table(['brand', 'is_total', 'leads'], [['', 1, 120], ['A', 0, 80], ['B', 0, 40]]) },
+      region,
+    );
+    expect(figures.map((f) => [f.label, f.value])).toEqual([
+      ['Leads', '120'],
+      ['All', '240'],
+    ]);
+  });
+
   it('read in Spanish for a Spanish team, with what the page shows escaped', () => {
     const mail = deliveryMail(
       {

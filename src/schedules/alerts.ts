@@ -1,6 +1,6 @@
 import type { DashboardDoc } from '../dashboards/validate.js';
 import { UserError } from '../errors.js';
-import { AGGREGATES, aggregate, formatValue, isAggregate, parseFormatSpec, toNumber, type Aggregate } from '../shared/template.js';
+import { AGGREGATES, aggregate, formatValue, isAggregate, parseCondition as parseRowCondition, parseFormatSpec, rowFilter, toNumber, type Aggregate } from '../shared/template.js';
 import { figureElements, formatted, inOrder, objects, plain, type SourceData } from './figures.js';
 
 /**
@@ -30,6 +30,8 @@ export interface FigureRef {
   format: string | null;
   /** Rows go in the order of this column first (a trend's x), so first and last are the earliest and latest. */
   order: string | null;
+  /** Only the rows that match, as the page's figure reads them (where="is_total == 0"); left out by alerts saved before it existed. */
+  where?: string | null;
 }
 
 interface Notify {
@@ -94,7 +96,17 @@ function parseFigure(doc: DashboardDoc, input: unknown, name: string): FigureRef
   if (!column && agg !== 'count') throw bad(`${name}.column is needed to work out ${agg}; only count works without one, counting rows.`);
   const format = text(f['format'], 40, `${name}.format`);
   if (format && !parseFormatSpec(format)) throw bad(`${name}.format "${format}" is not a format.`);
-  return { source, column, aggregate: agg, label: text(f['label'], 80, `${name}.label`), format, order: text(f['order'], 128, `${name}.order`) };
+  const where = text(f['where'], 200, `${name}.where`);
+  if (where && !parseRowCondition(where)) throw bad(`${name}.where "${where}" is not a condition.`);
+  return {
+    source,
+    column,
+    aggregate: agg,
+    label: text(f['label'], 80, `${name}.label`),
+    format,
+    order: text(f['order'], 128, `${name}.order`),
+    ...(where ? { where } : {}),
+  };
 }
 
 const flag = (v: unknown, fallback: boolean, name: string): boolean => {
@@ -156,6 +168,7 @@ export function pageFigures(doc: DashboardDoc): FigureRef[] {
       label: plain(a['label']) || null,
       format: a['format'] && parseFormatSpec(a['format']) ? a['format'] : null,
       order: trend ? a['x']?.trim() || null : null,
+      ...(a['where']?.trim() ? { where: a['where'].trim() } : {}),
     };
     const key = JSON.stringify(ref);
     if (seen.has(key)) continue;
@@ -183,6 +196,7 @@ function work(ref: FigureRef, data: Record<string, SourceData>, locale: string, 
     if (c && !source.columns.some((x) => x.name === c)) return { ...none, problem: 'no_column', missing: c };
   }
   let rows = objects(source);
+  if (ref.where) rows = rows.filter(rowFilter(ref.where));
   if (ref.order) rows = inOrder(rows, ref.order);
   const raw = aggregate(
     rows.map((r) => (ref.column ? r[ref.column] : 1)),

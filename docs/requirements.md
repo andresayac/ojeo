@@ -156,7 +156,7 @@ Datasets (the named, reusable queries behind every figure):
 
 | ID | Requirement | Scope | Status |
 |---|---|---|---|
-| TAB-1 | The dashboard is a live page: HTML organized in blocks, with components and a small, public template language: formatted data links, loops over rows and conditional rules. The template contains no code. | Core | Done |
+| TAB-1 | The dashboard is a live page: HTML organized in blocks, with components and a small, public template language: formatted data links, loops over rows and conditional rules. The template contains no code. | Core | Done. A data link can be a calculation with + - * / and parentheses, over figures and aggregates of columns (`{{t.revenue / t.spend|dec2}}`, `{{sum(s.spend) / sum(s.sales)|money0}}`); a missing figure or a division by zero shows as a dash. Any component that reads data takes `where="condition"` (`is_total == 0`), and the frame gives it only the rows that match; key figures for emails and alerts keep the same filter |
 | TAB-2 | Validation on save: only allowed tags, components, attributes and styles. An invalid dashboard is not saved and the error explains how to fix it. | Core | Done |
 | TAB-3 | The page is rendered isolated from the rest of the platform (no access to the session). It only receives the data from its datasets, with the permissions of whoever is viewing it. | Core | Done |
 | TAB-4 | Responsive grid layout; light and dark theme. | Core | Done |

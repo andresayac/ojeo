@@ -119,6 +119,17 @@ describe('a condition', () => {
     expect(pageFigures(trend as DashboardDoc)).toEqual([{ source: 'sales', column: 'sales', aggregate: 'last', label: 'Daily', format: null, order: 'campaign' }]);
   });
 
+  it('keeps a key figure’s where: the alert adds up the same rows as the page', () => {
+    const filtered = { ...doc(), html: '<pt-kpi label="Sales" data="sales" value="sales" aggregate="sum" where="sales < 30"></pt-kpi>' } as DashboardDoc;
+    const [figure] = pageFigures(filtered);
+    expect(figure).toMatchObject({ source: 'sales', column: 'sales', aggregate: 'sum', where: 'sales < 30' });
+    const c = parseCondition(filtered, { ...below100, figure })!;
+    expect(c.kind === 'threshold' && c.figure.where).toBe('sales < 30');
+    // 10 + 20, not 100: the 30 and the 40 are left out.
+    expect(checkCondition(c, data([10, 20, 30, 40]), region)).toMatchObject({ holds: true, values: [{ value: 30 }] });
+    expect(() => parseCondition(filtered, { ...below100, figure: { ...figure, where: 'sales <' } })).toThrow(/where/);
+  });
+
   it('holds or not against the data, and says why it cannot be told', () => {
     const c = parseCondition(doc(), below100)!;
     expect(checkCondition(c, data([10, 20, 30, 40]), region)).toEqual({

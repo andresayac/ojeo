@@ -69,7 +69,13 @@ export interface AlertDraft {
 }
 
 const sameRef = (a: FigureRef, b: FigureRef) =>
-  a.source === b.source && a.column === b.column && a.aggregate === b.aggregate && a.order === b.order && a.format === b.format && a.label === b.label;
+  a.source === b.source &&
+  a.column === b.column &&
+  a.aggregate === b.aggregate &&
+  a.order === b.order &&
+  a.format === b.format &&
+  a.label === b.label &&
+  (a.where ?? null) === (b.where ?? null);
 
 function pickOf(ref: FigureRef, page: DashboardSchedules): Pick {
   const i = page.figures.findIndex((f) => sameRef(f, ref));

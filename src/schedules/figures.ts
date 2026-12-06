@@ -6,6 +6,7 @@ import {
   formatValue,
   isAggregate,
   parseFormatSpec,
+  rowFilter,
   toNumber,
   type Aggregate,
 } from '../shared/template.js';
@@ -111,6 +112,8 @@ export function figuresOf(doc: DashboardDoc, data: Record<string, SourceData>, r
       continue;
     }
     let rows = objects(source);
+    // where="is_total == 0": the figure reads only the rows that match, as on the page.
+    if (a['where']) rows = rows.filter(rowFilter(a['where']));
     if (el.name === 'pt-sparkline') {
       rows = a['x'] ? inOrder(rows, a['x']) : rows;
       const ys = rows.map((r) => r[a['y'] ?? '']);

@@ -15,7 +15,10 @@ import '@fontsource/space-grotesk/600.css';
 import './frame.css';
 import {
   BINDING,
+  bindingHeads,
   EACH,
+  evaluate,
+  exprRefs,
   WIDTHS,
   aggregate,
   compare,
@@ -30,6 +33,7 @@ import {
   isCurrency,
   MONEY_FORMATS,
   parseFormatSpec,
+  rowFilter,
   toNumber,
   type FormatSpec,
   type Look,
@@ -563,7 +567,8 @@ function fill(text: string, scope: Scope, mode: 'text' | 'style' | 'value' = 'te
   return text.replace(BINDING, (_all, expr: string, pipes: string) => {
     const b = parseBinding(expr, pipes);
     if (typeof b === 'string') return mode === 'style' ? '0' : '';
-    const value = lookup(b.path, scope, b.aggregate);
+    // A calculation: worked out from its figures, with numbers only.
+    const value = b.expr ? evaluate(b.expr, (ref) => lookup(ref.path, scope, ref.aggregate)) : lookup(b.path, scope, b.aggregate);
     if (mode === 'style') return styleValue(value);
     if (mode === 'value' && !b.format) return value === null || value === undefined ? '' : String(value);
     let code = currency;
@@ -581,11 +586,17 @@ function fill(text: string, scope: Scope, mode: 'text' | 'style' | 'value' = 'te
 /** The cut-off data source a binding combines the rows of (sum, avg, count…), if any. */
 function partialSource(expr: string, pipes: string, scope: Scope): Table | null {
   const b = parseBinding(expr, pipes);
-  if (typeof b === 'string' || !b.aggregate || b.aggregate === 'first') return null;
-  const head = b.path[0] ?? '';
-  if (head === 'filters' || scope.has(head)) return null;
-  const table = tables.get(head);
-  return table && !table.error && table.truncated ? table : null;
+  if (typeof b === 'string') return null;
+  // A calculation is partial when one of its figures is.
+  const refs = b.expr ? exprRefs(b.expr) : [{ path: b.path, aggregate: b.aggregate }];
+  for (const ref of refs) {
+    if (!ref.aggregate || ref.aggregate === 'first') continue;
+    const head = ref.path[0] ?? '';
+    if (head === 'filters' || scope.has(head)) continue;
+    const table = tables.get(head);
+    if (table && !table.error && table.truncated) return table;
+  }
+  return null;
 }
 
 /**
@@ -834,6 +845,20 @@ function errorBox(el: HTMLElement, message: string) {
   el.appendChild(box);
 }
 
+/** A data source with only the rows a where lets through, worked out once per source and condition. */
+let filteredCache = new WeakMap<Table, Map<string, Table>>();
+
+function filtered(table: Table, where: string): Table {
+  let byWhere = filteredCache.get(table);
+  if (!byWhere) filteredCache.set(table, (byWhere = new Map()));
+  let out = byWhere.get(where);
+  if (!out) {
+    out = { ...table, rows: table.rows.filter(rowFilter(where)) };
+    byWhere.set(where, out);
+  }
+  return out;
+}
+
 function drawComponent(el: HTMLElement, theme: Theme) {
   const tag = el.tagName.toLowerCase();
   const impl = registry.get(tag);
@@ -863,7 +888,11 @@ function drawComponent(el: HTMLElement, theme: Theme) {
         .filter(Boolean),
     data: (attribute) => {
       const name = dataName(attribute);
-      return name ? tables.get(name) : undefined;
+      const table = name ? tables.get(name) : undefined;
+      // where="is_total == 0": the component's data is only the rows that match, whatever the component.
+      const where = el.getAttribute('where');
+      if (!table || table.error || !where || (attribute !== undefined && attribute !== 'data')) return table;
+      return filtered(table, where);
     },
     kind: (column, attribute) => {
       const name = dataName(attribute);
@@ -1085,8 +1114,9 @@ function sourcesOf(el: HTMLElement): string[] {
   if (src) {
     BINDING.lastIndex = 0;
     for (const m of src.outerHTML.matchAll(BINDING)) {
-      const head = (m[1] ?? '').split('.')[0]?.trim() ?? '';
-      if (tables.has(head)) out.add(head);
+      const b = parseBinding(m[1] ?? '', m[2] ?? '');
+      if (typeof b === 'string') continue;
+      for (const head of bindingHeads(b)) if (tables.has(head)) out.add(head);
     }
   }
   return [...out];
@@ -1670,6 +1700,7 @@ function render(msg: RenderMessage) {
   tables = new Map(Object.entries(msg.data ?? {}).map(([k, v]) => [k, toTable(v)]));
   kinds = new WeakMap();
   codeCache = new WeakMap();
+  filteredCache = new WeakMap();
   rowSource = new WeakMap();
   for (const [name, table] of tables) for (const row of table.rows) rowSource.set(row, name);
   drawnRows = new WeakMap();

@@ -206,3 +206,33 @@ describe('validateDashboard', () => {
     expect(html.slice(blocks[1]!.start, blocks[1]!.end)).toBe('<section data-block="B"><p>b</p></section>');
   });
 });
+
+describe('calculations and row filters', () => {
+  it('checks every figure of a calculation, as a binding of its own', () => {
+    const ok = (html: string) => errorsOf(`<section data-block="A">${html}</section>`);
+    expect(ok('<p>{{sales.sales / sales.sales * 100|dec1}}</p>')).toEqual([]);
+    expect(ok('<p>{{sum(sales.sales) / count(sales.campaign)|num}}</p>')).toEqual([]);
+    expect(ok('<table class="table"><tr data-each="r in sales"><td>{{r.sales / 2|int}}</td></tr></table>')).toEqual([]);
+    expect(ok('<div style="width: {{sales.sales / 10}}%"></div>')).toEqual([]);
+    expect(ok('<p>{{sales.sales / sales.spend|dec2}}</p>')).toEqual([expect.stringContaining('Column "spend" is not in data source "sales"')]);
+    expect(ok('<p>{{sales.sales / orders.total}}</p>')).toEqual([expect.stringContaining('"orders" is not a data source or loop variable here')]);
+    expect(ok('<p>{{filters.period.from - 1}}</p>')).toEqual([expect.stringContaining('filters.period is a date')]);
+    expect(ok('<p>{{sales.sales / }}</p>')).toEqual([expect.stringContaining('cannot be read')]);
+    // An aggregate needs a whole data source, not a loop's row.
+    expect(ok('<table class="table"><tr data-each="r in sales"><td>{{sum(r.sales) / 2}}</td></tr></table>')).toEqual([expect.stringContaining('not on a loop variable')]);
+  });
+
+  it('lets every component that reads data take where, checked against its columns', () => {
+    const ok = (html: string) => errorsOf(`<section data-block="A">${html}</section>`);
+    expect(ok('<pt-bar-chart data="sales" x="campaign" y="sales" where="campaign != \'TOTAL\'"></pt-bar-chart>')).toEqual([]);
+    expect(ok('<pt-kpi label="Sales" data="sales" value="sales" where="sales > 0"></pt-kpi>')).toEqual([]);
+    // pt-table has its own where: the same rule.
+    expect(ok('<pt-table data="sales" where="sales > 0"></pt-table>')).toEqual([]);
+    expect(ok('<pt-bar-chart data="sales" x="campaign" y="sales" where="is_total == 0"></pt-bar-chart>')).toEqual([
+      expect.stringContaining('"is_total" is not a column of data source "sales"'),
+    ]);
+    expect(ok('<pt-bar-chart data="sales" x="campaign" y="sales" where="total"></pt-bar-chart>')).toEqual([expect.stringContaining('is not a valid condition')]);
+    // An unknown attribute is still refused, and the message names where among the generic ones.
+    expect(ok('<pt-bar-chart data="sales" x="campaign" y="sales" filter="x"></pt-bar-chart>')).toEqual([expect.stringMatching(/has no attribute "filter".*\(plus class, style, data-if, data-if-off, where\)/)]);
+  });
+});

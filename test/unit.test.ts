@@ -9,8 +9,10 @@ import {
   aggregate,
   checkStyle,
   compare,
+  evaluate,
   formatValue,
   parseBinding,
+  rowMatches,
   parseCondition,
   previousRange,
   resolveDateRange,
@@ -146,7 +148,59 @@ describe('template language', () => {
     expect(parseBinding('r.rate', '|pct')).toEqual({ path: ['r', 'rate'], format: 'pct' });
     expect(parseBinding('sales.total', '|num|sum')).toMatch(/aggregate/);
     expect(parseBinding('sales.total', '|cash')).toMatch(/Unknown "cash"/);
-    expect(parseBinding('count()', '')).toMatch(/not a valid reference/);
+    expect(parseBinding('count()', '')).toMatch(/cannot be read: write count\(source.column\)/);
+  });
+
+  it('reads calculations: figures joined by + - * / with parentheses, aggregates on each figure', () => {
+    const b = parseBinding('t.revenue / t.spend', '|dec2');
+    expect(b).toEqual({
+      path: [],
+      format: 'dec2',
+      expr: { kind: 'op', op: '/', left: { kind: 'ref', path: ['t', 'revenue'] }, right: { kind: 'ref', path: ['t', 'spend'] } },
+    });
+    // * and / before + and -; parentheses first; a minus in front.
+    const value = (text: string, figures: Record<string, number | null>) => {
+      const parsed = parseBinding(text, '');
+      if (typeof parsed === 'string' || !parsed.expr) throw new Error(String(parsed));
+      return evaluate(parsed.expr, (ref) => figures[`${ref.aggregate ? `${ref.aggregate}:` : ''}${ref.path.join('.')}`]);
+    };
+    expect(value('t.a + t.b * 2', { 't.a': 1, 't.b': 3 })).toBe(7);
+    expect(value('(t.a + t.b) * 2', { 't.a': 1, 't.b': 3 })).toBe(8);
+    expect(value('-t.a + 10', { 't.a': 4 })).toBe(6);
+    expect(value('t.a - t.b - 1', { 't.a': 10, 't.b': 3 })).toBe(6);
+    expect(value('sum(s.spend) / sum(s.sales)', { 'sum:s.spend': 300, 'sum:s.sales': 4 })).toBe(75);
+    expect(value('r.sales / r.leads * 100', { 'r.sales': 3, 'r.leads': 40 })).toBe(7.5);
+    // Nothing to divide by, or a figure missing: no number, the page shows –.
+    expect(value('t.a / t.b', { 't.a': 1, 't.b': 0 })).toBeNull();
+    expect(value('t.a / t.b', { 't.a': 1, 't.b': null })).toBeNull();
+    expect(value('t.a * 2', { 't.a': 'n/a' as unknown as number })).toBeNull();
+    // Numbers as text count, as everywhere else.
+    expect(value('t.a + 1', { 't.a': '41' as unknown as number })).toBe(42);
+  });
+
+  it('refuses calculations it cannot read, and says how to write them', () => {
+    expect(parseBinding('t.a / ', '')).toMatch(/cannot be read: it ends where a figure is missing/);
+    expect(parseBinding('(t.a + t.b', '')).toMatch(/"\(" is not closed/);
+    expect(parseBinding('t.a ^ 2', '')).toMatch(/"\^" cannot go there/);
+    expect(parseBinding('total / 2', '')).toMatch(/"total" is not a reference: write source.column/);
+    expect(parseBinding('median(s.a) / 2', '')).toMatch(/"median\(" is not an aggregate/);
+    expect(parseBinding('t.a / t.b', '|sum|dec2')).toMatch(/put the aggregate on each figure/);
+    expect(parseBinding('t.a / t.b', '|money:t.currency')).toMatch(/one currency/);
+    expect(parseBinding('t.a / t.b', '|money:EUR')).toMatchObject({ format: 'money', currency: { code: 'EUR' } });
+    const long = Array.from({ length: 13 }, (_, i) => `t.c${i}`).join(' + ');
+    expect(parseBinding(long, '')).toMatch(/more than 12 figures/);
+    expect(parseBinding(`${'(t.a + '.repeat(60)}1${')'.repeat(60)}`, '')).toMatch(/too long/);
+  });
+
+  it('lets a row through a where when its columns match', () => {
+    const row = { brand: 'Yoigo', is_total: 0, leads: 12, other: 12 };
+    expect(rowMatches('is_total == 0', row)).toBe(true);
+    expect(rowMatches('leads > 20', row)).toBe(false);
+    expect(rowMatches("brand != ''", row)).toBe(true);
+    expect(rowMatches('leads == other', row)).toBe(true);
+    expect(rowMatches('missing == 0', row)).toBe(false);
+    expect(rowMatches('constructor == 0', row)).toBe(false);
+    expect(rowMatches('not a condition', row)).toBe(false);
   });
 
   it('parses and evaluates conditions', () => {

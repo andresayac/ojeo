@@ -530,6 +530,8 @@ export interface FigureRef {
   format: string | null;
   /** Rows in the order of this column first (a trend's x). */
   order: string | null;
+  /** Only the rows that match, as the page's figure reads them (where="is_total == 0"). */
+  where?: string | null;
 }
 
 /** What makes a delivery an alert: a figure against a threshold, or two figures that should match (a reconciliation check). */

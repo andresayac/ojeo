@@ -21,6 +21,7 @@ import {
   parseBinding,
   parseFormatSpec,
   parseCondition,
+  exprRefs,
 } from '../shared/template.js';
 
 /** Data sources and detail lists a page may declare, each. */
@@ -267,7 +268,16 @@ class Checker {
         this.error(where, clipIn(parsed, m[1] ?? '', m[2] ?? ''));
         continue;
       }
-      this.checkPath(parsed.path, scope, where, { aggregate: Boolean(parsed.aggregate) });
+      if (parsed.expr) {
+        // A calculation: each figure it reads is checked as a binding of its own; filters are dates, not numbers.
+        for (const ref of exprRefs(parsed.expr)) {
+          if (ref.path[0] === 'filters') {
+            this.error(where, `{{${q(m[1] ?? '')}}}: a calculation works with figures of the data; filters.${q(ref.path[1] ?? '')} is a date.`);
+            continue;
+          }
+          this.checkPath(ref.path, scope, where, { aggregate: Boolean(ref.aggregate) });
+        }
+      } else this.checkPath(parsed.path, scope, where, { aggregate: Boolean(parsed.aggregate) });
       const cur = parsed.currency;
       if (cur && 'path' in cur) {
         if (cur.path.length !== 2 || cur.path[0] === 'filters') {
@@ -461,6 +471,22 @@ class Checker {
     }
   }
 
+  /** A component's where: a condition on the columns of its data source. */
+  checkRowFilter(label: string, value: string, source: string | undefined, where: string) {
+    const cond = parseCondition(value);
+    if (!cond) {
+      this.error(where, `${label} is not a valid condition. Write column operator value, e.g. is_total == 0 or brand != ''.`);
+      return;
+    }
+    const columns = source ? this.sources.get(source) : undefined;
+    if (!columns) return;
+    for (const ref of [cond.left, ...(cond.right.kind === 'path' ? [cond.right.value] : [])]) {
+      if (ref.length !== 1 || !columns.includes(ref[0]!)) {
+        this.error(where, `${label}: "${q(ref.join('.'))}" is not a column of data source "${source}". Columns: ${columns.join(', ')}.`);
+      }
+    }
+  }
+
   checkComponent(el: Element, spec: ComponentSpec, scope: Scope, where: string) {
     const attrs = el.attribs;
     for (const [name, attr] of Object.entries(spec.attributes)) {
@@ -471,12 +497,17 @@ class Checker {
     for (const [name, value] of Object.entries(attrs)) {
       // Only the component's own attributes: a name such as "constructor" is not one of them.
       const attr = Object.hasOwn(spec.attributes, name) ? spec.attributes[name] : undefined;
+      if (!attr && name === 'where' && Object.values(spec.attributes).some((a) => a.type === 'data')) {
+        // Any component that reads data takes only the rows that match: the frame filters them before it draws.
+        this.checkRowFilter(`${spec.tag} where="${q(value)}"`, value, attrs['data'], where);
+        continue;
+      }
       if (!attr) {
         if (GENERIC_COMPONENT_ATTRIBUTES.has(name)) this.checkGenericAttribute(name, value, el, scope, where, true);
         else {
           this.error(
             where,
-            `<${spec.tag}> has no attribute "${q(name)}". Its attributes: ${Object.keys(spec.attributes).join(', ')} (plus ${[...GENERIC_COMPONENT_ATTRIBUTES].join(', ')}).`,
+            `<${spec.tag}> has no attribute "${q(name)}". Its attributes: ${Object.keys(spec.attributes).join(', ')} (plus ${[...GENERIC_COMPONENT_ATTRIBUTES, ...(Object.values(spec.attributes).some((a) => a.type === 'data') ? ['where'] : [])].join(', ')}).`,
           );
         }
         continue;
