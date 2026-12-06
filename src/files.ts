@@ -64,7 +64,7 @@ function startsWith(bytes: Uint8Array, ...values: number[]): boolean {
 }
 
 /** What kind of file the bytes are: from their first bytes, not from the name or the type the browser says. */
-function sniff(bytes: Uint8Array): string | null {
+export function sniff(bytes: Uint8Array): string | null {
   if (startsWith(bytes, 0x89, 0x50, 0x4e, 0x47)) return 'image/png';
   if (startsWith(bytes, 0xff, 0xd8, 0xff)) return 'image/jpeg';
   if (startsWith(bytes, 0x47, 0x49, 0x46, 0x38)) return 'image/gif';

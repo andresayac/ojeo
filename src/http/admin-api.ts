@@ -37,7 +37,7 @@ import {
   renewInvitation,
   revokeInvitation,
 } from '../access.js';
-import { checkApiKey } from '../ai/agent.js';
+import { checkApiKey, type ModelCall } from '../ai/agent.js';
 import { checkOpenAiKey } from '../ai/openai-compatible.js';
 import {
   aiCredentials,
@@ -84,6 +84,7 @@ import { clearAreaAccess, setAreaAccess } from '../connection-access.js';
 import { classifyTool, classifyTools, createApp, deleteApp, listApps, refreshApp, toolsWaiting, updateApp } from '../apps/apps.js';
 import { createExtract, deleteExtract, listExtracts, runExtract, updateExtract } from '../extracts.js';
 import { principalFor } from '../auth.js';
+import { designFromImage } from '../design-from-image.js';
 
 /**
  * Administration API. Installation admins manage organizations and people,
@@ -100,6 +101,8 @@ export interface AdminApiOptions {
   checkAiKey?: typeof checkApiKey | undefined;
   /** Checks an OpenAI-compatible address and key; tests pass their own. */
   checkOpenAiKey?: typeof checkOpenAiKey | undefined;
+  /** The model client; tests (and the end-to-end suite) pass their own. */
+  model?: ((apiKey: string) => ModelCall) | undefined;
 }
 
 const NOT_FOUND = 'Not found, or you cannot manage it.';
@@ -413,6 +416,18 @@ export function adminRoutes(app: ApiApp, services: PlatformServices, options: Ad
       const org = await managedOrganization(c, s.userId);
       const b = await body(c);
       return c.json(await saveDesignSystem(db, { organizationId: org.id, userId: s.userId, name: b['name'], tokens: b['tokens'] }));
+    }),
+  );
+
+  // A design system from a picture of a report or page: the assistant reads its style, an admin reviews it (nothing is saved).
+  app.post(
+    '/api/admin/orgs/:org/design-systems/from-image',
+    guarded(async (c, s) => {
+      const org = await managedOrganization(c, s.userId);
+      const image = new Uint8Array(await c.req.arrayBuffer());
+      return c.json(
+        await designFromImage(services, { organizationId: org.id, userId: s.userId, image, language: c.req.query('language') ?? options.locale }, options.model),
+      );
     }),
   );
 

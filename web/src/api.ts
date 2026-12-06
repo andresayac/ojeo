@@ -907,6 +907,16 @@ export interface TeamAdmin {
   apps_waiting: number;
 }
 
+/** A design system read from a picture, to review before saving. */
+export interface DesignSuggestion {
+  name: string;
+  tokens: DesignTokens;
+  /** What the assistant saw, in the person's language. */
+  notes: string;
+  /** What the platform changed: accent_contrast (darkened to be read), palette (filled out), or a choice it did not know. */
+  fixed: string[];
+}
+
 /** What a lead decided about a tool of an application. */
 export type AppToolClass = 'read' | 'sensitive' | 'action' | 'blocked';
 /** What the assistant may do with it now. */
@@ -1495,6 +1505,11 @@ export const admin = {
       ? request<DesignSystem>('POST', `/api/admin/orgs/${enc(org)}/design-systems`, input)
       : request<DesignSystem>('PUT', `/api/admin/orgs/${enc(org)}/design-systems/${enc(id)}`, input),
   deleteDesignSystem: (org: string, id: string) => request<{ ok: true }>('DELETE', `/api/admin/orgs/${enc(org)}/design-systems/${enc(id)}`),
+  /** The style of a picture (a report, a page) as design tokens, for an admin to review: nothing is saved. */
+  designFromImage: (org: string, file: File, language: string) =>
+    request<DesignSuggestion>('POST', `/api/admin/orgs/${enc(org)}/design-systems/from-image?language=${enc(language)}`, file, {
+      headers: { 'content-type': file.type || 'application/octet-stream' },
+    }),
   ownComponent: (team: string, tag: string) => request<{ tag: string; versions: OwnComponentVersion[] }>('GET', `${teamPath(team)}/components/${enc(tag)}`),
   /** A lead approves or rejects the version waiting for review. */
   reviewComponent: (team: string, tag: string, version: number, decision: 'approve' | 'reject', note: string) =>

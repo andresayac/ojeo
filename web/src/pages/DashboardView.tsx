@@ -23,6 +23,7 @@ import { DashboardFrame, type FrameRequest } from './dashboard/frame';
 import { AssumptionsBody, BlockProperties, Inspector, InspectorEmpty, inspectorPanels, type Panel } from './dashboard/Inspector';
 import { ReadingPanel } from './dashboard/ReadingPanel';
 import { CommentsPanel } from './dashboard/CommentsPanel';
+import { CopyLook } from './dashboard/CopyLook';
 import { TemplatePanel } from './dashboard/TemplatePanel';
 import { MoreMenu } from './dashboard/MoreMenu';
 import { outlineOf } from './dashboard/outline';
@@ -449,6 +450,7 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
           preview={false}
           disabled={drafts.busy}
         />
+        <CopyLook current={name} disabled={drafts.busy} onCopy={(look) => drafts.applyEdit({ op: 'look', look })} />
       </>
     );
   } else if (shown === 'reading') {

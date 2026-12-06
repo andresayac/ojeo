@@ -505,6 +505,9 @@ svg.lucide.chat-mark { width: 14px; height: 14px; }
 .mention-menu li { padding: 6px 8px; border-radius: var(--radius-sm); cursor: pointer; font-size: 13px; }
 .mention-menu li.active { background: var(--sunken); color: var(--ink); }
 .comment-new { display: flex; flex-direction: column; gap: 8px; }
+.ds-reference { display: flex; gap: 12px; align-items: flex-start; padding: 10px; border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--sunken); }
+.ds-reference img { width: 220px; max-height: 160px; object-fit: contain; border-radius: var(--radius-md); background: var(--surface); border: 1px solid var(--line); flex: none; }
+.copy-look { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); }
 .chat-change-blocks { display: flex; flex-wrap: wrap; gap: 4px; }
 .block-chip { font-size: 12px; padding: 1px 8px; border-radius: var(--radius-sm); background: var(--surface); border: 1px solid var(--line); }
 .block-chip.added { color: var(--good); border-color: color-mix(in srgb, var(--good) 40%, var(--line)); }

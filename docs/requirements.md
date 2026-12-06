@@ -149,7 +149,7 @@ Datasets (the named, reusable queries behind every figure):
 | CRE-11 | Edit by touching, without AI: type over a text; move, widen, duplicate or remove blocks by dragging. | Core | Done |
 | CRE-13 | Undo and redo any change, manual or by the AI. | Core | Done |
 | CRE-12 | Value-based rules (highlight, show or hide) that are requested in words and stored in the page. | Later | Done. The assistant writes these rules (data-if shows, data-when styles) when asked in the chat. **How to read it** lists every rule of the page in words, per block ("“sales” in green when sales ≥ 30"); editors of the draft switch one off and on again (it stays in the page as data-if-off or data-when-off), each change a new draft that can be undone |
-| CRE-14 | Imitate a reference: copy the style of an image or of another dashboard. | Later | Not started |
+| CRE-14 | Imitate a reference: copy the style of an image or of another dashboard. | Later | Done. A design system from a picture (the model reads its style into tokens, checked and fixed, for an admin to review), and the look of another dashboard copied into a draft |
 | CRE-15 | Comments on an element and simultaneous editing by several people. | Later | Partial: comments on a block are done (threads, replies, @ mentions with an email, resolving; whoever sees the dashboard comments, readers too). Simultaneous editing is not |
 
 ### 5.5 The page: format, components and look

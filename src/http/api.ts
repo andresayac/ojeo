@@ -1637,7 +1637,14 @@ export function apiRoutes(root: Hono, services: McpServices, options: ApiOptions
     }
   });
 
-  adminRoutes(app, services, { publicUrl: options.publicUrl, locale: options.locale, mailer: options.mailer, checkAiKey: options.ai?.checkKey, checkOpenAiKey: options.ai?.checkOpenAiKey });
+  adminRoutes(app, services, {
+    publicUrl: options.publicUrl,
+    locale: options.locale,
+    mailer: options.mailer,
+    checkAiKey: options.ai?.checkKey,
+    checkOpenAiKey: options.ai?.checkOpenAiKey,
+    model: options.ai?.model,
+  });
   chatRoutes(app, services, options.ai);
   filesRoutes(app, services);
 }

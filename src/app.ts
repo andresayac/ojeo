@@ -51,8 +51,8 @@ function principalOf(auth: AuthInfo | undefined): Principal {
 
 export const MCP_BODY_LIMIT = 8 * 1024 * 1024;
 export const API_BODY_LIMIT = 1024 * 1024;
-/** Where the web app uploads a file for the assistant. */
-const UPLOAD_PATH = /^\/api\/chat\/[^/]+\/files$/;
+/** Where the web app uploads a file for the assistant, or a picture whose style a design system imitates. */
+const UPLOAD_PATH = /^\/api\/chat\/[^/]+\/files$|^\/api\/admin\/orgs\/[^/]+\/design-systems\/from-image$/;
 /** Where a file is imported as a table. */
 const IMPORT_PATH = /^\/api\/files$/;
 /** Where a team lead imports a skill folder as a guide. */

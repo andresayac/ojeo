@@ -1,5 +1,5 @@
-import { useState, type CSSProperties, type FormEvent } from 'react';
-import { Pencil, Plus, Trash2, X } from 'lucide-react';
+import { useRef, useState, type CSSProperties, type FormEvent } from 'react';
+import { ImagePlus, Pencil, Plus, Trash2, X } from 'lucide-react';
 import {
   accentProblem,
   contrast,
@@ -15,8 +15,8 @@ import {
   PLATFORM_DESIGN,
   SURFACES,
 } from '../../../src/shared/design';
-import { admin, type DesignSystem, type DesignTokens } from '../api';
-import { plural, t, type MessageKey } from '../i18n';
+import { admin, type DesignSuggestion, type DesignSystem, type DesignTokens } from '../api';
+import { currentLanguage, plural, t, type MessageKey } from '../i18n';
 import { confirmAction, ErrorText, Icon, useAction, WarnTag } from '../ui';
 
 /**
@@ -28,6 +28,26 @@ export function DesignSystemsSetting({ org, systems, reload }: { org: string; sy
   const action = useAction();
   // The system being edited: a new one (id null) or one of the list.
   const [editing, setEditing] = useState<{ id: string | null; name: string; tokens: DesignTokens } | null>(null);
+  // A style read from a picture: what the assistant saw, and the picture, beside the editor to compare.
+  const [reference, setReference] = useState<{ suggestion: DesignSuggestion; picture: string } | null>(null);
+  const picker = useRef<HTMLInputElement>(null);
+  const fromImage = (file: File) =>
+    void action.run(async () => {
+      const suggestion = await admin.designFromImage(org, file, currentLanguage());
+      // Shown as a data address: the page's policy takes no blob: images.
+      const picture = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result));
+        reader.onerror = () => reject(reader.error ?? new Error('The picture could not be read.'));
+        reader.readAsDataURL(file);
+      });
+      setReference({ suggestion, picture });
+      setEditing({ id: null, name: suggestion.name, tokens: suggestion.tokens });
+    });
+  const stopEditing = () => {
+    setReference(null);
+    setEditing(null);
+  };
 
   const remove = async (s: DesignSystem) => {
     const message = s.teams.length ? t('ds.confirmDeleteUsed', { name: s.name, teams: s.teams.join(', ') }) : t('ds.confirmDelete', { name: s.name });
@@ -66,25 +86,55 @@ export function DesignSystemsSetting({ org, systems, reload }: { org: string; sy
           ))}
         </ul>
       )}
+      {editing && reference && (
+        <div className="ds-reference">
+          <img src={reference.picture} alt={t('ds.fromImage.picture')} />
+          <div className="stack-tight">
+            <strong className="small">{t('ds.fromImage.read')}</strong>
+            {reference.suggestion.notes && <p className="small">{reference.suggestion.notes}</p>}
+            {reference.suggestion.fixed.includes('accent_contrast') && <WarnTag>{t('ds.fromImage.darkened')}</WarnTag>}
+            {reference.suggestion.fixed.includes('palette') && <p className="muted small">{t('ds.fromImage.palette')}</p>}
+            <p className="muted small">{t('ds.fromImage.review')}</p>
+          </div>
+        </div>
+      )}
       {editing ? (
         <DesignEditor
-          key={editing.id ?? 'new'}
+          key={editing.id ?? (reference ? `image-${reference.picture}` : 'new')}
           initial={editing}
           busy={action.busy}
-          onCancel={() => setEditing(null)}
+          onCancel={stopEditing}
           onSave={(input) =>
             void action.run(async () => {
               await admin.saveDesignSystem(org, editing.id, input);
-              setEditing(null);
+              stopEditing();
               await reload();
             })
           }
         />
       ) : (
-        <button type="button" className="btn btn-small" disabled={action.busy} onClick={() => setEditing({ id: null, name: '', tokens: { ...PLATFORM_DESIGN, palette: [...PLATFORM_DESIGN.palette] } })}>
-          <Icon icon={Plus} />
-          {t('ds.new')}
-        </button>
+        <div className="row">
+          <button type="button" className="btn btn-small" disabled={action.busy} onClick={() => setEditing({ id: null, name: '', tokens: { ...PLATFORM_DESIGN, palette: [...PLATFORM_DESIGN.palette] } })}>
+            <Icon icon={Plus} />
+            {t('ds.new')}
+          </button>
+          <button type="button" className="btn btn-small" disabled={action.busy} onClick={() => picker.current?.click()} title={t('ds.fromImage.hint')}>
+            <Icon icon={ImagePlus} />
+            {action.busy ? t('ds.fromImage.reading') : t('ds.fromImage')}
+          </button>
+          <input
+            ref={picker}
+            type="file"
+            accept="image/png,image/jpeg,image/gif,image/webp"
+            hidden
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              e.target.value = '';
+              if (file) fromImage(file);
+            }}
+          />
+          <span className="muted small">{t('ds.fromImage.hint')}</span>
+        </div>
       )}
       <ErrorText>{action.error}</ErrorText>
     </div>
