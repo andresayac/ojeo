@@ -513,6 +513,104 @@ export function findDatasetRefs(sql: string, dialect: SqlDialect = 'clickhouse')
   return out;
 }
 
+/** An argument of an application's tool read as a table: a value as written, or a parameter of the dataset. */
+export type AppArg = { value: string | number | boolean | null } | { param: string; type: string };
+
+/** A tool of one of the team's applications a query reads as a table: {{app:application.tool(argument = value, …)}}. */
+export interface AppRef {
+  app: string;
+  tool: string;
+  args: Record<string, AppArg>;
+  start: number;
+  end: number;
+}
+
+const APP_REF_HELP = 'Write {{app:application.tool}}, or {{app:application.tool(argument = value, other = {parameter:Type})}} with values as texts in quotes, numbers, true, false or null.';
+
+/** The application, tool and arguments of a reference, as written between "{{app:" and "}}". */
+function parseAppCall(text: string): Omit<AppRef, 'start' | 'end'> {
+  const bad = (why: string) =>
+    new UserError(`The reference {{app:${text.trim().slice(0, 120)}}} cannot be read: ${why} ${APP_REF_HELP}`, 'invalid', 'dataset.app_ref', { p1: text.trim().slice(0, 120), p2: why });
+  const m = /^\s*([a-z][a-z0-9_]*)\.([A-Za-z0-9_.-]+)\s*(?:\(([\s\S]*)\))?\s*$/.exec(text);
+  if (!m) throw bad('it names no application and tool.');
+  const args: Record<string, AppArg> = {};
+  const body = m[3] ?? '';
+  const n = body.length;
+  let i = 0;
+  const skip = () => {
+    while (i < n && /\s/.test(body[i]!)) i++;
+  };
+  skip();
+  while (i < n) {
+    const name = /^[A-Za-z_][A-Za-z0-9_]*/.exec(body.slice(i))?.[0];
+    if (!name) throw bad('an argument has no name.');
+    if (Object.hasOwn(args, name)) throw bad(`the argument ${name} is given twice.`);
+    i += name.length;
+    skip();
+    if (body[i] !== '=') throw bad(`write ${name} = value.`);
+    i += 1;
+    skip();
+    if (body[i] === "'") {
+      let j = i + 1;
+      let s = '';
+      for (; j < n; j++) {
+        if (body[j] !== "'") s += body[j];
+        else if (body[j + 1] === "'") {
+          s += "'";
+          j += 1;
+        } else break;
+      }
+      if (j >= n) throw bad(`the text of ${name} is not closed.`);
+      args[name] = { value: s };
+      i = j + 1;
+    } else if (body[i] === '{') {
+      const p = /^\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*:\s*([A-Za-z][^{}]*?)\s*\}/.exec(body.slice(i));
+      if (!p) throw bad(`the parameter of ${name} is not written {name:Type}.`);
+      args[name] = { param: p[1]!, type: p[2]! };
+      i += p[0].length;
+    } else {
+      const lit = /^(-?\d+(?:\.\d+)?|true|false|null)(?![A-Za-z0-9_])/i.exec(body.slice(i));
+      if (!lit) throw bad(`the value of ${name} is not a text in quotes, a number, true, false, null or a parameter.`);
+      const w = lit[1]!.toLowerCase();
+      args[name] = { value: w === 'true' ? true : w === 'false' ? false : w === 'null' ? null : Number(lit[1]) };
+      i += lit[0].length;
+    }
+    skip();
+    if (i < n) {
+      if (body[i] !== ',') throw bad('separate the arguments with commas.');
+      i += 1;
+      skip();
+    }
+  }
+  return { app: m[1]!, tool: m[2]!, args };
+}
+
+/**
+ * The tools of the team's applications a query reads as tables, written
+ * {{app:application.tool(…)}} outside strings and comments. Whether the
+ * application and tool exist, and may be read, is said by whoever runs it.
+ */
+export function findAppRefs(sql: string, dialect: SqlDialect = 'duckdb'): AppRef[] {
+  const tokens = lex(sql, dialect);
+  const out: AppRef[] = [];
+  for (let i = 0; i + 3 < tokens.length; i++) {
+    const [a, b, word, colon] = tokens.slice(i, i + 4);
+    if (!isSymbol(a, '{') || !isSymbol(b, '{') || upper(word) !== 'APP' || !isSymbol(colon, ':')) continue;
+    let depth = 0;
+    let j = i + 4;
+    for (; j + 1 < tokens.length; j++) {
+      const t = tokens[j]!;
+      if (isSymbol(t, '(')) depth += 1;
+      else if (isSymbol(t, ')')) depth -= 1;
+      else if (depth === 0 && isSymbol(t, '}') && isSymbol(tokens[j + 1], '}')) break;
+    }
+    if (j + 1 >= tokens.length) throw new UserError(`A reference to an application is not closed with }}. ${APP_REF_HELP}`, 'invalid', 'dataset.app_ref_open');
+    out.push({ ...parseAppCall(sql.slice(colon!.end, tokens[j]!.start)), start: a!.start, end: tokens[j + 1]!.end });
+    i = j + 1;
+  }
+  return out;
+}
+
 /**
  * Query parameters written as {name:Type} that carry a value, outside strings
  * and comments, read with the dialect's rules. A struct literal such as

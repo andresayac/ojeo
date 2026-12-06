@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { Client, SdkError, SdkErrorCode, SdkHttpError, StreamableHTTPClientTransport, type CallToolResult, type Tool } from '@modelcontextprotocol/client';
-import { SERVER_INFO } from '../mcp.js';
+// Not from mcp.ts: the workspace reads applications' tools, and mcp.ts is built on the workspace.
+import { SERVER_INFO } from '../server-info.js';
 
 /**
  * Talking to an application's MCP server: only remote servers, over

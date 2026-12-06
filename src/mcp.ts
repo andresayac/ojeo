@@ -14,7 +14,8 @@ import { bundleOf, TeamComponents } from './team-components.js';
 import { MAX_SHOTS, SHOT_DEVICES, type PageRenderer } from './render.js';
 import { TOOL_ROW_LIMIT, Workspace } from './workspace.js';
 
-export const SERVER_INFO = { name: 'dashboard-platform', version: '0.2.0' };
+export { SERVER_INFO } from './server-info.js';
+import { SERVER_INFO } from './server-info.js';
 
 export interface McpServices extends PlatformServices {
   publicUrl: string;
@@ -210,6 +211,7 @@ The SQL runs once with the default parameter values to check it and to learn its
 Parameters: write {name:Type} placeholders in the SQL (ClickHouse types, e.g. {from:Date}) and declare each one with a neutral type (${PARAM_TYPES.join(', ')}), a default and a description. For an optional filter use a Nullable placeholder, e.g. {campaign:Nullable(String)}, with default null.
 Build on another dataset instead of copying its SQL, above all a certified one: select from it with {{dataset:name}}, e.g. SELECT o.campaign, count() AS orders FROM {{dataset:valid_orders}} AS o GROUP BY o.campaign. It runs as a subquery of the same connection (give it an alias: PostgreSQL and MySQL need one), always its latest version, so a change to its rules reaches every dataset built on it; a published dashboard keeps the versions it was published with. Its parameters keep their defaults unless this dataset declares one with the same name and type: then that value goes to it too.
 To combine datasets of several connections (a database with imported files, or two databases), save the new dataset on the connection of imported files (kind files, SQL in DuckDB), or leave connection out: it goes there by itself when its datasets read several connections. Each dataset of another connection runs on its own connection, as the person may read it there, up to 50,000 rows (aggregate it first), and is joined there with the others and with the files' tables.
+To show what one of the team's applications returns (get_workspace lists their read tools), read the tool as a table in a dataset on the connection of imported files: {{app:application.tool}}, or with arguments {{app:application.tool(argument = 'text', other = 12, day = {day:Date})}} (texts in quotes, numbers, true, false, null, or a parameter of this dataset). Its records are the table's rows: select, rename, filter and join them like any table. Its results are kept 30 seconds by default, so a dashboard that shows them reads them again by itself: a live tile.
 Give every output column a plain name with AS: dashboards refer to columns by name. Requires the editor or lead role.
 Changing the query of a certified dataset removes its certification until a team lead checks it again: prefer a new dataset unless the person asks to change that one.`,
       inputSchema: z.object({

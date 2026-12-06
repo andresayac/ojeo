@@ -57,7 +57,9 @@ export function toParams(values: FilterValues): URLSearchParams {
 
 /** When the data on screen was read, as the bar above the page says it. */
 export function updatedText(data: DashboardData, locale: string): string {
-  return t('dash.updated', { time: new Date(data.loaded_at).toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' }) });
+  const time = new Date(data.loaded_at).toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit', ...(data.refresh_seconds ? { second: '2-digit' } : {}) });
+  // Live data says how often it is read again.
+  return data.refresh_seconds ? t('dash.updatedLive', { time, n: data.refresh_seconds }) : t('dash.updated', { time });
 }
 
 /** Multi-select chips. The choices come from a data source of the dashboard. */

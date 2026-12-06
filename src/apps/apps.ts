@@ -324,6 +324,8 @@ export interface AppCallRow {
   bytes: number;
   /** Null for a sensitive tool's call: its arguments are not kept. */
   args: unknown;
+  /** What made it: the assistant, an action a person confirmed, or a dataset (a dashboard). */
+  source: 'assistant' | 'action' | 'dataset';
 }
 
 /** The team's applications, their tools and what was decided about each, and the latest calls. */
@@ -341,7 +343,7 @@ export async function listApps(db: Db, teamId: string) {
     [teamId],
   );
   const calls = await db.query<AppCallRow & { at: string | Date }>(
-    `SELECT c.created_at AS at, c.app, c.tool, u.name AS by, c.outcome, c.error, c.duration_ms, c.bytes, c.args
+    `SELECT c.created_at AS at, c.app, c.tool, u.name AS by, c.outcome, c.error, c.duration_ms, c.bytes, c.args, c.source
        FROM app_calls c LEFT JOIN users u ON u.id = c.user_id
       WHERE c.team_id = $1 ORDER BY c.created_at DESC, c.id DESC LIMIT ${CALLS_SHOWN}`,
     [teamId],

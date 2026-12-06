@@ -283,7 +283,7 @@ The second thing the assistant does: a person asks a question and it investigate
 | MCP-7 | If a server does not respond, the AI says so, states what it could not verify and continues. | Later | Done |
 | MCP-8 | With many tools, the AI loads only the ones it needs. | Later | Not started |
 | MCP-9 | New approval if a server's tools change; action tools with human confirmation. | Later | Done: a changed tool is off until a lead approves it again; in the chat, an action runs only when the person confirms the call with its exact arguments, once and within the hour |
-| MCP-10 | Per-user authentication against the application; live tiles from a tool. | Later | Not started |
+| MCP-10 | Per-user authentication against the application; live tiles from a tool. | Later | Partial: live tiles done (a dataset reads a read tool as a table, {{app:…}}, and a dashboard on data kept a minute or less reads it again by itself). Each person signing in to the application is not done: the team's key is used |
 
 ---
 

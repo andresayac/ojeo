@@ -73,9 +73,27 @@ The rules:
 - An investigation that used one stays its owner's: it cannot be shared with the team (it shows **Private**), so others cannot build on it either.
 - The assistant is told never to copy what they return into dashboards, datasets or guides.
 
+## Live tiles: a dataset that reads a tool
+
+A dataset can read a tool of one of the team's applications as a table, so a dashboard shows what the application says now (queues, agents, open tickets) next to the history in the databases. Write it on the connection of imported files (DuckDB), or leave the connection out: a query that reads an application goes there by itself.
+
+```sql
+SELECT name, plan, mrr
+  FROM {{app:crm.find_customer(name = 'o')}}
+ ORDER BY mrr DESC
+```
+
+- `{{app:application.tool}}` calls the tool without arguments; `{{app:application.tool(argument = value, …)}}` with them. Values are texts in quotes (`'it''s'`), numbers, `true`, `false`, `null`, or a parameter of the dataset written as in the SQL, such as `{day:Date}`, declared in its parameters with a default. Its value goes to the tool as it is.
+- The tool's records are the table's rows: a list of objects, one object, or an object holding one list of objects. Anything else is one row with a `text` column. At most 50,000 rows.
+- The SQL selects, renames, filters, aggregates and joins it like any table: with imported files, and with datasets of other connections (`{{dataset:name}}`).
+- Only a tool a lead enabled as **Read**, in the version enabled: never a sensitive tool (dashboards are seen by others) nor an action. When the server describes the tool differently, the dataset stops with an error until a lead approves it again.
+- The assistant and Claude over MCP can build these datasets: `get_workspace` lists the tools a dataset may read.
+
+**Live.** A dataset that reads an application keeps its results 30 seconds unless a lead chooses another time (**Administration › Datasets**, now also 10 and 30 seconds). A dashboard whose data is kept a minute or less reads it again by itself, every that many seconds (10 at least), while it is on screen: the bar above it says **Live** and when it was read. Many people looking at once share each read, and the same call reaches the application at most once every 10 seconds, whatever asks for it. The limits per question and per day are the assistant's; a dataset's calls are bounded by this instead. They are in the log of calls, marked **Dashboard**.
+
 ## What is recorded
 
-- **Calls.** Every call is logged: when, the application and tool, for whom, from which conversation, how it went (answered, error, too slow, not answering, not run), how long it took and how much came back, and its arguments (except for sensitive tools). The latest 50 are listed on the **Applications** tab, with each tool's calls and failures in the last 24 hours. Calls are kept as long as the organization keeps its query log.
+- **Calls.** Every call is logged: when, the application and tool, what made it (the assistant, an action, a dashboard), for whom, from which conversation, how it went (answered, error, too slow, not answering, not run), how long it took and how much came back, and its arguments (except for sensitive tools). The latest 50 are listed on the **Applications** tab, with each tool's calls and failures in the last 24 hours. Calls are kept as long as the organization keeps its query log.
 - **Activity log.** Adding, changing and deleting an application, reading its tools again and every decision about a tool, with what was sent (the key hidden); and every action confirmed or rejected, with its arguments and how it went.
 - **Metrics.** `platform_app_calls_total` counts calls by outcome.
 
@@ -88,4 +106,3 @@ The rules:
 
 - Loading only the tools a question needs, when an application offers many.
 - Signing in to the application as each person (OAuth), so each sees only what they may see there. Today every member of the team reads through the team's key, whatever their area.
-- Tiles on a dashboard that show what a tool returns, live.

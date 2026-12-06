@@ -104,6 +104,26 @@ export function useDashboardData(o: { name: string; dash: Dashboard | null; valu
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loading, data]);
 
+  // Live data (kept a minute or less on the server) is read again by itself, while the page is on screen:
+  // from the server's cache, so many people looking at once ask the database (or the application) once.
+  const every = data?.refresh_seconds ?? null;
+  useEffect(() => {
+    if (!every || loading || error) return;
+    const timer = setTimeout(() => {
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') setReload((n) => n + 1);
+    }, every * 1000);
+    return () => clearTimeout(timer);
+  }, [every, loading, error, data]);
+  // A page hidden while it was due is read again as soon as it shows.
+  useEffect(() => {
+    if (!every) return;
+    const back = () => {
+      if (document.visibilityState === 'visible' && data && Date.now() - new Date(data.loaded_at).getTime() > every * 1000) setReload((n) => n + 1);
+    };
+    document.addEventListener('visibilitychange', back);
+    return () => document.removeEventListener('visibilitychange', back);
+  }, [every, data]);
+
   /** Reads the data again, skipping the server's cache. */
   const refresh = () => {
     fresh.current = true;

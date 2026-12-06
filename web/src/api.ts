@@ -801,6 +801,8 @@ export interface DashboardData {
   filters: Record<string, { from: string; to: string; preset: string; previous_from: string; previous_to: string } | string[] | string>;
   data: Record<string, SourceData>;
   loaded_at: string;
+  /** Seconds after which the page reads its data again by itself (some of it is live); null or absent when none is. */
+  refresh_seconds?: number | null;
 }
 
 export interface Invitation {
@@ -912,6 +914,8 @@ export interface AppCall {
   bytes: number;
   /** Null for a sensitive tool: its arguments are not kept. */
   args: unknown;
+  /** What made it: the assistant reading, an action a person confirmed, or a dataset (a dashboard). */
+  source: 'assistant' | 'action' | 'dataset';
 }
 
 export interface AppInput {
@@ -971,15 +975,17 @@ export interface TeamDataset {
   certified: boolean;
   certified_at: string | null;
   certified_by: string | null;
-  /** How long its results are kept for dashboards, in seconds: 0 not at all, null the default (five minutes). */
+  /** How long its results are kept for dashboards, in seconds: 0 not at all, null the default (five minutes; 30 seconds for one that reads an application). */
   cache_seconds: number | null;
+  /** It reads a tool of one of the team's applications ({{app:…}}). */
+  reads_apps: boolean;
   /** The datasets its query selects from ({{dataset:name}}), and those that select from it. */
   based_on: string[];
   base_of: string[];
 }
 
 /** The lengths a lead can choose to keep a dataset's results for, in seconds. */
-export const CACHE_CHOICES = [0, 60, 300, 900, 3600, 21600, 86400] as const;
+export const CACHE_CHOICES = [0, 10, 30, 60, 300, 900, 3600, 21600, 86400] as const;
 
 /** How a dataset's runs went: the last day, and its latest runs. */
 export interface DatasetRuns {

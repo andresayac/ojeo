@@ -34,6 +34,8 @@ const TRIM_EVERY_MS = 60_000;
 export interface CachedResult extends QueryResult {
   /** When its rows were fetched: the same on every process that serves it. */
   fetchedAt: Date;
+  /** How long rows like these are kept, in seconds: a page whose data is kept briefly reads it again by itself. */
+  keepSeconds?: number;
 }
 
 /** Where dashboard results are kept between requests. */

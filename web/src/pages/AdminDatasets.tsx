@@ -218,7 +218,7 @@ export function Datasets({ team, data, reload }: { team: string; data: TeamAdmin
                   disabled={action.busy}
                   onChange={(e) => keep(d.name, e.target.value === '' ? null : Number(e.target.value))}
                 >
-                  <option value="">{t('team.datasets.keep.default')}</option>
+                  <option value="">{t(d.reads_apps ? 'team.datasets.keep.defaultApps' : 'team.datasets.keep.default')}</option>
                   {CACHE_CHOICES.filter((s) => s !== DEFAULT_SECONDS || d.cache_seconds === s).map((s) => (
                     <option key={s} value={s}>
                       {keptFor(s)}

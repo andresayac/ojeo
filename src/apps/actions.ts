@@ -89,7 +89,7 @@ export async function decideAction(
       )
     : [];
   if (!app) return notRun('the tool changed or is no longer enabled since it was proposed.');
-  const base = { teamId: who.teamId, appId: app.id, app: action.app, tool: action.tool, userId: who.userId, conversationId: input.conversationId, args: action.args };
+  const base = { teamId: who.teamId, appId: app.id, app: action.app, tool: action.tool, userId: who.userId, conversationId: input.conversationId, source: 'action' as const, args: action.args };
   if ((await callsToday(db, app.id, action.tool)) >= app.max_per_day) {
     await logCall(db, { ...base, outcome: 'refused', error: 'Daily limit reached.' });
     return notRun(`it reached the ${app.max_per_day} calls a day the team allows it.`);

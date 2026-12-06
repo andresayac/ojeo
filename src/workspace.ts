@@ -15,7 +15,8 @@ import { metrics } from './metrics.js';
 import { accessOf, canQuery, type PersonAccess } from './connection-access.js';
 import { filesConnection } from './imports.js';
 import type { ColumnInfo } from './connectors/types.js';
-import { checkFileSql, checkMysqlSql, checkPostgresSql, checkReadOnlySql, findDatasetRefs, findPlaceholders, type SqlDialect } from './sql-guard.js';
+import { checkFileSql, checkMysqlSql, checkPostgresSql, checkReadOnlySql, findAppRefs, findDatasetRefs, findPlaceholders, type AppRef, type SqlDialect } from './sql-guard.js';
+import { appTable, appTableName } from './apps/tables.js';
 
 /** The SQL dialect of a kind of connection: imported files are read with DuckDB. */
 export function dialectOf(kind: string): SqlDialect {
@@ -263,7 +264,18 @@ interface Built {
   bases: BaseVersion[];
   /** Datasets of other connections it combines, as tables (only on the connection of imported files). */
   external: ExternalBase[];
+  /** Tools of the team's applications it reads, as tables (only on the connection of imported files). */
+  apps: AppTableRef[];
 }
+
+/** A tool of one of the team's applications a query reads, and the table its rows go in. */
+type AppTableRef = Omit<AppRef, 'start' | 'end'> & { table: string };
+
+/** Results of a dataset that reads an application are kept this long unless a lead chooses: dashboards with it stay live. */
+export const APP_RESULT_TTL_MS = 30_000;
+
+/** The parameters a query's application tools take their arguments from. */
+const appParams = (apps: readonly AppTableRef[]) => apps.flatMap((a) => Object.values(a.args).flatMap((v) => ('param' in v ? [{ name: v.param, type: v.type }] : [])));
 
 /** A dataset version ready to run: its connection, the credential it runs with, and its query with its bases written in. */
 interface Prepared {
@@ -451,6 +463,24 @@ export class Workspace {
       // In short, as list_datasets gives them: one in full comes by name.
       datasets: datasets.map((d) => ({ ...d, description: briefDescription(d.description) })),
       guides: await listGuides(this.#s.db, this.who.teamId),
+      // The tools of the team's applications a dataset may read as a table ({{app:application.tool}}): those enabled as read.
+      ...(await (async () => {
+        const rows = await this.#s.db.query<{ app: string; about: string; tool: string; description: string }>(
+          `SELECT a.name AS app, a.description AS about, t.name AS tool, t.description
+             FROM apps a JOIN app_tools t ON t.app_id = a.id
+            WHERE a.team_id = $1 AND t.class = 'read' AND t.approved_hash = t.hash
+            ORDER BY a.name, t.name`,
+          [this.who.teamId],
+        );
+        if (!rows.length) return {};
+        const apps = new Map<string, { name: string; description: string; read_tools: { name: string; description: string }[] }>();
+        for (const r of rows) {
+          const app = apps.get(r.app) ?? { name: r.app, description: r.about, read_tools: [] };
+          app.read_tools.push({ name: r.tool, description: briefDescription(r.description) });
+          apps.set(r.app, app);
+        }
+        return { applications: [...apps.values()] };
+      })()),
       ...(await (async () => {
         const region = await teamRegion(this.#s, this.who.teamId);
         return { currency: region.currency, time_zone: region.timeZone, locale: region.locale };
@@ -596,11 +626,25 @@ export class Workspace {
     const built = await this.#expand(input.sql, dialect, conn.id, null, [input.name], conn.kind === 'files');
     const runSql = checkSqlFor(conn, built.sql);
     const bases = [...new Set(findDatasetRefs(input.sql, dialect).map((r) => r.name))];
-    // Stored as written, so a change to a base's rules reaches it.
-    const sql = bases.length ? asWritten(input.sql) : runSql;
+    // Stored as written, so a change to a base's rules reaches it, and an application's tool is called each time.
+    const sql = bases.length || built.apps.length ? asWritten(input.sql) : runSql;
     const parameters = input.parameters ?? [];
     // Parameters of the datasets it combines from other connections: one declared with a name of theirs feeds them.
     const fed = new Map(built.external.flatMap((b) => b.parameters.map((p) => [p.name, p] as const)));
+    // And the arguments of the application tools it reads: each names a parameter of this dataset or of one it is built on.
+    for (const p of appParams(built.apps)) {
+      const declared = parameters.find((d) => d.name === p.name) ?? built.inherited.find((d) => d.name === p.name);
+      if (!declared) {
+        throw new UserError(
+          `An argument of an application's tool uses {${p.name}:${p.type}}, but "${p.name}" is not declared in parameters. Declare it with a type and a default.`,
+          'invalid',
+          'dataset.app_param',
+          { p1: p.name, p2: p.type },
+        );
+      }
+      // Its value goes to the tool as it is: the declaration says its type.
+      if (!fed.has(p.name)) fed.set(p.name, declared);
+    }
     for (const p of parameters) {
       const base = built.inherited.find((b) => b.name === p.name) ?? fed.get(p.name);
       if (base && base.type !== p.type) {
@@ -615,7 +659,13 @@ export class Workspace {
     const own = new Set(parameters.map((p) => p.name));
     // One that only feeds a combined dataset is used there, not in this query's text.
     const written = findPlaceholders(runSql, dialect);
-    checkParamDefs(runSql, [...parameters.filter((p) => written.has(p.name) || !fed.has(p.name)), ...built.inherited.filter((p) => !own.has(p.name))], dialect);
+    // A base's parameter that only goes to an application's tool is not in the query's text either.
+    const toApps = new Set(appParams(built.apps).map((p) => p.name));
+    checkParamDefs(
+      runSql,
+      [...parameters.filter((p) => written.has(p.name) || !fed.has(p.name)), ...built.inherited.filter((p) => !own.has(p.name) && (written.has(p.name) || !toApps.has(p.name)))],
+      dialect,
+    );
     for (const p of parameters) {
       if (p.default === undefined && p.required !== false) {
         throw new UserError(
@@ -624,7 +674,10 @@ export class Workspace {
       }
     }
     const values = bindValues(parameters, built.inherited, {});
-    const trialTables = built.external.length ? await this.#combined(built.external, values, null, signal) : undefined;
+    const trialTables =
+      built.external.length || built.apps.length
+        ? [...(built.external.length ? await this.#combined(built.external, values, null, signal) : []), ...(await this.#appTables(built.apps, values))]
+        : undefined;
     const before = await this.#s.db.query<{ version: number; certified: boolean }>(
       'SELECT version, certified_at IS NOT NULL AS certified FROM datasets WHERE team_id = $1 AND name = $2',
       [this.who.teamId, input.name],
@@ -803,6 +856,8 @@ export class Workspace {
    * has none) when they read several, since that is where they are combined.
    */
   async #baseConnection(sql: string): Promise<string | undefined> {
+    // An application's tool is read where rows are combined: the connection of imported files.
+    if (/\{\{\s*app\s*:/i.test(sql)) return filesConnection(this.#s.db, this.#s.pool, this.who.teamId);
     const names = [...sql.matchAll(/\{\{\s*dataset\s*:\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}/gi)].map((m) => m[1]!);
     if (!names.length) return undefined;
     const rows = await this.#s.db.query<{ name: string }>(
@@ -853,7 +908,15 @@ export class Workspace {
     combine = false,
   ): Promise<Built> {
     const refs = findDatasetRefs(sql, dialect);
-    if (!refs.length) return { sql, inherited: [], bases: [], external: [] };
+    const appRefs = findAppRefs(sql, dialect);
+    if (appRefs.length && !combine) {
+      throw new UserError(
+        "A dataset reads an application's tool ({{app:…}}) only on the connection of imported files, where its rows are a table to select from: save it there.",
+        'invalid',
+        'dataset.app_connection',
+      );
+    }
+    if (!refs.length && !appRefs.length) return { sql, inherited: [], bases: [], external: [], apps: [] };
     const found = new Map<string, Built & { own: ParamDef[]; base: BaseVersion }>();
     const external = new Map<string, ExternalBase>();
     for (const name of new Set(refs.map((r) => r.name))) {
@@ -900,11 +963,14 @@ export class Workspace {
       found.set(name, { ...inner, own: base.parameters, base: { id: base.id, name, version: base.version } });
     }
     // From the end, so the positions of the earlier references hold. A new line before ")" ends a comment the base ends with.
+    // An application's tool is the table its rows are loaded in.
+    const pieces = [
+      ...refs.map((r) => ({ start: r.start, end: r.end, text: external.has(r.name) ? `"${external.get(r.name)!.table}"` : `(\n${found.get(r.name)!.sql}\n)` })),
+      ...appRefs.map((r) => ({ start: r.start, end: r.end, text: `"${appTableName(r)}"` })),
+    ].sort((x, y) => y.start - x.start);
     let out = sql;
-    for (const r of [...refs].reverse()) {
-      const piece = external.has(r.name) ? `"${external.get(r.name)!.table}"` : `(\n${found.get(r.name)!.sql}\n)`;
-      out = `${out.slice(0, r.start)}${piece}${out.slice(r.end)}`;
-    }
+    for (const piece of pieces) out = `${out.slice(0, piece.start)}${piece.text}${out.slice(piece.end)}`;
+    const apps = new Map<string, AppTableRef>(appRefs.map(({ start: _s, end: _e, ...r }) => [appTableName(r), { ...r, table: appTableName(r) }]));
     const inherited = new Map<string, ParamDef>();
     const bases = new Map<string, BaseVersion>();
     for (const b of found.values()) {
@@ -912,8 +978,23 @@ export class Workspace {
       for (const p of [...b.own, ...b.inherited]) if (!inherited.has(p.name)) inherited.set(p.name, p);
       for (const x of [b.base, ...b.bases]) if (!bases.has(x.name)) bases.set(x.name, x);
       for (const x of b.external) if (!external.has(x.name)) external.set(x.name, x);
+      for (const x of b.apps) if (!apps.has(x.table)) apps.set(x.table, x);
     }
-    return { sql: out, inherited: [...inherited.values()], bases: [...bases.values()], external: [...external.values()] };
+    return { sql: out, inherited: [...inherited.values()], bases: [...bases.values()], external: [...external.values()], apps: [...apps.values()] };
+  }
+
+  /** The rows of the application tools a query reads, each called with its arguments' values now. */
+  async #appTables(apps: readonly AppTableRef[], values: Record<string, unknown>) {
+    return Promise.all(
+      apps.map((a) =>
+        appTable(this.#s, this.who, {
+          table: a.table,
+          app: a.app,
+          tool: a.tool,
+          args: Object.fromEntries(Object.entries(a.args).flatMap(([k, v]) => ('param' in v ? (values[v.param] === undefined ? [] : [[k, values[v.param]]]) : [[k, v.value]]))),
+        }),
+      ),
+    );
   }
 
   /** A dataset version ready to run: its connection, and its query with the datasets it is built on written in. */
@@ -950,8 +1031,11 @@ export class Workspace {
     // Checked every time against the team's databases now, whichever version runs, with its bases written in.
     const sql = checkSqlFor(conn, built.sql);
     const values = bindValues(ds.parameters, built.inherited, params);
-    // The datasets of other connections it combines, read first (each through the cache).
-    const tables = built.external.length ? await this.#combined(built.external, values, pins, signal) : undefined;
+    // The datasets of other connections it combines, read first (each through the cache), and the application tools it reads.
+    const tables =
+      built.external.length || built.apps.length
+        ? [...(built.external.length ? await this.#combined(built.external, values, pins, signal) : []), ...(await this.#appTables(built.apps, values))]
+        : undefined;
     const result = await this.#logged({ connectionId: conn.id, datasetId: ds.id, source, sql, params: values }, () =>
       this.#s.pool.get(conn, access).query(sql, {
         params: values,
@@ -1002,7 +1086,8 @@ export class Workspace {
     const bases = [...prepared.built.bases.map((b) => `${b.id}:${b.version}`), ...prepared.built.external.map((b) => `${b.id}:${b.version}:${b.credential}`)].join(',');
     const at = (v: Date | string | null) => (v === null ? '' : new Date(v).toISOString());
     // How long the dataset's results are kept is part of the key: a new choice applies at once.
-    const ttlMs = ds.cache_seconds === null ? RESULT_TTL_MS : ds.cache_seconds * 1000;
+    // One that reads an application keeps its rows briefly by default: a dashboard showing it stays live.
+    const ttlMs = ds.cache_seconds === null ? (prepared.built.apps.length ? APP_RESULT_TTL_MS : RESULT_TTL_MS) : ds.cache_seconds * 1000;
     // So is the credential it runs with: rows an area's own database user reads are never served to others.
     const credential = prepared.access ? `${prepared.access.id}@${prepared.access.stamp}` : 'team';
     const key = `${this.who.teamId}|${credential}|${ds.id}|${ds.version}|${bases}|${at(ds.connection_at)}|${limit}|${ttlMs}|${JSON.stringify(params)}`;
@@ -1011,14 +1096,14 @@ export class Workspace {
       const hit = ttlMs > 0 ? await results.get(key) : undefined;
       if (hit) {
         metrics.resultCache.inc({ result: 'hit' });
-        return hit;
+        return { ...hit, keepSeconds: ttlMs / 1000 };
       }
       // Many people opening the same dashboard at once share one query, also of a dataset that keeps nothing:
       // rows still being fetched are not old ones.
       const running = inFlight.get(key);
       if (running) {
         metrics.resultCache.inc({ result: 'shared' });
-        return running.join(signal);
+        return { ...(await running.join(signal)), keepSeconds: ttlMs / 1000 };
       }
     }
     metrics.resultCache.inc({ result: 'miss' });
@@ -1030,7 +1115,7 @@ export class Workspace {
     });
     inFlight.set(key, shared);
     try {
-      return await shared.join(signal);
+      return { ...(await shared.join(signal)), keepSeconds: ttlMs / 1000 };
     } finally {
       if (inFlight.get(key) === shared) inFlight.delete(key);
     }

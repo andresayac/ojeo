@@ -50,17 +50,32 @@ export function asData(app: string, tool: string, text: string, options: { sensi
 }
 
 export type CallOutcome = 'ok' | 'error' | 'timeout' | 'unreachable' | 'refused';
+export type CallSource = 'assistant' | 'action' | 'dataset';
 
 /** One line of the log of calls; the arguments are left out when `args` is null (a sensitive tool). */
 export async function logCall(
   db: Db,
-  entry: { teamId: string; appId: string; app: string; tool: string; userId: string; conversationId: string | null; outcome: CallOutcome; ms?: number; error?: string; bytes?: number; args: unknown },
+  entry: {
+    teamId: string;
+    appId: string;
+    app: string;
+    tool: string;
+    userId: string;
+    conversationId: string | null;
+    /** What made the call: the assistant (the default), an action a person confirmed, or a dataset. */
+    source?: CallSource;
+    outcome: CallOutcome;
+    ms?: number;
+    error?: string;
+    bytes?: number;
+    args: unknown;
+  },
 ): Promise<void> {
   metrics.appCalls.inc({ outcome: entry.outcome });
   await db
     .query(
-      `INSERT INTO app_calls (team_id, app_id, app, tool, user_id, conversation_id, duration_ms, outcome, error, bytes, args)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+      `INSERT INTO app_calls (team_id, app_id, app, tool, user_id, conversation_id, duration_ms, outcome, error, bytes, args, source)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
       [
         entry.teamId,
         entry.appId,
@@ -73,6 +88,7 @@ export async function logCall(
         entry.error ? entry.error.slice(0, 1000) : null,
         entry.bytes ?? 0,
         entry.args === null ? null : JSON.stringify(redact(entry.args)),
+        entry.source ?? 'assistant',
       ],
     )
     .catch((err: unknown) => console.error('[apps] could not log a call', err));

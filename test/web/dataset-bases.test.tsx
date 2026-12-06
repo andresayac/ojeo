@@ -18,6 +18,7 @@ const dataset = (over: Partial<TeamDataset>): TeamDataset => ({
   name: 'x',
   description: '',
   connection: 'replica',
+  reads_apps: false,
   parameters: 0,
   columns: 2,
   used_by: [],

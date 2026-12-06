@@ -81,9 +81,11 @@ export async function teamDatasets(db: Db, teamId: string) {
     certified_by: string | null;
     cache_seconds: number | null;
     bases: string[];
+    reads_apps: boolean;
   }>(
     `SELECT d.name, d.description, c.name AS connection, d.parameters, d.columns, d.version, d.updated_at,
-            u.name AS updated_by, d.certified_at, cu.name AS certified_by, d.cache_seconds, d.bases
+            u.name AS updated_by, d.certified_at, cu.name AS certified_by, d.cache_seconds, d.bases,
+            d.sql ~* '\\{\\{\\s*app\\s*:' AS reads_apps
        FROM datasets d
        JOIN connections c ON c.id = d.connection_id
        LEFT JOIN users u ON u.id = d.updated_by
@@ -97,6 +99,8 @@ export async function teamDatasets(db: Db, teamId: string) {
     name: r.name,
     description: r.description,
     connection: r.connection,
+    // It reads a tool of one of the team's applications: kept 30 seconds by default, so its dashboards stay live.
+    reads_apps: r.reads_apps,
     parameters: r.parameters.length,
     columns: r.columns.length,
     used_by: (used.get(r.name) ?? []).sort((a, b) => a.title.localeCompare(b.title)),
@@ -208,7 +212,7 @@ export async function renameDataset(db: Db, teamId: string, name: string, next: 
 }
 
 /** How long a dataset's results may be kept: not at all, a minute, five (the default), fifteen, an hour, six hours, a day. */
-export const CACHE_CHOICES = [0, 60, 300, 900, 3600, 21600, 86400] as const;
+export const CACHE_CHOICES = [0, 10, 30, 60, 300, 900, 3600, 21600, 86400] as const;
 
 /**
  * How long dashboards are served a dataset's results before its query runs

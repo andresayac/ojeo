@@ -467,7 +467,8 @@ function Calls({ calls }: { calls: AppCall[] }) {
                   <td>
                     <code>
                       {c.app} · {c.tool}
-                    </code>
+                    </code>{' '}
+                    <span className="tag">{t(`apps.source.${c.source ?? 'assistant'}` as MessageKey)}</span>
                   </td>
                   <td className="small">{c.by ?? '—'}</td>
                   <td className="small">

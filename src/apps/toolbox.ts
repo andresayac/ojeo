@@ -73,8 +73,8 @@ function cell(v: unknown): unknown {
   return v;
 }
 
-/** A list of records (or one record, or an object holding one list of records) as a table. */
-function tableOf(value: unknown): EvidenceData | null {
+/** A list of records (or one record, or an object holding one list of records) as a table, of at most `limit` rows. */
+export function tableOf(value: unknown, limit = EVIDENCE_ROWS): EvidenceData | null {
   let list: unknown = value;
   if (isRecord(value)) {
     const lists = Object.values(value).filter((v) => Array.isArray(v) && v.length > 0 && v.every(isRecord));
@@ -86,13 +86,13 @@ function tableOf(value: unknown): EvidenceData | null {
   const records = list as Record<string, unknown>[];
   const names: string[] = [];
   for (const r of records.slice(0, 50)) for (const k of Object.keys(r)) if (!names.includes(k) && names.length < 40) names.push(k);
-  const rows = records.slice(0, EVIDENCE_ROWS).map((r) => names.map((n) => cell(r[n])));
+  const rows = records.slice(0, limit).map((r) => names.map((n) => cell(r[n])));
   const columns = names.map((name, i) => {
     const values = rows.map((r) => r[i]).filter((v) => v !== null);
     const type = values.length && values.every((v) => typeof v === 'number') ? 'Float64' : values.length && values.every((v) => typeof v === 'boolean') ? 'Bool' : 'String';
     return { name, type };
   });
-  return { columns, rows, truncated: records.length > EVIDENCE_ROWS };
+  return { columns, rows, truncated: records.length > limit };
 }
 
 /** What an answer of an application can be cited as: a table when it is records, else its text. */

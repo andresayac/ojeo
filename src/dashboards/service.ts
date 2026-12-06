@@ -176,6 +176,11 @@ const selectFor = (user: string) => `SELECT d.id, d.team_id, d.slug, d.title, d.
                   LEFT JOIN users au ON au.id = d.archived_by
                   LEFT JOIN users tu ON tu.id = d.template_by`;
 
+/** Data kept this long or less is live: a page showing it reads it again by itself. */
+export const LIVE_SECONDS = 60;
+/** A live page reads its data at most this often. */
+export const MIN_REFRESH_SECONDS = 10;
+
 export class Dashboards {
   readonly #s: PlatformServices;
   readonly #who: Principal;
@@ -1270,11 +1275,15 @@ export class Dashboards {
     const data: Record<string, { columns: { name: string; type: string }[]; rows: unknown[][]; truncated: boolean } | { error: string }> = Object.create(null);
     // The page shows when its data is from: the oldest fetch among the sources, which may come from the cache.
     let loadedAt = Date.now();
+    // A source whose rows are kept a minute or less (a live one) makes the page read its data again by itself.
+    let refresh: number | null = null;
     entries.forEach(([source], i) => {
       const r = results[i]!;
       if (r.status === 'fulfilled') {
         data[source] = { columns: r.value.columns.map(({ name: n, type }) => ({ name: n, type })), rows: r.value.rows, truncated: r.value.truncated };
         loadedAt = Math.min(loadedAt, r.value.fetchedAt.getTime());
+        const keep = r.value.keepSeconds;
+        if (keep !== undefined && keep > 0 && keep <= LIVE_SECONDS) refresh = Math.max(MIN_REFRESH_SECONDS, Math.min(refresh ?? keep, keep));
       } else {
         const err = r.reason;
         data[source] = { error: err instanceof UserError ? err.message : 'The data could not be loaded.' };
@@ -1287,6 +1296,8 @@ export class Dashboards {
       filters,
       data,
       loaded_at: new Date(loadedAt).toISOString(),
+      // Seconds after which the page reads its data again by itself; null when none of it is live.
+      refresh_seconds: refresh,
     };
   }
 
