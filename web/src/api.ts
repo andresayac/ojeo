@@ -862,6 +862,73 @@ export interface TeamAdmin {
   own_components: OwnComponentSummary[];
   guides: TeamGuideSummary[];
   datasets: TeamDataset[];
+  /** Tools of the team's applications waiting for a lead: new or changed. */
+  apps_waiting: number;
+}
+
+/** What a lead decided about a tool of an application. */
+export type AppToolClass = 'read' | 'sensitive' | 'action' | 'blocked';
+/** What the assistant may do with it now. */
+export type AppToolStatus = 'unclassified' | 'enabled' | 'changed' | 'action' | 'blocked';
+
+export interface AppTool {
+  name: string;
+  title: string | null;
+  description: string;
+  input_schema: Record<string, unknown>;
+  class: AppToolClass | null;
+  status: AppToolStatus;
+  /** What the server's annotations suggest. */
+  suggestion: AppToolClass | null;
+  approved_by: string | null;
+  approved_at: string | null;
+  max_per_turn: number;
+  max_per_day: number;
+  calls_24h: number;
+  failed_24h: number;
+}
+
+/** One of the team's other applications, through its MCP server. */
+export interface TeamApp {
+  name: string;
+  description: string;
+  url: string;
+  header_name: string | null;
+  has_secret: boolean;
+  timeout_s: number;
+  checked_at: string | null;
+  created_by: string | null;
+  tools: AppTool[];
+}
+
+export interface AppCall {
+  at: string;
+  app: string;
+  tool: string;
+  by: string | null;
+  outcome: 'ok' | 'error' | 'timeout' | 'unreachable' | 'refused';
+  error: string | null;
+  duration_ms: number;
+  bytes: number;
+  /** Null for a sensitive tool: its arguments are not kept. */
+  args: unknown;
+}
+
+export interface AppInput {
+  name?: string;
+  description?: string;
+  url?: string;
+  /** Null takes the header off. */
+  header_name?: string | null;
+  secret?: string;
+  timeout_s?: number;
+}
+
+/** What reading an application's tools again found. */
+export interface AppToolChanges {
+  added: string[];
+  changed: string[];
+  removed: string[];
 }
 
 /** How a connection has been doing, from the queries the platform ran on it. */
@@ -1127,6 +1194,8 @@ export interface Conversation {
   can_reference?: boolean;
   /** The earlier investigations it builds on. */
   crossed?: Crossed[];
+  /** It read a sensitive tool of the team's applications: it is not shared with the team. */
+  sensitive?: boolean;
 }
 
 /** What readers thought of an answer: how many found it useful or not, the person's own word, and the notes. */
@@ -1307,6 +1376,15 @@ export const admin = {
   testConnection: (team: string, name: string) =>
     request<{ ok: true; missing: string[]; extra: string[] }>('POST', `${teamPath(team)}/connections/${enc(name)}/test`, {}),
   deleteConnection: (team: string, name: string) => request<{ ok: true }>('DELETE', `${teamPath(team)}/connections/${enc(name)}`),
+  /** The team's applications (MCP servers), their tools and the latest calls. */
+  apps: (team: string) => request<{ apps: TeamApp[]; calls: AppCall[] }>('GET', `${teamPath(team)}/apps`),
+  createApp: (team: string, input: AppInput) => request<{ ok: true; tools: number }>('POST', `${teamPath(team)}/apps`, input),
+  updateApp: (team: string, name: string, input: AppInput) => request<{ ok: true } & AppToolChanges>('PATCH', `${teamPath(team)}/apps/${enc(name)}`, input),
+  deleteApp: (team: string, name: string) => request<{ ok: true }>('DELETE', `${teamPath(team)}/apps/${enc(name)}`),
+  refreshApp: (team: string, name: string) => request<{ ok: true } & AppToolChanges>('POST', `${teamPath(team)}/apps/${enc(name)}/refresh`, {}),
+  /** A lead's decision about a tool, for the version it has now, and its limits. */
+  classifyTool: (team: string, app: string, tool: string, body: { class: AppToolClass; max_per_turn?: number; max_per_day?: number }) =>
+    request<{ ok: true; status: AppToolStatus }>('PUT', `${teamPath(team)}/apps/${enc(app)}/tools/${enc(tool)}`, body),
   /** An area queries the connection as a database user of its own (tried first), or not at all. */
   setAreaAccess: (team: string, conn: string, area: string, body: { access: 'own'; username: string; password: string } | { access: 'none' }) =>
     request<{ access: 'own' | 'none'; missing: string[] }>('PUT', `${teamPath(team)}/connections/${enc(conn)}/access/${enc(area)}`, body),

@@ -5,6 +5,7 @@ import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Browser, type BrowserContext, type FrameLocator, type Page } from '@playwright/test';
 import { SCRIPTED } from './scripted.js';
 import { codeAt, fromBase32, stepOf } from '../src/two-factor.js';
+import { startFakeApp } from '../test/fake-app.js';
 
 /**
  * One installation, from its first start: the admin sets a password with the
@@ -484,12 +485,45 @@ test('a question scheduled for the analysis assistant runs when asked, and its a
   await expect(page.getByText(SCRIPTED.conclusion)).toBeVisible();
 });
 
+test('a team lead connects another application and decides which of its tools the assistant may read', async () => {
+  const team = ((await (await page.request.get('/api/me')).json()) as { active_team: string }).active_team;
+  // A pretend CRM behind an MCP server, wanting a key in X-API-Key.
+  const fake = await startFakeApp();
+  try {
+    await page.goto(`/admin/t/${team}?tab=apps`);
+    await page.getByRole('button', { name: 'Add an application' }).click();
+    await page.getByLabel('Name', { exact: true }).fill('crm');
+    await page.getByLabel('Address of the MCP server').fill(fake.url);
+    await page.getByLabel('What it is (the assistant reads it)').fill('Customers and contracts');
+    await page.getByLabel('Header for the key').fill('X-API-Key');
+    await page.getByLabel('Value of the header').fill('wrong-key');
+    await page.getByRole('button', { name: 'Connect and read its tools' }).click();
+    await expect(page.getByText('The server refused the key: check the header and its value.')).toBeVisible();
+    await page.getByLabel('Value of the header').fill('test-key');
+    await page.getByRole('button', { name: 'Connect and read its tools' }).click();
+    await expect(page.getByText(/Connected\. Tools it offers: 5\./)).toBeVisible();
+    await expect(page.getByText('Tools to decide about: 5')).toBeVisible();
+    // Nothing is used until a lead decides; the server's hint is only a suggestion.
+    const tools = page.getByRole('table', { name: 'Tools of crm' });
+    const row = tools.getByRole('row').filter({ hasText: 'find_customer' });
+    await expect(row.getByText('To decide')).toBeVisible();
+    await expect(row.getByText('The server suggests: Read')).toBeVisible();
+    await row.getByRole('combobox', { name: 'Decision about find_customer' }).selectOption('read');
+    await row.getByRole('button', { name: /Save find_customer/ }).click();
+    await expect(row.getByText('Enabled', { exact: true })).toBeVisible();
+    await expect(page.getByText('Tools to decide about: 4')).toBeVisible();
+    await expect(page.getByRole('link', { name: /Applications/ })).toContainText('4');
+  } finally {
+    await fake.close();
+  }
+});
+
 test('the main pages pass an accessibility check (WCAG 2.1 AA) in both themes, the dashboard with its frame', async () => {
   const team = ((await (await page.request.get('/api/me')).json()) as { active_team: string }).active_team;
   const problems: string[] = [];
   for (const theme of ['light', 'dark'] as const) {
     await page.emulateMedia({ colorScheme: theme });
-    for (const path of ['/', '/?scope=templates', `/d/${DASHBOARD}`, '/new', '/analysis', `/admin/t/${team}`, `/admin/t/${team}?tab=connections`, '/security']) {
+    for (const path of ['/', '/?scope=templates', `/d/${DASHBOARD}`, '/new', '/analysis', `/admin/t/${team}`, `/admin/t/${team}?tab=connections`, `/admin/t/${team}?tab=apps`, '/security']) {
       await page.goto(path);
       if (path.startsWith('/d/')) await expectSampleDrawn(page);
       else await expect(page.locator('h1').first()).toBeVisible();

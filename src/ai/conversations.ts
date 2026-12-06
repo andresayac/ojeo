@@ -37,6 +37,8 @@ export interface ConversationRow {
   reference_at: string | Date | null;
   /** The earlier investigations it builds on. */
   crossed: Crossed[];
+  /** When it first read a sensitive tool of the team's applications: it is not shared with the team. */
+  sensitive_at?: string | Date | null;
 }
 
 /** An earlier investigation an analysis builds on. */
@@ -201,6 +203,13 @@ export class Conversations {
   async share(id: string, on: boolean): Promise<ConversationRow> {
     const c = await this.get(id);
     if (c.mode !== 'analysis') throw new UserError('Only investigations are shared with the team.', 'invalid', 'chat.not_analysis');
+    if (on && c.sensitive_at) {
+      throw new UserError(
+        'This investigation read a sensitive tool of one of the team’s applications, so it stays yours: it is not shared with the team.',
+        'invalid',
+        'chat.share_sensitive',
+      );
+    }
     await this.#db.query(
       `UPDATE conversations SET shared_at = CASE WHEN $2 THEN COALESCE(shared_at, now()) ELSE NULL END,
               reference_at = CASE WHEN $2 THEN reference_at ELSE NULL END, reference_by = CASE WHEN $2 THEN reference_by ELSE NULL END

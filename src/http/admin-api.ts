@@ -81,6 +81,7 @@ import { canonicalLocale, DEFAULT_CURRENCY, isCurrency, isTimeZone } from '../sh
 import { clearTwoFactor } from '../two-factor.js';
 import { retentionOf, setRetention } from '../retention.js';
 import { clearAreaAccess, setAreaAccess } from '../connection-access.js';
+import { classifyTool, createApp, deleteApp, listApps, refreshApp, toolsWaiting, updateApp } from '../apps/apps.js';
 
 /**
  * Administration API. Installation admins manage organizations and people,
@@ -653,6 +654,8 @@ export function adminRoutes(app: ApiApp, services: PlatformServices, options: Ad
         design: await teamDesignChoices(db, team.id),
         // The team's own components and their review.
         own_components: await new TeamComponents(db, team.id).list(),
+        // Tools of the team's applications waiting for a lead: new or changed.
+        apps_waiting: await toolsWaiting(db, team.id),
       });
     }),
   );
@@ -1236,6 +1239,87 @@ export function adminRoutes(app: ApiApp, services: PlatformServices, options: Ad
       const conn = await getConnection(db, teamRef(team), c.req.param('name') ?? '');
       await clearAreaAccess(db, { teamId: team.id, conn, area: c.req.param('area') ?? '' });
       return c.json({ ok: true });
+    }),
+  );
+
+  // ------------------------------------------------------------ applications
+
+  // The team's other applications, through their MCP servers: the assistant reads the tools a lead enables.
+  const seconds = (v: unknown) => int(v, 'The time limit', 1, 120);
+  app.get(
+    '/api/admin/teams/:org/:team/apps',
+    guarded(async (c, s) => c.json(await listApps(db, (await managedTeam(c, s.userId)).id))),
+  );
+
+  app.post(
+    '/api/admin/teams/:org/:team/apps',
+    guarded(async (c, s) => {
+      const team = await managedTeam(c, s.userId);
+      const b = await body(c);
+      const made = await createApp(db, pool.box, {
+        teamId: team.id,
+        by: s.userId,
+        name: str(b, 'name') ?? '',
+        description: str(b, 'description'),
+        url: str(b, 'url') ?? '',
+        header_name: str(b, 'header_name'),
+        secret: str(b, 'secret'),
+        timeout_s: seconds(b['timeout_s']),
+      });
+      return c.json({ ok: true, ...made });
+    }),
+  );
+
+  app.patch(
+    '/api/admin/teams/:org/:team/apps/:name',
+    guarded(async (c, s) => {
+      const team = await managedTeam(c, s.userId);
+      const b = await body(c);
+      const changes = await updateApp(db, pool.box, {
+        teamId: team.id,
+        name: c.req.param('name') ?? '',
+        description: str(b, 'description'),
+        url: str(b, 'url'),
+        header_name: b['header_name'] === null ? null : str(b, 'header_name'),
+        secret: str(b, 'secret'),
+        timeout_s: seconds(b['timeout_s']),
+      });
+      return c.json({ ok: true, ...changes });
+    }),
+  );
+
+  app.delete(
+    '/api/admin/teams/:org/:team/apps/:name',
+    guarded(async (c, s) => {
+      const team = await managedTeam(c, s.userId);
+      await deleteApp(db, team.id, c.req.param('name') ?? '');
+      return c.json({ ok: true });
+    }),
+  );
+
+  app.post(
+    '/api/admin/teams/:org/:team/apps/:name/refresh',
+    guarded(async (c, s) => {
+      const team = await managedTeam(c, s.userId);
+      return c.json({ ok: true, ...(await refreshApp(db, pool.box, team.id, c.req.param('name') ?? '')) });
+    }),
+  );
+
+  app.put(
+    '/api/admin/teams/:org/:team/apps/:name/tools/:tool',
+    guarded(async (c, s) => {
+      const team = await managedTeam(c, s.userId);
+      const b = await body(c);
+      const result = await classifyTool(db, {
+        teamId: team.id,
+        app: c.req.param('name') ?? '',
+        tool: c.req.param('tool') ?? '',
+        class: str(b, 'class') ?? '',
+        by: s.userId,
+        max_per_turn: int(b['max_per_turn'], 'Calls per question', 1, 50),
+        max_per_day: int(b['max_per_day'], 'Calls per day', 1, 100_000),
+      });
+      return c.json({ ok: true, ...result });
     }),
   );
 

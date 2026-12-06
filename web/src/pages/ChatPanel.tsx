@@ -1,6 +1,6 @@
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { chat, errorText, type AiUsage, type ChatChange, type ChatContext, type ChatEvent, type ChatItem, type Conversation, type ConversationMode, type SharedInvestigation } from '../api';
-import { AnalysisAnswer, EvidenceBody, EvidenceChip, EvidenceDialog } from './AnalysisAnswer';
+import { AnalysisAnswer, appToolOf, EvidenceBody, EvidenceChip, EvidenceDialog } from './AnalysisAnswer';
 import { PlanCard, ProposalList } from './PlanCard';
 import { InvestigationsPanel } from './InvestigationsPanel';
 import { currentLanguage, plural, relativeTime, t, translateError, type MessageKey } from '../i18n';
@@ -10,7 +10,7 @@ import { Link, useNavigate } from '../router';
 import { hueStyle } from '../shell';
 import { useTabActive, useTabBusy, useTabTitle } from '../tabs';
 import { parseInline, parseMarkdown, webAddress, type MdBlock } from '../markdown';
-import { ArrowUp, CalendarClock, Check, ChevronRight, Eye, GitMerge, History, Plus, ScanSearch, Sparkles, Square, Star, TriangleAlert, Users, X } from 'lucide-react';
+import { ArrowUp, CalendarClock, Check, ChevronRight, Eye, GitMerge, History, Lock, Plus, ScanSearch, Sparkles, Square, Star, TriangleAlert, Users, X } from 'lucide-react';
 import { ErrorText, formatUsd, Icon, Popover } from '../ui';
 
 /**
@@ -102,7 +102,9 @@ const TOOL_KEYS = new Set([
 ]);
 
 export function toolLabel(name: string): string {
-  return TOOL_KEYS.has(name) ? t(`chat.tool.${name}` as MessageKey) : name;
+  if (TOOL_KEYS.has(name)) return t(`chat.tool.${name}` as MessageKey);
+  const app = appToolOf(name);
+  return app ? t('chat.tool.app', app) : name;
 }
 
 /** What the assistant saw when it looked at a dashboard: small pictures, each opening full size in a new tab. */
@@ -1056,7 +1058,14 @@ export function AnalysisPage({
                 {t('ana.shared.by', { owner: here.owner ?? '' })}
               </span>
             )}
-            {here && here.mine !== false && here.mode === 'analysis' && here.items.length > 0 && (
+            {here && here.mine !== false && here.mode === 'analysis' && here.sensitive && !here.shared && (
+              // It read a sensitive tool of an application: it stays the person's.
+              <span className="tag" title={t('ana.sensitive.hint')}>
+                <Icon icon={Lock} />
+                {t('ana.sensitive')}
+              </span>
+            )}
+            {here && here.mine !== false && here.mode === 'analysis' && here.items.length > 0 && !(here.sensitive && !here.shared) && (
               <button type="button" className="btn" aria-pressed={Boolean(here.shared)} disabled={sharing} onClick={() => void toggle('share')}>
                 <Icon icon={Users} />
                 <span className="btn-label">{t(here.shared ? 'ana.share.on' : 'ana.share.off')}</span>

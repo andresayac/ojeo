@@ -232,7 +232,7 @@ The second thing the assistant does: a person asks a question and it investigate
 | ID | Requirement | Scope | Status |
 |---|---|---|---|
 | ANA-1 | Conversation about the team's data, from the menu or from a dashboard. | Support | Done |
-| ANA-2 | Multi-step investigation: proposes possible explanations, queries the team's sources and tools, and confirms or rules out each one. | Support | Done for the team's data. Application tools wait for MCP-2 |
+| ANA-2 | Multi-step investigation: proposes possible explanations, queries the team's sources and tools, and confirms or rules out each one. | Support | Done, with the team's data and the read tools of its applications |
 | ANA-3 | Investigation guides: for each type of question, what to check, in what order and how to interpret it. | Support | Done |
 | ANA-4 | Answer format: conclusion; findings with their evidence; ruled-out explanations; what could not be verified and what information is missing; next step. | Support | Done |
 | ANA-5 | Every figure links to the query or tool that produced it. | Support | Done |
@@ -275,14 +275,14 @@ The second thing the assistant does: a person asks a question and it investigate
 | CMP-8 | Plugin development kit: project template, preview and tests. The contract is versioned. | Later | Done. `plugin new`, `plugin check` (draws every example in a headless browser), `plugin preview` and `plugin guide`; manifests name the contract version (`platform`); docs/plugins.md |
 | CMP-9 | Plugins can also add connectors, themes and output formats. | Later | Not started |
 | CMP-10 | Community plugin gallery. | Later | Not started |
-| MCP-2 | **The platform as an MCP client**: each team registers the MCP servers of its applications. | Later | Not started |
-| MCP-3 | The team lead classifies each tool: read, sensitive (can expose secrets or personal data) or action (changes something). What the server declares is only a suggestion. An unclassified tool is not used. | Later | Not started |
-| MCP-4 | By default only read tools are enabled. Action tools stay blocked. | Later | Not started |
-| MCP-5 | Per-tool limits and a log of every call. | Later | Not started |
-| MCP-6 | What a tool returns is treated as data, never as instructions. | Later | Not started |
-| MCP-7 | If a server does not respond, the AI says so, states what it could not verify and continues. | Later | Not started |
+| MCP-2 | **The platform as an MCP client**: each team registers the MCP servers of its applications. | Later | Done: remote servers over Streamable HTTP, with a header key kept encrypted. See docs/apps-mcp.md |
+| MCP-3 | The team lead classifies each tool: read, sensitive (can expose secrets or personal data) or action (changes something). What the server declares is only a suggestion. An unclassified tool is not used. | Later | Done, with blocked as a fourth choice |
+| MCP-4 | By default only read tools are enabled. Action tools stay blocked. | Later | Done: read and sensitive tools are used; action tools are never run |
+| MCP-5 | Per-tool limits and a log of every call. | Later | Done: calls per question and per day; every call logged |
+| MCP-6 | What a tool returns is treated as data, never as instructions. | Later | Done |
+| MCP-7 | If a server does not respond, the AI says so, states what it could not verify and continues. | Later | Done |
 | MCP-8 | With many tools, the AI loads only the ones it needs. | Later | Not started |
-| MCP-9 | New approval if a server's tools change; action tools with human confirmation. | Later | Not started |
+| MCP-9 | New approval if a server's tools change; action tools with human confirmation. | Later | Partial: a changed tool is off until a lead approves it again. Action tools are not run yet |
 | MCP-10 | Per-user authentication against the application; live tiles from a tool. | Later | Not started |
 
 ---

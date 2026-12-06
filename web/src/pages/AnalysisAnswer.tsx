@@ -144,6 +144,12 @@ export function EvidenceChip({ id, onOpen }: { id: string; onOpen: (id: string) 
 }
 
 /** What a piece of evidence asked and what it returned: the query, its parameters and the rows. */
+/** A tool of one of the team's applications (app_<application>__<tool>): which application and tool, or null. */
+export function appToolOf(name: string): { app: string; tool: string } | null {
+  const m = /^app_([a-z][a-z0-9_]*?)__(.+)$/.exec(name);
+  return m ? { app: m[1]!, tool: m[2]! } : null;
+}
+
 export function EvidenceBody({ conversation, id }: { conversation: string; id: string }) {
   const [evidence, setEvidence] = useState<Evidence | null>(null);
   const [error, setError] = useState('');
@@ -160,9 +166,11 @@ export function EvidenceBody({ conversation, id }: { conversation: string; id: s
     };
   }, [conversation, id]);
   const input = evidence?.input ?? {};
-  const sql = typeof input['sql'] === 'string' ? input['sql'] : null;
-  const dataset = typeof input['name'] === 'string' ? input['name'] : null;
-  const params = input['params'] && typeof input['params'] === 'object' ? (input['params'] as Record<string, unknown>) : null;
+  // What one of the team's applications answered: its arguments are not a query.
+  const fromApp = evidence ? appToolOf(evidence.tool) : null;
+  const sql = !fromApp && typeof input['sql'] === 'string' ? input['sql'] : null;
+  const dataset = !fromApp && typeof input['name'] === 'string' ? input['name'] : null;
+  const params = fromApp ? input : input['params'] && typeof input['params'] === 'object' ? (input['params'] as Record<string, unknown>) : null;
   const rows = evidence?.rows.slice(0, 100) ?? [];
   if (error) return <ErrorText>{error}</ErrorText>;
   if (!evidence) return <p className="muted">{t('app.loading')}</p>;
@@ -173,7 +181,9 @@ export function EvidenceBody({ conversation, id }: { conversation: string; id: s
           {t('ana.evidence.from', { title: evidence.origin.title, owner: evidence.origin.owner, id: evidence.origin.evidence, when: relativeTime(evidence.origin.at) })}
         </p>
       )}
-      <p className="muted small">{dataset ? t('ana.evidence.dataset', { dataset }) : t('ana.evidence.query')}</p>
+      <p className="muted small">
+        {fromApp ? t('ana.evidence.app', { app: fromApp.app, tool: fromApp.tool }) : dataset ? t('ana.evidence.dataset', { dataset }) : t('ana.evidence.query')}
+      </p>
       {sql && <pre className="sel-sql">{sql}</pre>}
       {sql && (
         <div className="row">
@@ -182,7 +192,7 @@ export function EvidenceBody({ conversation, id }: { conversation: string; id: s
       )}
       {params && Object.keys(params).length > 0 && (
         <p className="muted small">
-          {t('sel.params')}{' '}
+          {t(fromApp ? 'ana.evidence.args' : 'sel.params')}{' '}
           {Object.entries(params)
             .map(([k, v]) => `${k} = ${typeof v === 'string' ? v : JSON.stringify(v)}`)
             .join(' · ')}

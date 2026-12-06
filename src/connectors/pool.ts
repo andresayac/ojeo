@@ -106,8 +106,14 @@ export class Silence {
 
   /** Throws while the database is taken as not answering. */
   check(): void {
-    const left = this.#until - performance.now();
-    if (left > 0) throw notAnswering(Math.ceil(left / 1000));
+    const left = this.left();
+    if (left > 0) throw notAnswering(left);
+  }
+
+  /** Seconds left before it is tried again; 0 when it may be tried now. */
+  left(): number {
+    const ms = this.#until - performance.now();
+    return ms > 0 ? Math.ceil(ms / 1000) : 0;
   }
 
   answered(): void {

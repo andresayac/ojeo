@@ -373,7 +373,7 @@ async function runOne(services: McpServices, mailer: Mailer, ai: InvestigationAi
         ...(creds.price ? { price: creds.price } : {}),
         ...(ai.toolBox ? { toolBox: ai.toolBox } : {}),
       },
-      { conversation: conv, text: r.question, context, requireAlert: r.alert_when !== null },
+      { conversation: conv, text: r.question, context, requireAlert: r.alert_when !== null, unattended: true },
       (e) => {
         if (e.type === 'analysis') got.answer = e.answer;
         else if (e.type === 'notice' && e.code === 'limit') got.limit = true;

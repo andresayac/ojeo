@@ -322,6 +322,8 @@ export function chatRoutes(app: ApiApp, services: McpServices, options: ChatApiO
         can_reference: ctx.who.role === 'lead' && conv.shared_at !== null,
         // The earlier investigations it builds on.
         crossed: conv.crossed,
+        // It read a sensitive tool of the team's applications: it is not shared.
+        sensitive: Boolean(conv.sensitive_at),
       });
     } catch (err) {
       return fail(c, err);

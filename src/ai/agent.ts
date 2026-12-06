@@ -32,6 +32,7 @@ import {
   SUBMIT_ANALYSIS,
   SUBMIT_ANALYSIS_TOOL,
   type AnalysisAnswer,
+  type EvidenceData,
 } from './analysis.js';
 import {
   AI_MODELS,
@@ -63,6 +64,7 @@ import {
   type WizardPhase,
 } from './create.js';
 import type { FileRef } from './conversations.js';
+import { NO_APPS, openAppTools, type AppTools } from '../apps/toolbox.js';
 
 /**
  * The assistant's loop: send the conversation to Claude, stream the answer to
@@ -280,6 +282,8 @@ export interface ToolOutput {
   text: string;
   isError: boolean;
   images?: { data: string; mediaType: string }[];
+  /** What an analysis's answer can cite (a tool of the team's applications). */
+  evidence?: EvidenceData | undefined;
 }
 
 export interface ToolBox {
@@ -390,6 +394,8 @@ export interface TurnDeps {
   price?: ModelPrice;
   /** Opens the tools; tests may pass their own. */
   toolBox?: (services: McpServices, who: Principal) => Promise<ToolBox>;
+  /** Opens the tools of the team's applications; tests may pass their own. */
+  appTools?: typeof openAppTools;
   /** Milliseconds to wait before asking the model again after the nth failure; tests pass none. */
   retryDelay?: (attempt: number) => number;
 }
@@ -407,6 +413,8 @@ export interface TurnInput {
   files?: string[] | undefined;
   /** An analysis run on a schedule with a condition: its answer must say whether the condition holds (alert). */
   requireAlert?: boolean | undefined;
+  /** Nobody is there (a run on a schedule): sensitive tools of the team's applications are not offered. */
+  unattended?: boolean | undefined;
 }
 
 const DASHBOARD_TOOLS = new Set(['save_dashboard', 'edit_dashboard_block', 'replace_in_dashboard']);
@@ -657,11 +665,21 @@ export async function runTurn(deps: TurnDeps, input: TurnInput, emit: (e: ChatEv
   const creating = conv.mode === 'create';
   const phase: WizardPhase = creating ? (input.phase ?? 'build') : 'build';
   const planning = creating && phase !== 'build';
+  // The team's applications, read only: in analyses and in the chat, not in the creation wizard. Their sensitive
+  // tools only with the person there, in a conversation nobody else reads.
+  let apps: AppTools = NO_APPS;
+  if (!creating) {
+    try {
+      apps = await (deps.appTools ?? openAppTools)(services, who, { conversationId: conv.id, sensitive: !input.unattended && conv.shared_at === null });
+    } catch (err) {
+      console.error('[apps] could not open the applications’ tools', err);
+    }
+  }
   const tools = analysis
-    ? [...box.tools.filter((t) => ANALYSIS_TOOLS.has(t.name)), SUBMIT_ANALYSIS_TOOL]
+    ? [...box.tools.filter((t) => ANALYSIS_TOOLS.has(t.name)), ...apps.tools, SUBMIT_ANALYSIS_TOOL]
     : creating
       ? [...box.tools, SUBMIT_PLAN_TOOL, SUBMIT_PROPOSALS_TOOL]
-      : box.tools;
+      : [...box.tools, ...apps.tools];
   const systemPrompt = analysis ? ANALYSIS_SYSTEM_PROMPT : creating ? CREATE_SYSTEM_PROMPT : CHAT_SYSTEM_PROMPT;
   const budget = analysis
     ? ANALYSIS_BUDGET
@@ -893,6 +911,7 @@ export async function runTurn(deps: TurnDeps, input: TurnInput, emit: (e: ChatEv
     emit(apiErrorEvent(err));
   } finally {
     await box.close();
+    await apps.close();
     await audit(services.db, {
       organizationId: who.organizationId,
       teamId: who.teamId,
@@ -917,6 +936,13 @@ export async function runTurn(deps: TurnDeps, input: TurnInput, emit: (e: ChatEv
   async function runTool(use: BetaToolUseBlock, stepSaves: Map<string, { from: number; to: number }>): Promise<ToolOutput> {
     if (lastCall && use.name !== deliverTool) return { text: `The budget is spent: only ${deliverTool} can run now.`, isError: true };
     if (use.name === SUBMIT_ANALYSIS) return submit(use.input);
+    if (apps.has(use.name)) {
+      try {
+        return await apps.call(use.name, use.input, signal);
+      } catch (err) {
+        return { text: `The tool failed: ${err instanceof Error ? err.message : String(err)}`, isError: true };
+      }
+    }
     if (analysis && !ANALYSIS_TOOLS.has(use.name)) return { text: `${use.name} is not available here: the analysis assistant only reads.`, isError: true };
     if (creating && (use.name === SUBMIT_PLAN || use.name === SUBMIT_PROPOSALS)) return deliver(use.name, use.input);
     if (planning && !PLANNING_TOOLS.has(use.name)) {
@@ -962,7 +988,7 @@ export async function runTurn(deps: TurnDeps, input: TurnInput, emit: (e: ChatEv
       }
     }
     // A query result becomes evidence the answer can cite.
-    const data = analysis && !out.isError && EVIDENCE_TOOLS.has(use.name) ? evidenceFrom(out.text) : null;
+    const data = analysis && !out.isError ? (out.evidence ?? (EVIDENCE_TOOLS.has(use.name) ? evidenceFrom(out.text) : null)) : null;
     if (data) {
       evidence = await conversations.addEvidence(conv.id, turn, use.name, use.input, data);
       out = { text: `Evidence ${evidence}: cite it as ${evidence}.\n${out.text}`, isError: false };

@@ -63,7 +63,7 @@ export async function setRetention(db: Db, organizationId: string, input: Record
  * longer than it keeps them (never one the assistant is answering), queries
  * logged and activity recorded before then.
  */
-export async function sweepRetention(db: Db): Promise<{ conversations: number; query_log: number; audit_log: number }> {
+export async function sweepRetention(db: Db): Promise<{ conversations: number; query_log: number; app_calls: number; audit_log: number }> {
   const count = async (sql: string) => (await db.query(`${sql} RETURNING 1`)).length;
   return {
     conversations: await count(
@@ -76,6 +76,12 @@ export async function sweepRetention(db: Db): Promise<{ conversations: number; q
       `DELETE FROM query_log q USING teams t, organizations o
         WHERE t.id = q.team_id AND o.id = t.organization_id
           AND q.created_at < now() - make_interval(days => o.keep_query_log_days)`,
+    ),
+    // Calls to the applications' tools are kept as long as the queries.
+    app_calls: await count(
+      `DELETE FROM app_calls a USING teams t, organizations o
+        WHERE t.id = a.team_id AND o.id = t.organization_id
+          AND a.created_at < now() - make_interval(days => o.keep_query_log_days)`,
     ),
     audit_log: await count(
       `DELETE FROM audit_log a USING organizations o
