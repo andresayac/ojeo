@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import type { SsoSettings } from '../../web/src/api';
+import type { ScimStatus, SsoSettings } from '../../web/src/api';
 import { t } from '../../web/src/i18n';
+import { keptText, ScimSetting } from '../../web/src/pages/AdminScim';
 import { SsoSetting } from '../../web/src/pages/AdminSso';
 import { Login, ssoErrorText } from '../../web/src/pages/Login';
 import { Fail, fakeServer } from './fake-server';
@@ -130,5 +131,45 @@ describe('the organization’s single sign-on', () => {
     await user.click(screen.getByRole('button', { name: t('sso.save') }));
     expect(await screen.findByText(/names itself https:\/\/x/)).toBeTruthy();
     expect((server.to('PUT /api/admin/orgs/acme/sso')[0]!.body as { client_secret: string }).client_secret).toBe('');
+  });
+});
+
+describe('the organization’s directory sync', () => {
+  const status: ScimStatus = { url: 'https://dash.acme.com/scim/v2', token: null, people: { active: 0, inactive: 0 }, groups: 0, ready: true };
+
+  it('asks for single sign-on first', () => {
+    render(<ScimSetting org="acme" scim={{ ...status, ready: false }} reload={vi.fn()} />);
+    expect(screen.getByText(t('scim.needsSso'))).toBeTruthy();
+    expect((screen.getByRole('button', { name: t('scim.create') }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('creates a token and shows it once, with the address to paste in the directory', async () => {
+    const server = fakeServer({ 'POST /api/admin/orgs/acme/scim-token': () => ({ token: 'scim_abcdefghijklmnop', prefix: 'scim_abcdefg' }) });
+    const reload = vi.fn();
+    render(<ScimSetting org="acme" scim={status} reload={reload} />);
+    expect(screen.getByText('https://dash.acme.com/scim/v2')).toBeTruthy();
+    expect(screen.getByText(t('scim.noToken'))).toBeTruthy();
+    const user = userEvent.setup({ delay: null });
+    await user.click(screen.getByRole('button', { name: t('scim.create') }));
+    await waitFor(() => expect(server.to('POST /api/admin/orgs/acme/scim-token')).toHaveLength(1));
+    expect(((await screen.findByLabelText(t('scim.created'))) as HTMLInputElement).value).toBe('scim_abcdefghijklmnop');
+    expect(reload).toHaveBeenCalled();
+    await user.click(screen.getByRole('button', { name: t('share.createdDone') }));
+    expect(screen.queryByLabelText(t('scim.created'))).toBeNull();
+  });
+
+  it('asks before replacing or removing the token the directory uses', async () => {
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    const server = fakeServer({ 'DELETE /api/admin/orgs/acme/scim-token': () => ({ ok: true }) });
+    const withToken: ScimStatus = { ...status, token: { prefix: 'scim_abcdefg', created_at: '2026-12-05T10:00:00Z', last_used_at: null }, people: { active: 12, inactive: 2 }, groups: 3 };
+    render(<ScimSetting org="acme" scim={withToken} reload={vi.fn()} />);
+    expect(screen.getByText('12 active people · 2 deactivated · 3 groups')).toBeTruthy();
+    expect(keptText({ people: { active: 1, inactive: 0 }, groups: 1 })).toBe('1 active person · 0 deactivated · 1 group');
+    const user = userEvent.setup({ delay: null });
+    await user.click(screen.getByRole('button', { name: t('scim.rotate') }));
+    expect(confirm).toHaveBeenCalledWith(t('scim.confirmRotate'));
+    confirm.mockReturnValue(true);
+    await user.click(screen.getByRole('button', { name: t('scim.remove') }));
+    await waitFor(() => expect(server.to('DELETE /api/admin/orgs/acme/scim-token')).toHaveLength(1));
   });
 });

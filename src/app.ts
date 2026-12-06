@@ -18,6 +18,7 @@ import { apiRoutes, type ApiOptions } from './http/api.js';
 import { staticRoutes } from './http/static.js';
 import { embedSitesByPrefix, embedSitesOf } from './shares.js';
 import { unsubscribeRoutes } from './http/unsubscribe.js';
+import { scimRoutes } from './http/scim.js';
 import { buildMcpServer, SERVER_INFO, type McpServices } from './mcp.js';
 import type { Mailer } from './mail.js';
 import type { PageRenderer } from './render.js';
@@ -172,6 +173,8 @@ export function createApp(input: McpServices, options: AppOptions) {
   apiRoutes(app, services, { publicUrl: services.publicUrl, locale: options.locale, mailer: options.mailer, pdf: options.pdf, ai: options.ai, trustProxy: options.trustProxy });
   // The link in delivery emails to stop receiving them: no session, its own page.
   unsubscribeRoutes(app, services);
+  // Organizations' directories (SCIM 2.0), each with its organization's token.
+  scimRoutes(app, services.db, services.publicUrl);
   // Share links embedded in other sites: the sites their pages, and the frames in them, may be shown in.
   // Files of pages made outside the platform, each in a sandbox of its own (before the web app's catch-all).
   pageFileRoutes(app, services.db, services.pool.box);

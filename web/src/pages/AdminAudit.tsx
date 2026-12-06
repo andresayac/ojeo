@@ -50,7 +50,7 @@ export function AuditLog(props: { load: (before?: number) => Promise<AuditPage>;
                 {props.showTeam && e.team && <span className="tag">{e.team.name}</span>}
               </div>
               <p className="muted small">
-                <span title={e.actor?.email}>{e.actor?.name ?? t('audit.someone')}</span> ·{' '}
+                <span title={e.actor?.email}>{e.actor?.name ?? (e.action.startsWith('scim.') ? t('audit.directory') : t('audit.someone'))}</span> ·{' '}
                 <time dateTime={e.at} title={new Date(e.at).toLocaleString(currentLanguage())}>
                   {relativeTime(e.at)}
                 </time>
@@ -79,7 +79,8 @@ const KNOWN = new Set([
   'plugin.disable', 'team.region', 'guide.create', 'guide.update', 'guide.delete', 'guide.import', 'guide.file_delete', 'guide.files_allowed', 'dataset.certify', 'dataset.uncertify', 'dashboard.publish',
   'token.create', 'token.revoke', 'ai.question', 'ai.analysis', 'dashboard.archive', 'dashboard.restore', 'dashboard.delete',
   'dashboard.duplicate', 'dashboard.move', 'dashboard.access', 'dashboard.team_share', 'dashboard.team_unshare', 'schedule.create', 'schedule.update', 'schedule.delete', 'schedule.unsubscribe', 'dataset.delete', 'dataset.rename', 'share.create', 'share.revoke', 'org.share_links', 'org.delivery_domains', 'setup',
-  'design.create', 'design.update', 'design.delete', 'team.design_system', 'org.sso', 'org.sso_removed', 'sso.provision', 'component.propose', 'component.review', 'component.delete',
+  'design.create', 'design.update', 'design.delete', 'team.design_system', 'org.sso', 'org.sso_removed', 'sso.provision',
+  'org.scim_token', 'org.scim_token_removed', 'scim.create', 'scim.deactivate', 'scim.reactivate', 'scim.delete', 'scim.group','component.propose', 'component.review', 'component.delete',
 ]);
 
 function actionLabel(action: string): string {

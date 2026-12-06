@@ -160,7 +160,7 @@ function Installation() {
                           {team}
                         </span>
                       ))}
-                      {!p.active && <WarnTag>{t('admin.people.noPassword')}</WarnTag>}
+                      {p.deactivated ? <WarnTag>{t('admin.people.deactivated')}</WarnTag> : !p.active && <WarnTag>{t('admin.people.noPassword')}</WarnTag>}
                     </div>
                   </td>
                   <td className="actions">

@@ -109,6 +109,7 @@ export function partOf(path: string): string {
   if (path === '/health' || path === '/metrics') return path.slice(1);
   if (path.startsWith('/api/')) return 'api';
   if (path === '/mcp' || path.startsWith('/mcp/')) return 'mcp';
+  if (path.startsWith('/scim/')) return 'scim';
   if (path.startsWith('/frame') || path.startsWith('/embed/')) return 'frame';
   if (path.startsWith('/s/') || path.startsWith('/unsubscribe/')) return 'public';
   return 'app';

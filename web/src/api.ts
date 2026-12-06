@@ -1486,6 +1486,17 @@ export interface OrganizationAdmin {
   /** The organization's single sign-on, null when it has none; the redirect URI its provider must know. */
   sso: SsoSettings | null;
   sso_redirect_uri: string;
+  /** The organization's directory (SCIM): its address, its token, and the people and groups it keeps. */
+  scim?: ScimStatus;
+}
+
+export interface ScimStatus {
+  url: string;
+  token: { prefix: string; created_at: string; last_used_at: string | null } | null;
+  people: { active: number; inactive: number };
+  groups: number;
+  /** It works within the single sign-on's domains, with its group rules: without one it refuses. */
+  ready: boolean;
 }
 
 /** A kind of database a plugin adds: the address schemes that pick it, and whether it takes a user and password. */
@@ -1546,7 +1557,7 @@ export interface SsoInput {
 export interface InstallationAdmin {
   mail: boolean;
   organizations: { id: string; name: string; teams: number; admins: string[] }[];
-  people: { email: string; name: string; installation_admin: boolean; active: boolean; teams: string[]; admin_of: string[] }[];
+  people: { email: string; name: string; installation_admin: boolean; active: boolean; deactivated?: boolean; teams: string[]; admin_of: string[] }[];
 }
 
 export interface InvitationView {
@@ -1702,6 +1713,9 @@ export const admin = {
   /** Saves the organization's single sign-on, once the server checked that its provider answers. */
   saveSso: (org: string, input: SsoInput) => request<SsoSettings>('PUT', `/api/admin/orgs/${enc(org)}/sso`, input),
   removeSso: (org: string) => request<{ ok: true }>('DELETE', `/api/admin/orgs/${enc(org)}/sso`),
+  /** A new token for the organization's directory, replacing the one it had: shown once. */
+  createScimToken: (org: string) => request<{ token: string; prefix: string }>('POST', `/api/admin/orgs/${enc(org)}/scim-token`, {}),
+  removeScimToken: (org: string) => request<{ ok: true }>('DELETE', `/api/admin/orgs/${enc(org)}/scim-token`),
   /** The design system the team's dashboards use unless they pick another; null: the platform's look. */
   setTeamDesignSystem: (team: string, design: string | null) => request<{ design: string | null }>('PUT', `${teamPath(team)}/design-system`, { design }),
   /** Deletes or renames a dataset no dashboard uses. */

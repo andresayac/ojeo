@@ -291,6 +291,8 @@ export async function ssoOption(db: Db): Promise<{ label: string } | 'discover' 
 export async function passwordAllowed(db: Db, userId: string, email: string): Promise<boolean> {
   const admin = await db.query<{ is_admin: boolean }>('SELECT is_admin FROM users WHERE id = $1', [userId]);
   if (admin[0]?.is_admin) return true;
+  // Someone their organization's directory deactivated does not sign in at all.
+  if ((await db.query('SELECT 1 FROM scim_users WHERE user_id = $1 AND NOT active LIMIT 1', [userId])).length) return false;
   const domain = email.split('@')[1] ?? '';
   const rows = await db.query('SELECT 1 FROM organization_sso WHERE enabled AND required AND $1 = ANY(domains)', [domain]);
   return rows.length === 0;
@@ -452,6 +454,8 @@ async function provision(db: Db, config: SsoRow, person: SsoPerson): Promise<str
       [userId, orgId],
     );
     if (elsewhere.length) throw fail('You also belong to another organization here, so you sign in with your password.', 'sso.other_organization');
+    const deactivated = await db.query('SELECT 1 FROM scim_users WHERE organization_id = $1 AND user_id = $2 AND NOT active', [orgId, userId]);
+    if (deactivated.length) throw fail('Your organization’s directory has deactivated your account here.', 'sso.deactivated');
     const other = await db.query<{ subject: string }>('SELECT subject FROM user_identities WHERE organization_id = $1 AND user_id = $2', [orgId, userId]);
     if (other[0] && other[0].subject !== person.subject) {
       throw fail('Your email here belongs to another account of your identity provider. Ask your administrator.', 'sso.linked_elsewhere');
@@ -462,20 +466,39 @@ async function provision(db: Db, config: SsoRow, person: SsoPerson): Promise<str
     throw fail('Your organization’s single sign-on gives you no team yet. Ask an organization admin to add you.', 'sso.no_team');
   }
 
-  const changes = { created: false, added: [] as string[], changed: [] as string[], removed: [] as string[] };
+  let created = false;
+  const id = await db.transaction(async (tx) => {
+    let uid = userId;
+    if (!uid) {
+      uid = randomUUID();
+      await tx.query('INSERT INTO users (id, email, name) VALUES ($1, $2, $3)', [uid, person.email, person.name]);
+      created = true;
+    }
+    await tx.query('INSERT INTO user_identities (organization_id, subject, user_id) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING', [orgId, person.subject, uid]);
+    return uid;
+  });
+  const changes = { created, ...(await applyTeams(db, orgId, id, person.email, wanted)) };
+  if (changes.created || changes.added.length || changes.changed.length || changes.removed.length) {
+    await audit(db, { organizationId: orgId, teamId: null, actorId: id, action: 'sso.provision', target: person.email, details: changes });
+  }
+  return id;
+}
+
+/**
+ * A person's teams in an organization, as its provider or its directory says
+ * (wanted: team id → role): added, and changed or taken out where the
+ * provider gave them (managed_by 'sso'). Teams an admin gave are left as they
+ * are. The team's last lead is not demoted or taken out.
+ */
+export async function applyTeams(db: Db, orgId: string, userId: string, email: string, wanted: Map<string, Role>): Promise<{ added: string[]; changed: string[]; removed: string[] }> {
+  const changes = { added: [] as string[], changed: [] as string[], removed: [] as string[] };
   const names = new Map(
     (await db.query<{ id: string; slug: string; org_slug: string }>('SELECT t.id, t.slug, o.slug AS org_slug FROM teams t JOIN organizations o ON o.id = t.organization_id WHERE o.id = $1', [orgId])).map(
       (t) => [t.id, `${t.org_slug}/${t.slug}`],
     ),
   );
   const id = await db.transaction(async (tx) => {
-    let uid = userId;
-    if (!uid) {
-      uid = randomUUID();
-      await tx.query('INSERT INTO users (id, email, name) VALUES ($1, $2, $3)', [uid, person.email, person.name]);
-      changes.created = true;
-    }
-    await tx.query('INSERT INTO user_identities (organization_id, subject, user_id) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING', [orgId, person.subject, uid]);
+    const uid = userId;
     const memberships = await tx.query<{ team_id: string; role: Role; managed_by: string | null }>(
       'SELECT m.team_id, m.role, m.managed_by FROM team_members m JOIN teams t ON t.id = m.team_id WHERE m.user_id = $1 AND t.organization_id = $2',
       [uid, orgId],
@@ -504,15 +527,12 @@ async function provision(db: Db, config: SsoRow, person: SsoPerson): Promise<str
   )) {
     if (wanted.has(m.team_id)) continue;
     try {
-      await removeMember(db, { team: names.get(m.team_id)!, email: person.email });
+      await removeMember(db, { team: names.get(m.team_id)!, email });
       changes.removed.push(names.get(m.team_id)!);
     } catch (err) {
       // The team's last lead stays until someone else leads it.
       console.warn('[sso] kept a membership:', err instanceof Error ? err.message : err);
     }
   }
-  if (changes.created || changes.added.length || changes.changed.length || changes.removed.length) {
-    await audit(db, { organizationId: orgId, teamId: null, actorId: id, action: 'sso.provision', target: person.email, details: changes });
-  }
-  return id;
+  return changes;
 }

@@ -75,6 +75,8 @@ import { shareLinksEnabled } from '../shares.js';
 import { parseDomains } from '../schedules/outside.js';
 import { deleteDesignSystem, listDesignSystems, saveDesignSystem, setTeamDesignSystem, teamDesignChoices } from '../design-systems.js';
 import { removeSso, saveSso, SSO_CALLBACK_PATH, ssoSettings } from '../sso.js';
+import { createScimToken, removeScimToken, scimStatus } from '../scim.js';
+import { SCIM_PATH } from './scim.js';
 import { TeamComponents } from '../team-components.js';
 import { approveBundle, pageAddress, pageToken, pendingPages } from '../pages.js';
 import { adminAction, audit, listAudit, redact } from '../audit.js';
@@ -472,6 +474,8 @@ export function adminRoutes(app: ApiApp, services: PlatformServices, options: Ad
         plugin_themes: services.plugins.themes().map((t) => ({ plugin: t.plugin, plugin_title: t.pluginTitle, id: t.id, name: t.name, description: t.description ?? '', tokens: t.tokens })),
         sso: await ssoSettings(db, org.id, options.publicUrl),
         sso_redirect_uri: `${options.publicUrl}${SSO_CALLBACK_PATH}`,
+        // The directory (SCIM): where it reaches the platform, its token, and the people and groups it keeps.
+        scim: { url: `${options.publicUrl.replace(/\/+$/, '')}${SCIM_PATH}`, ...(await scimStatus(db, org.id)) },
         // Addresses outside the teams that deliveries go to now, in the approved domains or not.
         outside_recipients:
           (
@@ -517,6 +521,25 @@ export function adminRoutes(app: ApiApp, services: PlatformServices, options: Ad
     guarded(async (c, s) => {
       const org = await managedOrganization(c, s.userId);
       await removeSso(db, org.id);
+      return c.json({ ok: true });
+    }),
+  );
+
+  // The directory's token (SCIM): a new one replaces the one it had, and is shown once.
+  app.post(
+    '/api/admin/orgs/:org/scim-token',
+    guarded(async (c, s) => {
+      const org = await managedOrganization(c, s.userId);
+      return c.json(await createScimToken(db, org.id, s.userId));
+    }),
+  );
+
+  // Without a token the directory reaches nothing; the people it created stay as they are.
+  app.delete(
+    '/api/admin/orgs/:org/scim-token',
+    guarded(async (c, s) => {
+      const org = await managedOrganization(c, s.userId);
+      await removeScimToken(db, org.id);
       return c.json({ ok: true });
     }),
   );

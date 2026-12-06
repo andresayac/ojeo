@@ -474,7 +474,7 @@ export function staticRoutes(app: Hono, plugins: PluginRegistry, embed?: EmbedSi
   /** The single-page app for every other GET that accepts HTML. */
   app.get('*', async (c, next) => {
     const path = c.req.path;
-    if (path.startsWith('/api/') || path === '/mcp' || path === '/health') return next();
+    if (path.startsWith('/api/') || path === '/mcp' || path === '/health' || path === '/scim' || path.startsWith('/scim/')) return next();
     // A file the app does not have (favicon.ico, robots.txt) is a 404, not the app's page.
     if (/\.[a-z0-9]{1,12}$/i.test(path.split('/').pop() ?? '')) return c.notFound();
     const res = await sendFile(c, WEB_DIR, 'index.html', {

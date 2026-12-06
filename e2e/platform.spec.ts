@@ -720,6 +720,81 @@ test('an installation admin installs a plugin from the gallery, and is told it l
   expect(result.violations.map((v) => `${v.id} at ${v.nodes.map((n) => n.target.join(' ')).join(', ')}`)).toEqual([]);
 });
 
+test('an organization admin connects its directory: SCIM adds a person whose group gives a team, and deactivating them takes it away', async () => {
+  const team = ((await (await page.request.get('/api/me')).json()) as { active_team: string }).active_team;
+  const org = team.split('/')[0]!;
+  // An identity provider that answers its discovery: the directory works within the organization's single sign-on.
+  let issuer = '';
+  const idp = createServer((req, res) => {
+    res.writeHead(req.url === '/.well-known/openid-configuration' ? 200 : 404, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ issuer, authorization_endpoint: `${issuer}/authorize`, token_endpoint: `${issuer}/token`, jwks_uri: `${issuer}/jwks` }));
+  });
+  await new Promise<void>((resolve) => idp.listen(0, '127.0.0.1', resolve));
+  issuer = `http://127.0.0.1:${(idp.address() as AddressInfo).port}`;
+  try {
+    await page.goto(`/admin/o/${org}`);
+    const directory = page.locator('.panel').filter({ has: page.getByRole('heading', { name: 'Directory sync (SCIM)' }) });
+    await expect(directory.getByText(/Set up single sign-on first/)).toBeVisible();
+    await expect(directory.getByRole('button', { name: 'Create token' })).toBeDisabled();
+    await page.getByRole('button', { name: 'Set up single sign-on' }).click();
+    await page.getByLabel('Name on the button').fill('Company login');
+    await page.getByLabel('Issuer').fill(issuer);
+    await page.getByLabel('Client ID').fill('platform');
+    await page.getByLabel('Client secret').fill('e2e-client-secret');
+    await page.getByLabel('Email domains').fill('example.org');
+    await page.getByRole('button', { name: 'Add a rule' }).click();
+    await page.getByLabel('Group of rule 1').fill('Analysts');
+    await page.getByLabel('Team of rule 1').selectOption({ label: 'Sales' });
+    await page.getByLabel('Role of rule 1').selectOption('editor');
+    await page.getByRole('form', { name: 'Single sign-on' }).getByRole('button', { name: 'Save' }).click();
+    await expect(page.getByText('Company login', { exact: true })).toBeVisible();
+
+    await directory.getByRole('button', { name: 'Create token' }).click();
+    const token = await directory.getByLabel('The directory’s token').inputValue();
+    expect(token).toMatch(/^scim_/);
+    await expect(directory).toContainText('/scim/v2');
+    await expect(directory).toContainText('Copy it now: it is not shown again.');
+
+    // The directory, as Microsoft Entra ID calls it.
+    const scim = async (method: string, path: string, body?: unknown) => {
+      const res = await fetch(`${BASE_URL}/scim/v2${path}`, {
+        method,
+        headers: { authorization: `Bearer ${token}`, 'content-type': 'application/scim+json' },
+        ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+      });
+      return { status: res.status, json: (res.status === 204 ? null : await res.json()) as { id: string; active: boolean } };
+    };
+    const person = await scim('POST', '/Users', {
+      schemas: ['urn:ietf:params:scim:schemas:core:2.0:User'],
+      userName: 'nora@example.org',
+      name: { givenName: 'Nora', familyName: 'Vidal' },
+      emails: [{ value: 'nora@example.org', type: 'work', primary: true }],
+      active: true,
+    });
+    expect(person.status).toBe(201);
+    expect((await scim('POST', '/Groups', { displayName: 'Analysts', members: [{ value: person.json.id }] })).status).toBe(201);
+    const nora = async () =>
+      ((await (await page.request.get(`/api/admin/teams/${team}`)).json()) as { members: { email: string; role: string; sso: boolean }[] }).members.filter((m) => m.email === 'nora@example.org');
+    expect(await nora()).toMatchObject([{ role: 'editor', sso: true }]);
+    await page.reload();
+    await expect(directory).toContainText('1 active person · 0 deactivated · 1 group');
+
+    // Deactivated in the directory: out of the team at once, and in the activity log.
+    const off = await scim('PATCH', `/Users/${person.json.id}`, { schemas: ['urn:ietf:params:scim:api:messages:2.0:PatchOp'], Operations: [{ op: 'Replace', path: 'active', value: 'False' }] });
+    expect(off.json.active).toBe(false);
+    expect(await nora()).toEqual([]);
+    await page.reload();
+    await expect(directory).toContainText('0 active people · 1 deactivated · 1 group');
+    await expect(page.getByText('Person deactivated by the directory')).toBeVisible();
+    const result = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']).analyze();
+    expect(result.violations.map((v) => `${v.id} at ${v.nodes.map((n) => n.target.join(' ')).join(', ')}`)).toEqual([]);
+  } finally {
+    // The sign-in page of the tests that follow offers no provider.
+    await page.request.delete(`/api/admin/orgs/${org}/sso`, { headers: { origin: new URL(BASE_URL).origin } });
+    idp.close();
+  }
+});
+
 test('the main pages pass an accessibility check (WCAG 2.1 AA) in both themes, the dashboard with its frame', async () => {
   const team = ((await (await page.request.get('/api/me')).json()) as { active_team: string }).active_team;
   const problems: string[] = [];

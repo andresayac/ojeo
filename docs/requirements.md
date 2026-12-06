@@ -264,7 +264,7 @@ The second thing the assistant does: a person asks a question and it investigate
 | VIS-3 | Capabilities: view, create, edit and share, distributed across the viewer, editor and team lead roles. | Support | Done |
 | AUT-3 | SSO via OIDC (Microsoft 365, Google, Keycloak…) and team assignment from the identity provider. | Later | Done. Per organization, for its email domains: authorization code with PKCE, checked ID tokens, teams by the provider's groups at each sign-in, and optionally single sign-on only (installation admins keep their password) |
 | AUT-4 | SAML and two-factor authentication. | Later | Partial. Two-step sign-in with an authenticator app (TOTP) and recovery codes, which an organization can require; SAML is not supported (single sign-on is OpenID Connect) |
-| EQU-7 | Sync members from a directory. | Later | Not started |
+| EQU-7 | Sync members from a directory. | Later | Done. SCIM 2.0 (Users, Groups, PATCH, filters) with a token per organization: the directory creates and updates people within the single sign-on's domains, its groups give teams with the same rules, and deactivating someone ends their teams, sessions, tokens and deliveries at once. Guide for Entra ID and Okta: [scim.md](scim.md) |
 
 ### 5.10 Extend and connect
 
@@ -303,7 +303,7 @@ Core requirements, by step of the loop:
 | Sign-in and tokens | 2 | 0 | 0 |
 | **Core, total (61)** | **60** | **1** | **0** |
 
-Around the core: the 33 support requirements are done. Of the 38 later requirements, 33 are done (ANA-12, ANA-13, AUT-3, CMP-7, CMP-8, CMP-9, CMP-10, CON-3, CON-4, CON-6, CRE-12, CRE-14, FUE-9, FUE-12, IA-9, IA-10, MCP-2 to MCP-10, SHR-3, SHR-4, SHR-5, TAB-8, TAB-14, TAB-15, TAB-16, TAB-18), 3 are partly covered (AUT-4, CRE-15, FUE-13) and 2 are not started (EQU-7, FUE-11).
+Around the core: the 33 support requirements are done. Of the 38 later requirements, 34 are done (ANA-12, ANA-13, AUT-3, CMP-7, CMP-8, CMP-9, CMP-10, CON-3, CON-4, CON-6, CRE-12, CRE-14, EQU-7, FUE-9, FUE-12, IA-9, IA-10, MCP-2 to MCP-10, SHR-3, SHR-4, SHR-5, TAB-8, TAB-14, TAB-15, TAB-16, TAB-18), 3 are partly covered (AUT-4, CRE-15, FUE-13) and 1 is not started (FUE-11).
 
 So the loop from creating a report to delivering it is built, and a first report no longer needs a database: a file or the sample data is enough. What is left in the core is the product's name (OSS-1).
 

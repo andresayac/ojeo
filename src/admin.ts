@@ -220,11 +220,12 @@ export async function keepOneLead(tx: Db, teamId: string, userId: string) {
  * for the team, the share links they created in it, their areas there, and
  * invitations for their email to the team that are still open.
  */
-export async function removeMember(db: Db, input: { team: string; email: string }) {
+export async function removeMember(db: Db, input: { team: string; email: string; force?: boolean }) {
   const team = await findTeam(db, input.team);
   const userId = await findUserId(db, input.email);
   await db.transaction(async (tx) => {
-    await keepOneLead(tx, team.id, userId);
+    // The directory deactivating someone (force) takes them out even as the team's last lead: access ends first.
+    if (!input.force) await keepOneLead(tx, team.id, userId);
     const rows = await tx.query('DELETE FROM team_members WHERE team_id = $1 AND user_id = $2 RETURNING user_id', [team.id, userId]);
     if (!rows.length) throw new UserError(`${input.email} is not a member of "${input.team}".`, 'invalid', 'member.not_found', { p1: input.email, p2: input.team });
     await tx.query('DELETE FROM area_members WHERE user_id = $1 AND area_id IN (SELECT id FROM areas WHERE team_id = $2)', [userId, team.id]);
@@ -631,9 +632,12 @@ export async function connectionHealth(db: Db, connectionId: string) {
 
 export async function teamAdminView(db: Db, plugins: PluginRegistry, teamId: string) {
   const access = await teamAccess(db, teamId);
-  // Someone who signed in once (with a password or through single sign-on) is active.
+  // Someone who signed in once (with a password or through single sign-on) is active, and so is
+  // someone the organization's directory keeps active: they sign in with its provider, without a password.
   const members = await db.query<{ email: string; name: string; role: Role; has_password: boolean; managed_by: string | null; two_factor: boolean }>(
-    `SELECT u.email, u.name, m.role, m.managed_by, (u.password_hash IS NOT NULL OR EXISTS (SELECT 1 FROM user_identities i WHERE i.user_id = u.id)) AS has_password,
+    `SELECT u.email, u.name, m.role, m.managed_by,
+            (u.password_hash IS NOT NULL OR EXISTS (SELECT 1 FROM user_identities i WHERE i.user_id = u.id)
+              OR EXISTS (SELECT 1 FROM scim_users s WHERE s.user_id = u.id AND s.active)) AS has_password,
             u.totp_enabled_at IS NOT NULL AS two_factor
        FROM team_members m JOIN users u ON u.id = m.user_id
       WHERE m.team_id = $1 ORDER BY CASE m.role WHEN 'lead' THEN 0 WHEN 'editor' THEN 1 ELSE 2 END, u.name`,
@@ -723,8 +727,11 @@ export async function organizationAdminView(db: Db, organizationId: string) {
 }
 
 export async function listPeople(db: Db) {
-  const rows = await db.query<{ email: string; name: string; is_admin: boolean; has_password: boolean; teams: string[] | null; orgs: string[] | null }>(
-    `SELECT u.email, u.name, u.is_admin, (u.password_hash IS NOT NULL OR EXISTS (SELECT 1 FROM user_identities i WHERE i.user_id = u.id)) AS has_password,
+  const rows = await db.query<{ email: string; name: string; is_admin: boolean; has_password: boolean; deactivated: boolean; teams: string[] | null; orgs: string[] | null }>(
+    `SELECT u.email, u.name, u.is_admin,
+            (u.password_hash IS NOT NULL OR EXISTS (SELECT 1 FROM user_identities i WHERE i.user_id = u.id)
+              OR EXISTS (SELECT 1 FROM scim_users s WHERE s.user_id = u.id AND s.active)) AS has_password,
+            EXISTS (SELECT 1 FROM scim_users s WHERE s.user_id = u.id AND NOT s.active) AS deactivated,
             (SELECT array_agg(o.slug || '/' || t.slug ORDER BY o.slug, t.slug)
                FROM team_members m JOIN teams t ON t.id = m.team_id JOIN organizations o ON o.id = t.organization_id
               WHERE m.user_id = u.id) AS teams,
@@ -737,6 +744,8 @@ export async function listPeople(db: Db) {
     name: r.name,
     installation_admin: r.is_admin,
     active: r.has_password,
+    // Their organization's directory deactivated them: they do not sign in.
+    deactivated: r.deactivated,
     teams: r.teams ?? [],
     admin_of: r.orgs ?? [],
   }));

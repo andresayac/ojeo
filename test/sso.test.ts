@@ -286,6 +286,12 @@ describe('signing in with the provider', () => {
     await world.db.query("UPDATE users SET is_admin = false WHERE email = 'eva@demo.com'");
     await setMember(world.db, { team: 'other/ops', email: 'eva@demo.com', role: 'viewer' });
     expect(await refused({ sub: 'u-eva', email: 'eva@demo.com', groups: ['colombia'] })).toBe('/login?sso=sso.other_organization');
+    // Someone the organization's directory deactivated does not get in with the provider either.
+    await world.db.query(
+      "INSERT INTO scim_users (organization_id, user_id, user_name, active) SELECT o.id, u.id, u.email, false FROM organizations o, users u WHERE o.slug = 'demo' AND u.email = 'marta@demo.com'",
+    );
+    expect(await refused({ sub: 'u-marta', email: 'marta@demo.com', groups: ['sales-spain'] })).toBe('/login?sso=sso.deactivated');
+    await world.db.query('DELETE FROM scim_users');
     // The same state twice: the second time it is gone.
     const b = new Browser();
     const once = await sso({ sub: 'u-marta', email: 'marta@demo.com', groups: ['sales-spain'] }, { browser: b });

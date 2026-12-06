@@ -74,6 +74,8 @@ const ADMIN_ACTIONS: [method: string, pattern: string, action: string][] = [
   ['PUT', '/api/admin/orgs/:org/delivery-domains', 'org.delivery_domains'],
   ['PUT', '/api/admin/orgs/:org/sso', 'org.sso'],
   ['DELETE', '/api/admin/orgs/:org/sso', 'org.sso_removed'],
+  ['POST', '/api/admin/orgs/:org/scim-token', 'org.scim_token'],
+  ['DELETE', '/api/admin/orgs/:org/scim-token', 'org.scim_token_removed'],
   ['POST', '/api/admin/orgs/:org/design-systems', 'design.create'],
   ['PUT', '/api/admin/orgs/:org/design-systems/:id', 'design.update'],
   ['DELETE', '/api/admin/orgs/:org/design-systems/:id', 'design.delete'],
