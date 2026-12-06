@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Check, TriangleAlert, X } from 'lucide-react';
 import { chat, errorText, type AppAction } from '../api';
-import { relativeTime, t, type MessageKey } from '../i18n';
+import { currentLanguage, relativeTime, t, type MessageKey } from '../i18n';
 import { ErrorText, Icon } from '../ui';
 
 /** An argument's value as the person reads it. */
@@ -63,7 +63,7 @@ export function ActionCard(props: { conversation: string | null; action: AppActi
             <Icon icon={X} />
             {t('action.reject')}
           </button>
-          <span className="muted small">{t('action.expires', { when: new Date(action.expires_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) })}</span>
+          <span className="muted small">{t('action.expires', { when: new Date(action.expires_at).toLocaleTimeString(currentLanguage(), { hour: '2-digit', minute: '2-digit' }) })}</span>
         </div>
       )}
       {!pending && (
