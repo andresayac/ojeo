@@ -4,6 +4,8 @@ import userEvent from '@testing-library/user-event';
 import type { AppTool, TeamApp } from '../../web/src/api';
 import { t } from '../../web/src/i18n';
 import { Apps } from '../../web/src/pages/AdminApps';
+import { ActionCard } from '../../web/src/pages/ActionCard';
+import type { AppAction } from '../../web/src/api';
 import { EvidenceBody } from '../../web/src/pages/AnalysisAnswer';
 import { toolLabel } from '../../web/src/pages/ChatPanel';
 import { Fail, fakeServer } from './fake-server';
@@ -136,5 +138,53 @@ describe('an application’s answer in the assistant', () => {
     expect(await screen.findByText(t('ana.evidence.app', { app: 'crm', tool: 'find_customer' }))).toBeTruthy();
     expect(screen.getByText(/name = northwind/)).toBeTruthy();
     expect(screen.queryByText(t('ana.evidence.dataset', { dataset: 'northwind' }))).toBeNull();
+  });
+});
+
+describe('an action the assistant proposed', () => {
+  const action = (more: Partial<AppAction> = {}): AppAction => ({
+    id: 'a1',
+    app: 'crm',
+    tool: 'delete_customer',
+    title: 'Delete a customer',
+    args: { id: 'C-3', reason: 'inactive' },
+    status: 'pending',
+    result: null,
+    created_at: new Date().toISOString(),
+    expires_at: new Date(Date.now() + 3_600_000).toISOString(),
+    decided_at: null,
+    ...more,
+  });
+
+  it('shows what would be sent, and runs only when the person confirms it', async () => {
+    const server = fakeServer({
+      'POST /api/chat/c1/actions/a1': () => ({ action: action({ status: 'done', result: 'Deleted C-3.', decided_at: new Date().toISOString() }) }),
+    });
+    render(<ActionCard conversation="c1" action={action()} />);
+    expect(screen.getByText(t('action.asks', { app: 'crm', tool: 'Delete a customer' }))).toBeTruthy();
+    expect(screen.getByText(t('action.notRun'))).toBeTruthy();
+    expect(screen.getByText('C-3')).toBeTruthy();
+    expect(screen.getByText('inactive')).toBeTruthy();
+    const user = userEvent.setup({ delay: null });
+    await user.click(screen.getByRole('button', { name: t('action.confirm') }));
+    expect(await screen.findByText(t('action.status.done'))).toBeTruthy();
+    expect(server.to('POST /api/chat/c1/actions/a1')[0]?.body).toEqual({ decision: 'confirm' });
+    expect(screen.queryByRole('button', { name: t('action.confirm') })).toBeNull();
+    expect(screen.getByText('Deleted C-3.')).toBeTruthy();
+  });
+
+  it('is rejected, says why it failed, and offers nothing to decide in a conversation read only', async () => {
+    const server = fakeServer({ 'POST /api/chat/c1/actions/a1': () => ({ action: action({ status: 'rejected', decided_at: new Date().toISOString() }) }) });
+    const { unmount } = render(<ActionCard conversation="c1" action={action()} />);
+    const user = userEvent.setup({ delay: null });
+    await user.click(screen.getByRole('button', { name: t('action.reject') }));
+    expect(await screen.findByText(t('action.status.rejected'))).toBeTruthy();
+    expect(server.to('POST /api/chat/c1/actions/a1')[0]?.body).toEqual({ decision: 'reject' });
+    unmount();
+    render(<ActionCard conversation="c1" action={action({ status: 'failed', result: 'it did not answer within 30 s. It may still have happened: check in the application.' })} />);
+    expect(screen.getByText(t('action.status.failed'))).toBeTruthy();
+    expect(screen.getByText(/It may still have happened/)).toBeTruthy();
+    render(<ActionCard conversation="c1" action={action({ id: 'a2' })} readOnly />);
+    expect(screen.queryByRole('button', { name: t('action.confirm') })).toBeNull();
   });
 });

@@ -869,7 +869,7 @@ export interface TeamAdmin {
 /** What a lead decided about a tool of an application. */
 export type AppToolClass = 'read' | 'sensitive' | 'action' | 'blocked';
 /** What the assistant may do with it now. */
-export type AppToolStatus = 'unclassified' | 'enabled' | 'changed' | 'action' | 'blocked';
+export type AppToolStatus = 'unclassified' | 'enabled' | 'changed' | 'blocked';
 
 export interface AppTool {
   name: string;
@@ -1105,7 +1105,24 @@ export type ChatItem =
   | { kind: 'file'; turn: number; name: string; media_type: string; file_kind: 'image' | 'pdf' | 'text' }
   | { kind: 'plan'; turn: number; plan: Plan }
   | { kind: 'proposals'; turn: number; proposals: Proposal[] }
-  | ({ kind: 'change'; turn: number; undoable: boolean; undone: boolean } & ChatChange);
+  | ({ kind: 'change'; turn: number; undoable: boolean; undone: boolean } & ChatChange)
+  /** An action in one of the team's applications the assistant proposed: it runs only when the person confirms it. */
+  | { kind: 'action'; turn: number; id: string; action: AppAction };
+
+/** A call of an application's action tool, as the assistant proposed it. */
+export interface AppAction {
+  id: string;
+  app: string;
+  tool: string;
+  title: string | null;
+  args: Record<string, unknown>;
+  status: 'pending' | 'running' | 'done' | 'failed' | 'rejected' | 'expired';
+  /** What the application answered, or why it did not run. */
+  result: string | null;
+  created_at: string;
+  expires_at: string;
+  decided_at: string | null;
+}
 
 /** build: next to a dashboard. analysis: questions about the data. create: started in the creation wizard. */
 export type ConversationMode = 'build' | 'analysis' | 'create';
@@ -1232,6 +1249,7 @@ export type ChatEvent =
   | { type: 'plan'; plan: Plan }
   | { type: 'proposals'; proposals: Proposal[] }
   | ({ type: 'change' } & ChatChange)
+  | { type: 'action'; id: string; action: AppAction }
   | { type: 'usage'; used_usd: number; limit_usd: number }
   | { type: 'notice'; code: string; message: string }
   | { type: 'error'; code: string; message: string; params?: Record<string, unknown> }
@@ -1550,6 +1568,9 @@ export const chat = {
     request<UploadedFile>('POST', `/api/chat/${enc(id)}/files?name=${enc(file.name)}`, file, { headers: { 'content-type': file.type || 'application/octet-stream' } }),
   remove: (id: string) => request<{ ok: true }>('DELETE', `/api/chat/${enc(id)}`),
   undo: (id: string, turn: number, dashboard: string) => request<{ dashboard: string; version: number }>('POST', `/api/chat/${enc(id)}/undo`, { turn, dashboard }),
+  /** Confirms (runs) or rejects an action the assistant proposed. */
+  decideAction: (id: string, action: string, decision: 'confirm' | 'reject') =>
+    request<{ action: AppAction }>('POST', `/api/chat/${enc(id)}/actions/${enc(action)}`, { decision }),
   /** Sends a message; the answer arrives as events until the turn is done. */
   async send(id: string, text: string, context: ChatContext, onEvent: (e: ChatEvent) => void, signal: AbortSignal, files: string[] = []) {
     const res = await call('POST', `/api/chat/${enc(id)}/messages`, { body: { text, context, ...(files.length ? { files } : {}) }, signal });

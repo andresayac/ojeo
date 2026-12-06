@@ -6,6 +6,7 @@ import { authenticate, type Principal } from '../src/auth.js';
 import type { ModelCall } from '../src/ai/agent.js';
 import { saveAiSettings } from '../src/ai/settings.js';
 import { openAppTools } from '../src/apps/toolbox.js';
+import { decideAction } from '../src/apps/actions.js';
 import { metrics } from '../src/metrics.js';
 import { sweepRetention } from '../src/retention.js';
 import { buildWorld, PASSWORD, type World } from './helpers.js';
@@ -150,7 +151,7 @@ describe('registering an application', () => {
 });
 
 describe('what the assistant may use', () => {
-  it('offers the read and sensitive tools a lead enabled, never an action or a blocked one', async () => {
+  it('offers the read and sensitive tools a lead enabled; never a blocked one, and an action only in the chat', async () => {
     for (const [tool, cls] of [
       ['find_customer', 'read'],
       ['customer_contacts', 'sensitive'],
@@ -307,11 +308,100 @@ describe('a tool that changes', () => {
   });
 });
 
+describe('an action in another application', () => {
+  let conv = '';
+  let actionId = '';
+
+  it('is proposed in the chat to an editor or a lead, and does not run', async () => {
+    conv = (await ana.req('POST', '/api/chat', { mode: 'build' })).json.id;
+    offered.length = 0;
+    const before = fake.state.calls.length;
+    replies.push(
+      { content: [{ type: 'tool_use', id: 'toolu_act', name: 'app_crm__delete_customer', input: { id: 'C-3' } }], stop_reason: 'tool_use' },
+      { content: [{ type: 'text', text: 'I proposed deleting Fabrikam: confirm it to go ahead.' }], stop_reason: 'end_turn' },
+    );
+    const streamed = (await ana.req('POST', `/api/chat/${conv}/messages`, { text: 'Delete the inactive customer Fabrikam', context: {} })).text;
+    expect(offered[0]).toContain('app_crm__delete_customer');
+    expect(streamed).toContain('event: action');
+    // The application was not called.
+    expect(fake.state.calls.length).toBe(before);
+    expect(JSON.stringify(sent.at(-1))).toContain('has NOT run');
+    const items = (await ana.req('GET', `/api/chat/${conv}`)).json.items as { kind: string; id?: string; action?: { id: string; status: string; args: unknown; app: string; tool: string } }[];
+    const at = items.findIndex((i) => i.kind === 'action');
+    expect(items[at - 1]).toMatchObject({ kind: 'tool', id: 'toolu_act' });
+    expect(items[at]!.action).toMatchObject({ status: 'pending', app: 'crm', tool: 'delete_customer', args: { id: 'C-3' } });
+    actionId = items[at]!.action!.id;
+    // Never in an analysis, and never to a viewer.
+    const analysis = await newConversation();
+    replies.push({ content: [{ type: 'text', text: 'Nothing to do.' }], stop_reason: 'end_turn' });
+    await ana.req('POST', `/api/chat/${analysis}/messages`, { text: 'Hi', context: {} });
+    expect(offered.at(-1)).not.toContain('app_crm__delete_customer');
+    const his = (await luis.req('POST', '/api/chat', { mode: 'build' })).json.id;
+    replies.push({ content: [{ type: 'text', text: 'Nothing to do.' }], stop_reason: 'end_turn' });
+    await luis.req('POST', `/api/chat/${his}/messages`, { text: 'Hi', context: {} });
+    expect(offered.at(-1)).toContain('app_crm__open_tickets');
+    expect(offered.at(-1)).not.toContain('app_crm__delete_customer');
+  });
+
+  it('runs once when the person confirms it, with the arguments shown, and the assistant hears how it went', async () => {
+    const luisWho = (await authenticate(world.db, world.tokens.luisSpain))!;
+    await expect(decideAction(world.services, luisWho, { conversationId: conv, actionId, confirm: true })).rejects.toMatchObject({ code: 'app.action_viewer' });
+    expect((await luis.req('POST', `/api/chat/${conv}/actions/${actionId}`, { decision: 'confirm' })).json.code).toBe('chat.not_found');
+    const done = (await ana.req('POST', `/api/chat/${conv}/actions/${actionId}`, { decision: 'confirm' })).json.action;
+    expect(done).toMatchObject({ status: 'done', result: 'Deleted C-3.' });
+    expect(fake.state.calls.filter((c) => c.tool === 'delete_customer')).toEqual([{ tool: 'delete_customer', args: { id: 'C-3' } }]);
+    expect((await ana.req('POST', `/api/chat/${conv}/actions/${actionId}`, { decision: 'confirm' })).json.code).toBe('app.action_decided');
+    const [call] = await world.db.query<{ outcome: string; args: unknown }>("SELECT outcome, args FROM app_calls WHERE tool = 'delete_customer'");
+    expect(call).toEqual({ outcome: 'ok', args: { id: 'C-3' } });
+    const [entry] = await world.db.query<{ target: string; details: Record<string, unknown> }>("SELECT target, details FROM audit_log WHERE action = 'app.action'");
+    expect(entry).toMatchObject({ target: 'crm / delete_customer', details: { decision: 'confirmed', outcome: 'done', args: { id: 'C-3' } } });
+    // The next message carries the outcome, marked as the application's data.
+    replies.push({ content: [{ type: 'text', text: 'Fabrikam is deleted.' }], stop_reason: 'end_turn' });
+    await ana.req('POST', `/api/chat/${conv}/messages`, { text: 'Done?', context: {} });
+    const told = JSON.stringify(sent.at(-1));
+    expect(told).toContain('The person confirmed your call of app_crm__delete_customer');
+    expect(told).toContain('<app_data>\\nDeleted C-3.\\n</app_data>');
+    const item = (await ana.req('GET', `/api/chat/${conv}`)).json.items.find((i: { kind: string }) => i.kind === 'action');
+    expect(item.action.status).toBe('done');
+  });
+
+  it('does not run when rejected, after an hour, or when the tool changed since', async () => {
+    const box = await openAppTools(world.services, anaWho, { conversationId: conv, turn: 3, sensitive: true, actions: true });
+    const propose = async (id: string) => (await box.call('app_crm__delete_customer', { id }, undefined, `toolu_${id}`)).action!.id;
+    const calls = () => fake.state.calls.filter((c) => c.tool === 'delete_customer').length;
+    const before = calls();
+
+    const rejected = await propose('C-2');
+    expect((await ana.req('POST', `/api/chat/${conv}/actions/${rejected}`, { decision: 'reject' })).json.action.status).toBe('rejected');
+    expect((await world.db.query<{ pending_note: string }>('SELECT pending_note FROM conversations WHERE id = $1', [conv]))[0]!.pending_note).toContain('The person rejected your call');
+
+    const late = await propose('C-1');
+    await world.db.query("UPDATE app_actions SET created_at = now() - interval '2 hours' WHERE id = $1", [late]);
+    expect((await ana.req('POST', `/api/chat/${conv}/actions/${late}`, { decision: 'confirm' })).json.code).toBe('app.action_expired');
+
+    const changed = await propose('C-1');
+    fake.state.changedAction = true;
+    const failed = (await ana.req('POST', `/api/chat/${conv}/actions/${changed}`, { decision: 'confirm' })).json.action;
+    expect(failed).toMatchObject({ status: 'failed', result: expect.stringContaining('describes the tool differently') });
+    expect((await toolsOf()).find((t) => t.name === 'delete_customer')!.status).toBe('changed');
+    // Proposed before a lead approved the new version: it stays off.
+    fake.state.changedAction = false;
+    await classify('delete_customer', 'action');
+    const stale = await propose('C-1');
+    await world.db.query("UPDATE app_actions SET tool_hash = 'an older version' WHERE id = $1", [stale]);
+    expect((await ana.req('POST', `/api/chat/${conv}/actions/${stale}`, { decision: 'confirm' })).json.action).toMatchObject({ status: 'failed', result: expect.stringContaining('changed or is no longer enabled') });
+    await box.close();
+    expect(calls()).toBe(before);
+    expect((await ana.req('POST', `/api/chat/${conv}/actions/${rejected}`, { decision: 'maybe' })).json.code).toBe('app.bad_decision');
+  });
+});
+
 describe('in an analysis', () => {
   it('the assistant reads an application, and its answer cites what came back', async () => {
     await classify('find_customer', 'read');
     const conv = await newConversation();
     offered.length = 0;
+    const from = sent.length;
     replies.push(
       { content: [{ type: 'tool_use', id: 'toolu_app', name: 'app_crm__find_customer', input: { name: 'northwind' } }], stop_reason: 'tool_use' },
       {
@@ -338,7 +428,7 @@ describe('in an analysis', () => {
     expect(offered[0]!.indexOf('app_crm__find_customer')).toBeLessThan(offered[0]!.indexOf('submit_analysis'));
     const evidence = (await ana.req('GET', `/api/chat/${conv}/evidence/E1`)).json;
     expect(evidence).toMatchObject({ tool: 'app_crm__find_customer', input: { name: 'northwind' }, rows: [['C-1', 'Northwind', 'Pro', 1200, true]] });
-    const result = JSON.stringify(sent[1]);
+    const result = JSON.stringify(sent[from + 1]);
     expect(result).toContain('Evidence E1: cite it as E1.');
     const read = (await ana.req('GET', `/api/chat/${conv}`)).json;
     expect(read.items.find((i: { kind: string }) => i.kind === 'analysis').answer.findings[0].evidence).toEqual(['E1']);

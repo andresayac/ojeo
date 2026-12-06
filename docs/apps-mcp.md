@@ -1,6 +1,6 @@
 # The team's other applications (MCP)
 
-The assistant can read other applications a team uses, such as a CRM, a ticketing tool or a billing system, through their MCP servers. A team lead connects each application and decides which of its tools the assistant may use. The assistant only reads: tools that change something are not run.
+The assistant can use other applications a team uses, such as a CRM, a ticketing tool or a billing system, through their MCP servers. A team lead connects each application and decides which of its tools the assistant may use. It reads with them freely; a tool that changes something only runs when the person who asked confirms that call, seeing exactly what will be sent.
 
 ## Connecting an application
 
@@ -14,7 +14,7 @@ In **Administration › (team) › Applications**, a team lead clicks **Add an a
 
 The platform connects before it saves anything, and says why when it cannot: the server did not answer in time, could not be reached, refused the key, or does not answer as an MCP server does. It then reads the tools the server offers (up to 200).
 
-Give the application a key that can only read, and only what the team needs. Whatever the key reaches, the assistant may ask for through the tools a lead enables.
+Give the application a key that reaches only what the team needs, and one that can only read unless the team wants actions. Whatever the key reaches, the assistant may ask for through the tools a lead enables.
 
 The platform's server makes the calls, so it reaches whatever its network reaches, as with database connections. A redirect to another site is not followed, so the key never leaves for another address. An installation that wants to limit where applications may be should do so in its network (outbound rules).
 
@@ -26,7 +26,7 @@ The assistant uses no tool until a lead decides about it. For each tool, choose:
 |---|---|
 | **Read** | The assistant may use it. What it returns can be cited as evidence. |
 | **Sensitive** | It returns personal data or secrets. The assistant may use it, with the rules below. |
-| **Action** | It changes something (creates, sends, deletes). It is not run: the assistant only reads. |
+| **Action** | It changes something (creates, sends, deletes). In the chat, the assistant proposes each call and the person confirms it before it runs (see [Actions](#actions)). |
 | **Blocked** | Never offered. |
 
 What the server says about a tool (its `readOnlyHint` and `destructiveHint` annotations) shows as a suggestion, and nothing more: a server can describe a tool wrongly.
@@ -48,6 +48,22 @@ The analysis assistant and the chat offer the enabled tools; the creation wizard
 - **An application that does not answer.** If a call takes longer than the time limit, or the server cannot be reached, the assistant is told so and goes on without it, saying in its answer what it could not verify. The application is then not asked again for 30 seconds, so a question does not wait for it again and again.
 - **Size.** Answers are cut at 50,000 characters, before the end mark.
 
+### Actions
+
+A tool decided as **Action** never runs when the assistant calls it. Instead:
+
+1. The chat shows the call as a card: the application, the tool and every argument exactly as it would be sent, with **Confirm and run** and **Reject**. The assistant is told the call has not run and says what it would do.
+2. **Confirm and run** runs it once, with those arguments and nothing else. The card then says how it went and shows what the application answered; **Reject** drops it. A call waits for an hour; after that it can no longer be confirmed, and the person asks again.
+3. The assistant learns the outcome with the person's next message, marked as the application's data like any answer.
+
+The rules:
+
+- Only in the chat (next to a dashboard or on its own), for editors and team leads. Never in an analysis, a scheduled question or the creation wizard, and never for viewers.
+- Only the person whose conversation it is can confirm it.
+- It runs only as the version of the tool a lead enabled, and the one it was proposed with: if the server describes the tool differently by then, it does not run and the tool waits for a lead.
+- The limits count proposals per question and runs per day. A call that took longer than the time limit may still have happened in the application, and the card says so.
+- Every confirmation and rejection goes to the activity log with the arguments, besides the log of calls.
+
 ### Sensitive tools
 
 - They are not offered in questions that run on a schedule (nobody is there, and the answer goes by email), nor in an investigation shared with the team.
@@ -58,7 +74,7 @@ The analysis assistant and the chat offer the enabled tools; the creation wizard
 ## What is recorded
 
 - **Calls.** Every call is logged: when, the application and tool, for whom, from which conversation, how it went (answered, error, too slow, not answering, not run), how long it took and how much came back, and its arguments (except for sensitive tools). The latest 50 are listed on the **Applications** tab, with each tool's calls and failures in the last 24 hours. Calls are kept as long as the organization keeps its query log.
-- **Activity log.** Adding, changing and deleting an application, reading its tools again and every decision about a tool, with what was sent (the key hidden).
+- **Activity log.** Adding, changing and deleting an application, reading its tools again and every decision about a tool, with what was sent (the key hidden); and every action confirmed or rejected, with its arguments and how it went.
 - **Metrics.** `platform_app_calls_total` counts calls by outcome.
 
 ## An application without an MCP server
@@ -68,7 +84,6 @@ The analysis assistant and the chat offer the enabled tools; the creation wizard
 
 ## Not yet
 
-- Running action tools, each one confirmed by the person first.
 - Loading only the tools a question needs, when an application offers many.
 - Signing in to the application as each person (OAuth), so each sees only what they may see there. Today every member of the team reads through the team's key, whatever their area.
 - Tiles on a dashboard that show what a tool returns, live.

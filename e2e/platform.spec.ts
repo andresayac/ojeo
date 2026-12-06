@@ -513,6 +513,36 @@ test('a team lead connects another application and decides which of its tools th
     await expect(row.getByText('Enabled', { exact: true })).toBeVisible();
     await expect(page.getByText('Tools to decide about: 4')).toBeVisible();
     await expect(page.getByRole('link', { name: /Applications/ })).toContainText('4');
+
+    // An action: the assistant proposes it in the chat, and it runs only when the person confirms it.
+    const del = tools.getByRole('row').filter({ hasText: 'delete_customer' });
+    await del.getByRole('combobox', { name: 'Decision about delete_customer' }).selectOption('action');
+    await del.getByRole('button', { name: /Save delete_customer/ }).click();
+    await expect(del.getByText('Enabled, with confirmation')).toBeVisible();
+    await page.goto(`/d/${DASHBOARD}`);
+    await page.getByRole('button', { name: 'Assistant' }).click();
+    await page.getByPlaceholder('Ask for a change or a figure…').fill(`Please ${SCRIPTED.actionWords}`);
+    await page.getByRole('button', { name: 'Send' }).click();
+    const card = page.getByRole('region', { name: 'crm: delete_customer' });
+    await expect(card.getByText('The assistant wants to do this in crm: Delete a customer')).toBeVisible();
+    await expect(card.getByText('C-3')).toBeVisible();
+    await expect(page.getByText(SCRIPTED.answer).last()).toBeVisible();
+    expect(fake.state.calls.some((c) => c.tool === 'delete_customer')).toBe(false);
+    for (const theme of ['light', 'dark'] as const) {
+      await page.emulateMedia({ colorScheme: theme });
+      // Colors fade into the other theme: measured once they settle.
+      await page.evaluate(async () => {
+        const doc = (globalThis as unknown as { document: { getAnimations(): { finished: Promise<unknown> }[] } }).document;
+        await Promise.all(doc.getAnimations().map((a) => a.finished));
+      });
+      const result = await new AxeBuilder({ page }).include('.chat-action').withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']).analyze();
+      expect(result.violations.map((v) => `${theme}: ${v.id} at ${v.nodes.map((n) => `${n.target.join(' ')} (${n.failureSummary ?? ''})`).join('; ')}`)).toEqual([]);
+    }
+    await page.emulateMedia({ colorScheme: null });
+    await card.getByRole('button', { name: 'Confirm and run' }).click();
+    await expect(card.getByText('Done: you confirmed it and it ran.')).toBeVisible();
+    expect(fake.state.calls.filter((c) => c.tool === 'delete_customer')).toEqual([{ tool: 'delete_customer', args: { id: 'C-3' } }]);
+    await page.getByRole('button', { name: 'Assistant' }).click();
   } finally {
     await fake.close();
   }

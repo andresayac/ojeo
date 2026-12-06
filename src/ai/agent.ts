@@ -65,6 +65,7 @@ import {
 } from './create.js';
 import type { FileRef } from './conversations.js';
 import { NO_APPS, openAppTools, type AppTools } from '../apps/toolbox.js';
+import type { ActionView } from '../apps/calls.js';
 
 /**
  * The assistant's loop: send the conversation to Claude, stream the answer to
@@ -156,6 +157,8 @@ export type ChatEvent =
   | { type: 'plan'; plan: PlanView }
   | { type: 'proposals'; proposals: Proposals }
   | { type: 'change'; dashboard: string; title: string; from: number; to: number; blocks: BlockChanges }
+  /** An action in one of the team's applications, waiting for the person to confirm or reject it. */
+  | { type: 'action'; id: string; action: ActionView }
   | { type: 'usage'; used_usd: number; limit_usd: number }
   | { type: 'notice'; code: NoticeCode; message: string }
   /** params: the values in the message, for the web app's translation (as in the API's errors). */
@@ -284,6 +287,8 @@ export interface ToolOutput {
   images?: { data: string; mediaType: string }[];
   /** What an analysis's answer can cite (a tool of the team's applications). */
   evidence?: EvidenceData | undefined;
+  /** An action of one of the team's applications, proposed to the person. */
+  action?: ActionView | undefined;
 }
 
 export interface ToolBox {
@@ -670,7 +675,13 @@ export async function runTurn(deps: TurnDeps, input: TurnInput, emit: (e: ChatEv
   let apps: AppTools = NO_APPS;
   if (!creating) {
     try {
-      apps = await (deps.appTools ?? openAppTools)(services, who, { conversationId: conv.id, sensitive: !input.unattended && conv.shared_at === null });
+      apps = await (deps.appTools ?? openAppTools)(services, who, {
+        conversationId: conv.id,
+        turn,
+        sensitive: !input.unattended && conv.shared_at === null,
+        // Changes in another application only from the chat, proposed to an editor or a lead who is there.
+        actions: !analysis && !input.unattended && who.role !== 'viewer',
+      });
     } catch (err) {
       console.error('[apps] could not open the applications’ tools', err);
     }
@@ -938,7 +949,7 @@ export async function runTurn(deps: TurnDeps, input: TurnInput, emit: (e: ChatEv
     if (use.name === SUBMIT_ANALYSIS) return submit(use.input);
     if (apps.has(use.name)) {
       try {
-        return await apps.call(use.name, use.input, signal);
+        return await apps.call(use.name, use.input, signal, use.id);
       } catch (err) {
         return { text: `The tool failed: ${err instanceof Error ? err.message : String(err)}`, isError: true };
       }
@@ -994,6 +1005,7 @@ export async function runTurn(deps: TurnDeps, input: TurnInput, emit: (e: ChatEv
       out = { text: `Evidence ${evidence}: cite it as ${evidence}.\n${out.text}`, isError: false };
     }
     emit({ type: 'tool_done', id: use.id, ok: !out.isError, ...(evidence ? { evidence } : {}), ...(pictures.length ? { images: pictures } : {}) });
+    if (out.action) emit({ type: 'action', id: use.id, action: out.action });
     if (!out.isError && DASHBOARD_TOOLS.has(use.name)) {
       const saved = await noteChange(out.text);
       if (saved) {

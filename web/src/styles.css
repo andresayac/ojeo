@@ -473,6 +473,16 @@ svg.lucide.chat-mark { width: 14px; height: 14px; }
 @media (prefers-reduced-motion: reduce) { .chat-dot.running { animation: none; } }
 .chat-change { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; font-size: 13px; border: 1px solid color-mix(in srgb, var(--ai) 35%, var(--line)); background: color-mix(in srgb, var(--ai-soft) 55%, var(--surface)); border-radius: var(--radius-lg); }
 .chat-change.undone { border-color: var(--line); background: var(--sunken); color: var(--muted); }
+.chat-action { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; font-size: 13px; border: 1px solid var(--line); background: var(--surface); border-radius: var(--radius-lg); }
+.chat-action.status-pending { border-color: color-mix(in srgb, var(--warn) 45%, var(--line)); }
+.chat-action-head { align-items: center; gap: 6px; }
+.chat-action-head > svg.lucide { color: var(--warn); flex: none; }
+.chat-action-args { display: grid; gap: 2px; margin: 0; }
+.chat-action-args > div { display: flex; gap: 8px; min-width: 0; }
+.chat-action-args dt { color: var(--muted); flex: none; }
+.chat-action-args dd { margin: 0; overflow-wrap: anywhere; font-family: var(--mono); }
+.chat-action-result { max-height: 200px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; margin: 4px 0 0; }
+.chat-action-done { color: var(--good); font-weight: 500; }
 .chat-change-blocks { display: flex; flex-wrap: wrap; gap: 4px; }
 .block-chip { font-size: 12px; padding: 1px 8px; border-radius: var(--radius-sm); background: var(--surface); border: 1px solid var(--line); }
 .block-chip.added { color: var(--good); border-color: color-mix(in srgb, var(--good) 40%, var(--line)); }

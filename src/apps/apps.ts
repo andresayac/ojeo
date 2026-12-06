@@ -9,7 +9,8 @@ import { AppError, openApp, type AppEndpoint, type ListedTool } from './client.j
  * application's MCP server, the platform reads the tools it offers, and the
  * lead decides about each one: read (the assistant may use it), sensitive (it
  * may, but what it returns stays in the conversation), action (it changes
- * something: not run yet) or blocked. What the server declares is only a
+ * something: the assistant proposes each call and the person confirms it) or
+ * blocked. What the server declares is only a
  * suggestion, and a tool nobody decided about is not used. A decision holds
  * for the version of the tool it was made on.
  */
@@ -17,7 +18,7 @@ import { AppError, openApp, type AppEndpoint, type ListedTool } from './client.j
 export const TOOL_CLASSES = ['read', 'sensitive', 'action', 'blocked'] as const;
 export type ToolClass = (typeof TOOL_CLASSES)[number];
 /** What the assistant may do with a tool now. */
-export type ToolStatus = 'unclassified' | 'enabled' | 'changed' | 'action' | 'blocked';
+export type ToolStatus = 'unclassified' | 'enabled' | 'changed' | 'blocked';
 
 /** An application's name: short, as it goes into the names of its tools (app_<name>__<tool>). */
 const NAME = /^[a-z][a-z0-9_]{0,23}$/;
@@ -68,7 +69,7 @@ export function suggestion(annotations: Record<string, unknown> | null): ToolCla
 export function statusOf(t: Pick<AppToolRow, 'class' | 'hash' | 'approved_hash'>): ToolStatus {
   if (!t.class) return 'unclassified';
   if (t.approved_hash !== t.hash) return 'changed';
-  return t.class === 'read' || t.class === 'sensitive' ? 'enabled' : t.class;
+  return t.class === 'blocked' ? 'blocked' : 'enabled';
 }
 
 /** An application's address: http or https, with no user or password in it (they go in the header). */

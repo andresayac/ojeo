@@ -79,14 +79,21 @@ const scriptedModel: ModelCall = async (params, on) => {
   const asked = params.messages.filter((m) => m.role === 'user' && Array.isArray(m.content) && m.content.some((b) => b.type === 'text')).at(-1);
   const words = Array.isArray(asked?.content) ? asked.content.map((b) => (b.type === 'text' ? b.text : '')).join(' ').toLowerCase() : '';
   const looking = words.includes(SCRIPTED.lookWords);
+  // An action of the team's CRM, when a lead enabled it: proposed to the person, who confirms it.
+  const action = words.includes(SCRIPTED.actionWords) ? params.tools?.find((t) => 'name' in t && t.name.endsWith('__delete_customer')) : undefined;
   const content: BetaContentBlock[] = answered
     ? [{ type: 'text', text: SCRIPTED.answer, citations: null }]
-    : [
+    : action && 'name' in action
+      ? [
+          { type: 'text', text: SCRIPTED.propose, citations: null },
+          { type: 'tool_use', id: `toolu_e2e_${Date.now()}`, name: action.name, input: { id: 'C-3' } },
+        ]
+      : [
         { type: 'text', text: looking ? SCRIPTED.look : SCRIPTED.first, citations: null },
         looking
           ? { type: 'tool_use', id: `toolu_e2e_${Date.now()}`, name: 'view_dashboard', input: { name: SAMPLE_DASHBOARD } }
           : { type: 'tool_use', id: `toolu_e2e_${Date.now()}`, name: 'get_dashboard', input: { name: SAMPLE_DASHBOARD, version: 'draft' } },
-      ];
+        ];
   for (const block of content) {
     if (block.type === 'text') {
       on.onBlock('text', {});

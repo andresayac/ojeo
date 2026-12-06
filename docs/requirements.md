@@ -277,12 +277,12 @@ The second thing the assistant does: a person asks a question and it investigate
 | CMP-10 | Community plugin gallery. | Later | Not started |
 | MCP-2 | **The platform as an MCP client**: each team registers the MCP servers of its applications. | Later | Done: remote servers over Streamable HTTP, with a header key kept encrypted. See docs/apps-mcp.md |
 | MCP-3 | The team lead classifies each tool: read, sensitive (can expose secrets or personal data) or action (changes something). What the server declares is only a suggestion. An unclassified tool is not used. | Later | Done, with blocked as a fourth choice |
-| MCP-4 | By default only read tools are enabled. Action tools stay blocked. | Later | Done: read and sensitive tools are used; action tools are never run |
+| MCP-4 | By default only read tools are enabled. Action tools stay blocked. | Later | Done: no tool is used until a lead decides; action tools run only when the person confirms each call (MCP-9) |
 | MCP-5 | Per-tool limits and a log of every call. | Later | Done: calls per question and per day; every call logged |
 | MCP-6 | What a tool returns is treated as data, never as instructions. | Later | Done |
 | MCP-7 | If a server does not respond, the AI says so, states what it could not verify and continues. | Later | Done |
 | MCP-8 | With many tools, the AI loads only the ones it needs. | Later | Not started |
-| MCP-9 | New approval if a server's tools change; action tools with human confirmation. | Later | Partial: a changed tool is off until a lead approves it again. Action tools are not run yet |
+| MCP-9 | New approval if a server's tools change; action tools with human confirmation. | Later | Done: a changed tool is off until a lead approves it again; in the chat, an action runs only when the person confirms the call with its exact arguments, once and within the hour |
 | MCP-10 | Per-user authentication against the application; live tiles from a tool. | Later | Not started |
 
 ---

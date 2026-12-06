@@ -15,6 +15,8 @@ export interface FakeAppState {
   key: string;
   /** find_customer describes itself differently: a new version. */
   changed: boolean;
+  /** delete_customer describes itself differently. */
+  changedAction: boolean;
   /** How long slow_report takes. */
   slowMs: number;
   calls: { tool: string; args: unknown }[];
@@ -64,7 +66,7 @@ function build(state: FakeAppState): McpServer {
     'delete_customer',
     {
       title: 'Delete a customer',
-      description: 'Deletes a customer and everything about it.',
+      description: state.changedAction ? 'Deletes a customer, everything about it and its invoices.' : 'Deletes a customer and everything about it.',
       inputSchema: z.object({ id: z.string() }),
       annotations: { readOnlyHint: false, destructiveHint: true },
     },
@@ -101,7 +103,7 @@ function build(state: FakeAppState): McpServer {
 }
 
 export async function startFakeApp(port = 0): Promise<{ url: string; state: FakeAppState; close: () => Promise<void> }> {
-  const state: FakeAppState = { key: 'test-key', changed: false, slowMs: 2_500, calls: [] };
+  const state: FakeAppState = { key: 'test-key', changed: false, changedAction: false, slowMs: 2_500, calls: [] };
   const handler = createMcpHandler(() => build(state), { onerror: () => undefined });
   const app = new Hono();
   app.all('/mcp', async (c) => {

@@ -10,6 +10,8 @@ import { planView, PlanSchema, ProposalsSchema, SUBMIT_PLAN, SUBMIT_PROPOSALS, t
 import { conversationFilesFull, MAX_CONVERSATION_FILE_CHARS, SENT_CHARS_SQL, sentChars, type FileKind, type ReadFile } from '../files.js';
 import type { DashboardDoc } from '../dashboards/validate.js';
 import { SELECTION_HEADER } from './prompt.js';
+import { actionsOf } from '../apps/actions.js';
+import type { ActionView } from '../apps/calls.js';
 
 /**
  * Conversations with the web app's assistant. Each belongs to one person in
@@ -109,7 +111,9 @@ export type ChatItem =
   | { kind: 'file'; turn: number; name: string; media_type: string; file_kind: FileKind }
   | { kind: 'plan'; turn: number; plan: PlanView }
   | { kind: 'proposals'; turn: number; proposals: Proposals }
-  | ({ kind: 'change'; turn: number } & TurnChange);
+  | ({ kind: 'change'; turn: number } & TurnChange)
+  /** An action in one of the team's applications the assistant proposed, beside its call. */
+  | { kind: 'action'; turn: number; id: string; action: ActionView };
 
 /** How a message refers to a file it carries; the file itself is stored once, apart. */
 export interface FileRef {
@@ -637,6 +641,7 @@ export class Conversations {
     const delivered = new Map<string, ChatItem>();
     const files = rows.some((r) => r.content.includes('"platform_file"')) ? await this.files(id) : new Map<string, never>();
     const changes = await this.changes(id);
+    const actions = await actionsOf(this.#db, id);
     let shownTurn = 0;
     const flushChanges = (upTo: number) => {
       for (const c of changes) {
@@ -707,6 +712,8 @@ export class Conversations {
           const tool: Extract<ChatItem, { kind: 'tool' }> = { kind: 'tool', turn: r.turn, id: b.id, name: b.name, ok: null };
           tools.set(b.id, tool);
           items.push(tool);
+          const action = actions.get(b.id);
+          if (action) items.push({ kind: 'action', turn: r.turn, id: b.id, action });
         }
       }
     }

@@ -171,7 +171,9 @@ function AppCard({ team, app, reload, setNotice }: { team: string; app: TeamApp;
 function StatusTag({ tool }: { tool: AppTool }) {
   if (tool.status === 'unclassified') return <WarnTag>{t('apps.status.unclassified')}</WarnTag>;
   if (tool.status === 'changed') return <WarnTag>{t('apps.status.changed')}</WarnTag>;
-  if (tool.status === 'enabled') return <span className="tag good">{t(tool.class === 'sensitive' ? 'apps.status.sensitive' : 'apps.status.enabled')}</span>;
+  if (tool.status === 'enabled') {
+    return <span className="tag good">{t(tool.class === 'sensitive' ? 'apps.status.sensitive' : tool.class === 'action' ? 'apps.status.actionEnabled' : 'apps.status.enabled')}</span>;
+  }
   return <span className="tag">{t(`apps.status.${tool.status}` as MessageKey)}</span>;
 }
 

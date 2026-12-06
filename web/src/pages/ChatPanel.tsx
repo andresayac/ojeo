@@ -2,6 +2,7 @@ import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRe
 import { chat, errorText, type AiUsage, type ChatChange, type ChatContext, type ChatEvent, type ChatItem, type Conversation, type ConversationMode, type SharedInvestigation } from '../api';
 import { AnalysisAnswer, appToolOf, EvidenceBody, EvidenceChip, EvidenceDialog } from './AnalysisAnswer';
 import { PlanCard, ProposalList } from './PlanCard';
+import { ActionCard } from './ActionCard';
 import { InvestigationsPanel } from './InvestigationsPanel';
 import { currentLanguage, plural, relativeTime, t, translateError, type MessageKey } from '../i18n';
 import { CrossPicker } from './CrossPicker';
@@ -404,6 +405,8 @@ const ChatLog = memo(function ChatLog(props: LogProps) {
             return <PlanCard key={i} plan={item.plan} compact />;
           case 'proposals':
             return <ProposalList key={i} proposals={item.proposals} />;
+          case 'action':
+            return <ActionCard key={`${i}:${item.action.status}`} conversation={conv} action={item.action} readOnly={props.readOnly} />;
           case 'progress':
           case 'tool':
             return null;
@@ -663,6 +666,10 @@ export function ChatPanel(props: ChatPanelProps) {
       case 'proposals':
         newBlock.current = true;
         setItems((prev) => [...prev, { kind: 'proposals', turn: now, proposals: e.proposals }]);
+        return;
+      case 'action':
+        newBlock.current = true;
+        setItems((prev) => [...prev, { kind: 'action', turn: now, id: e.id, action: e.action }]);
         return;
       case 'change': {
         const { type: _type, ...change } = e;

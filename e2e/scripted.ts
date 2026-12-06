@@ -12,4 +12,8 @@ export const SCRIPTED = {
   conclusion: 'Scripted analysis: sales held steady.',
   /** When the question runs on a schedule with a condition: why it holds. */
   holds: 'Scripted alert: returns are above the threshold.',
+  /** A message with these words makes it propose deleting a customer in the team's CRM, when it may. */
+  actionWords: 'delete the inactive customer',
+  /** Said as it proposes it. */
+  propose: 'I can delete Fabrikam (C-3) in the CRM: confirm it below.',
 };

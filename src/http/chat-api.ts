@@ -20,6 +20,7 @@ import { MAX_FILES_PER_MESSAGE, readUpload } from '../files.js';
 import { cleanLook, DATE_PRESETS, isIsoDate, todayIn } from '../shared/template.js';
 import { teamRegion, Workspace } from '../workspace.js';
 import { claimTurn, isTurnRunning, type RunningTurn } from '../turns.js';
+import { decideAction } from '../apps/actions.js';
 
 /**
  * The assistant next to the dashboard. A turn streams to the browser as
@@ -444,6 +445,25 @@ export function chatRoutes(app: ApiApp, services: McpServices, options: ChatApiO
       if (await isTurnRunning(db, conv.id)) throw new UserError('Wait until the assistant finishes, or stop it first.', 'invalid', 'chat.busy');
       await conversations.remove(conv.id);
       return c.json({ ok: true });
+    } catch (err) {
+      return fail(c, err);
+    }
+  });
+
+  /**
+   * The person confirms or rejects an action in another application the
+   * assistant proposed in their conversation: confirming runs it, once, with
+   * the arguments shown.
+   */
+  app.post('/api/chat/:id/actions/:action', async (c) => {
+    const ctx = withTeam(c);
+    if (ctx instanceof Response) return ctx;
+    try {
+      const conv = await new Conversations(db, ctx.who).get(c.req.param('id'));
+      const decision = (await body(c))['decision'];
+      if (decision !== 'confirm' && decision !== 'reject') throw new UserError('decision must be "confirm" or "reject".', 'invalid', 'app.bad_decision');
+      const action = await decideAction(services, ctx.who, { conversationId: conv.id, actionId: c.req.param('action'), confirm: decision === 'confirm' });
+      return c.json({ action });
     } catch (err) {
       return fail(c, err);
     }
