@@ -80,6 +80,7 @@ const ADMIN_ACTIONS: [method: string, pattern: string, action: string][] = [
   ['PUT', '/api/admin/teams/:org/:team/design-system', 'team.design_system'],
   ['POST', '/api/admin/teams/:org/:team/components/:tag/:version/review', 'component.review'],
   ['DELETE', '/api/admin/teams/:org/:team/components/:tag', 'component.delete'],
+  ['POST', '/api/admin/teams/:org/:team/pages/:bundle/allow', 'page.allow'],
   ['DELETE', '/api/admin/orgs/:org/ai', 'ai.key_removed'],
   ['PUT', '/api/admin/orgs/:org/teams/:team/ai', 'ai.team_limit'],
   ['POST', '/api/admin/teams/:org/:team/invitations', 'invitation.create'],

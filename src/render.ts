@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { Hono } from 'hono';
 import type { Browser, BrowserContext, Page } from 'playwright-core';
 import { staticRoutes } from './http/static.js';
+import { BRIDGE_FILE, PAGE_BRIDGE, pageFileType, withBridge } from './pages.js';
 import type { PluginRegistry } from './plugins.js';
 
 /**
@@ -37,6 +38,12 @@ export interface DrawnPage {
   design?: unknown;
   /** The script of the team's own components the page uses (a bundle of their code); left out: none. */
   components?: string | null | undefined;
+  /**
+   * A page made outside the platform, drawn instead of html: its files and the
+   * one opened first. It is drawn closed, as on the web before a lead allows
+   * it: its own files only.
+   */
+  page?: { entry: string; files: { path: string; content: Buffer }[] } | null | undefined;
 }
 
 export interface PdfPage extends DrawnPage {
@@ -100,6 +107,8 @@ const OWN_SRC = '/api/components/own/draft.js';
 const RENDER_TIMEOUT = 60_000;
 const IDLE_MS = 60_000;
 const AT_ONCE = 2;
+/** After a page made outside the platform says it has its data, the time its own code gets to draw. */
+const PAGE_SETTLE_MS = 800;
 const RECHECK_MS = 10 * 60_000;
 
 /** Sheets are landscape, which suits dashboards: widths in millimetres. */
@@ -206,20 +215,27 @@ function draw(payload: Record<string, unknown>) {
   window.postMessage({ type: 'render', ...payload }, '*');
 }
 
+/** Gives a page made outside the platform its data, as the web app does. */
+function givePage(state: Record<string, unknown>) {
+  window.__ptDrawn = null;
+  window.postMessage({ type: 'pt-page', state }, '*');
+}
+
 /** The title and lines above the page, in the page's own colors and fonts. */
 function writeHeading(heading: { title: string; lines: string[] }) {
   document.title = heading.title;
   const head = document.createElement('header');
   head.className = 'pt-pdf-head';
-  head.style.cssText = 'padding: 2px 2px 12px; margin-bottom: 12px; border-bottom: 1px solid var(--line); color: var(--ink);';
+  // A page made outside the platform has none of its colors or fonts: each has its own fallback.
+  head.style.cssText = 'padding: 2px 2px 12px; margin-bottom: 12px; border-bottom: 1px solid var(--line, #e2e5e9); color: var(--ink, #15171b); font-family: var(--font, system-ui, sans-serif);';
   const title = document.createElement('h1');
   title.textContent = heading.title;
-  title.style.cssText = 'margin: 0 0 4px; font-family: var(--display); font-size: 22px; line-height: 1.25; font-weight: 600;';
+  title.style.cssText = 'margin: 0 0 4px; font-family: var(--display, inherit); font-size: 22px; line-height: 1.25; font-weight: 600;';
   head.appendChild(title);
   for (const line of heading.lines) {
     const p = document.createElement('p');
     p.textContent = line;
-    p.style.cssText = 'margin: 0; font-size: 12px; color: var(--muted);';
+    p.style.cssText = 'margin: 0; font-size: 12px; color: var(--muted, #585e68);';
     head.appendChild(p);
   }
   document.body.insertBefore(head, document.body.firstChild);
@@ -376,6 +392,67 @@ export function createPageRenderer(plugins: PluginRegistry, options: { executabl
     if (!running) stopWhenIdle();
   }
 
+  /**
+   * A browser page with a page made outside the platform in it, given its
+   * data. Every request is answered from the page's own files (and the
+   * platform's script); anything else is refused, as for a page not allowed.
+   */
+  async function openPage(
+    b: Browser,
+    input: DrawnPage & { page: NonNullable<DrawnPage['page']> },
+    screen: { width: number; height: number; scale: number; mobile: boolean; media: 'print' | 'screen'; theme: 'light' | 'dark' },
+    opened: (c: BrowserContext) => void,
+  ): Promise<Page> {
+    const context = await b.newContext({
+      viewport: { width: screen.width, height: screen.height },
+      deviceScaleFactor: screen.scale,
+      isMobile: screen.mobile,
+      hasTouch: screen.mobile,
+      reducedMotion: 'reduce',
+      colorScheme: screen.theme,
+      serviceWorkers: 'block',
+      acceptDownloads: false,
+      locale: input.locale,
+    });
+    opened(context);
+    context.setDefaultTimeout(RENDER_TIMEOUT);
+    const files = new Map(input.page.files.map((f) => [f.path, f.content]));
+    const folder = '/page/drawn/';
+    await context.route('**/*', async (route) => {
+      const request = route.request();
+      const url = new URL(request.url());
+      if (request.method() !== 'GET' || url.origin !== ORIGIN || !url.pathname.startsWith(folder)) return route.abort('blockedbyclient');
+      let path: string;
+      try {
+        path = decodeURIComponent(url.pathname.slice(folder.length));
+      } catch {
+        return route.abort('blockedbyclient');
+      }
+      if (path === BRIDGE_FILE) return route.fulfill({ status: 200, contentType: 'text/javascript; charset=utf-8', body: PAGE_BRIDGE });
+      const content = files.get(path);
+      const type = pageFileType(path);
+      if (!content || !type) return route.fulfill({ status: 404, contentType: 'text/plain', body: 'Not found' });
+      const body = type.startsWith('text/html') ? withBridge(content.toString('utf8'), `${folder}${BRIDGE_FILE}`) : content;
+      return route.fulfill({ status: 200, contentType: type, body });
+    });
+    await context.addInitScript(listen);
+    const page = await context.newPage();
+    await page.emulateMedia({ media: screen.media });
+    await page.goto(`${ORIGIN}${folder}${input.page.entry.split('/').map(encodeURIComponent).join('/')}`);
+    await page.waitForFunction(() => window.__ptReady === true);
+    await page.evaluate(givePage, {
+      data: input.data,
+      filters: input.filters,
+      locale: input.locale,
+      currency: input.currency,
+      theme: screen.theme,
+    });
+    await page.waitForFunction(() => window.__ptDrawn);
+    // Its own code may still be drawing (charts that grow into place): a moment more.
+    await page.waitForTimeout(PAGE_SETTLE_MS);
+    return page;
+  }
+
   /** A browser page with the frame in it, the dashboard drawn and settled. */
   async function open(
     b: Browser,
@@ -383,6 +460,7 @@ export function createPageRenderer(plugins: PluginRegistry, options: { executabl
     screen: { width: number; height: number; scale: number; mobile: boolean; media: 'print' | 'screen'; theme: 'light' | 'dark' },
     opened: (c: BrowserContext) => void,
   ): Promise<Page> {
+    if (input.page) return openPage(b, { ...input, page: input.page }, screen, opened);
     const context = await b.newContext({
       viewport: { width: screen.width, height: screen.height },
       deviceScaleFactor: screen.scale,

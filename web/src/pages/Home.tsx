@@ -7,6 +7,7 @@ import { areaColor, areasOf, recentDashboards } from '../shell';
 import { ErrorText, Icon, initials } from '../ui';
 import { useTabReturns } from '../tabs';
 import { GettingStarted } from './GettingStarted';
+import { PageUploadMenu } from './PageUpload';
 import { Wireframe } from './Wireframe';
 
 /**
@@ -280,6 +281,8 @@ export function Home({ team }: { team: Me['teams'][number] }) {
               <span className="sr-only">{t('home.view.gallery')}</span>
             </button>
           </div>
+          {/* A report someone already has as a web page, published as it is. */}
+          <PageUploadMenu label={t('page.upload.button')} onUploaded={(saved) => navigate(`/d/${encodeURIComponent(saved.name)}?version=draft`)} />
           {assistant && (
             <Link href="/new" className="btn btn-primary">
               <Icon icon={Plus} />

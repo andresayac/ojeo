@@ -71,7 +71,8 @@ function frameEdit(value: unknown): TouchEdit | null {
   }
 }
 
-function frameRequest(msg: unknown): FrameRequest | null {
+/** A detail list or a download a frame asked for, checked: what it sends is never taken as is. */
+export function frameRequest(msg: unknown): FrameRequest | null {
   if (!msg || typeof msg !== 'object') return null;
   const m = msg as Record<string, unknown>;
   if (m['type'] === 'download' && typeof m['source'] === 'string') return { type: 'download', source: m['source'] };
@@ -109,7 +110,7 @@ const SNAPSHOT_TIMEOUT = 30_000;
  * Whether the person just clicked or typed. Activation inside the frame counts for this page too; a
  * browser without the API is trusted, as before it existed.
  */
-const userActed = () => (navigator as Navigator & { userActivation?: { isActive: boolean } }).userActivation?.isActive ?? true;
+export const userActed = () => (navigator as Navigator & { userActivation?: { isActive: boolean } }).userActivation?.isActive ?? true;
 
 /**
  * The sandboxed frame the page is drawn in. It only receives the page and its data.

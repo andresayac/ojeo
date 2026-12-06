@@ -28,7 +28,8 @@ export function exportName(name: string, extension: string) {
 export function ExportMenu(props: {
   sources: { id: string; label: string }[];
   onCsv: (source: string) => void;
-  onImage: () => void;
+  /** The page as an image; left out where the page cannot picture itself (a page made outside the platform). */
+  onImage?: (() => void) | undefined;
   imageBusy: boolean;
   disabled?: boolean;
 }) {
@@ -58,19 +59,21 @@ export function ExportMenu(props: {
             <Icon icon={FileText} />
             <span>{t('dash.export.pdf')}</span>
           </button>
-          <button
-            type="button"
-            role="menuitem"
-            className="menu-item"
-            disabled={props.imageBusy}
-            onClick={() => {
-              close();
-              props.onImage();
-            }}
-          >
-            <Icon icon={FileImage} />
-            <span>{props.imageBusy ? t('dash.export.imageBusy') : t('dash.export.image')}</span>
-          </button>
+          {props.onImage && (
+            <button
+              type="button"
+              role="menuitem"
+              className="menu-item"
+              disabled={props.imageBusy}
+              onClick={() => {
+                close();
+                props.onImage?.();
+              }}
+            >
+              <Icon icon={FileImage} />
+              <span>{props.imageBusy ? t('dash.export.imageBusy') : t('dash.export.image')}</span>
+            </button>
+          )}
           <p className="menu-note">{t('dash.export.hint')}</p>
           {props.sources.length > 0 && (
             <>

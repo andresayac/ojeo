@@ -11,6 +11,8 @@ import { compress } from 'hono/compress';
 import { MAX_UPLOAD_BYTES } from './files.js';
 import { MAX_IMPORT_BYTES } from './imports.js';
 import { MAX_GUIDE_IMPORT_BYTES } from './guides.js';
+import { MAX_PAGE_UPLOAD_BYTES } from './pages.js';
+import { pageFileRoutes } from './http/pages.js';
 import { authenticate, type Principal } from './auth.js';
 import { apiRoutes, type ApiOptions } from './http/api.js';
 import { staticRoutes } from './http/static.js';
@@ -57,6 +59,8 @@ const UPLOAD_PATH = /^\/api\/chat\/[^/]+\/files$|^\/api\/admin\/orgs\/[^/]+\/des
 const IMPORT_PATH = /^\/api\/files$/;
 /** Where a team lead imports a skill folder as a guide. */
 const GUIDE_IMPORT_PATH = /^\/api\/admin\/teams\/[^/]+\/[^/]+\/guides\/import$/;
+/** Where a page made outside the platform is uploaded: its files as base64 in JSON. */
+const PAGE_UPLOAD_PATH = /^\/api\/pages$/;
 
 /** HTTP entry point: the MCP endpoint (personal tokens), the web API (sessions), the web app and the dashboard frame. */
 export function createApp(input: McpServices, options: AppOptions) {
@@ -94,11 +98,14 @@ export function createApp(input: McpServices, options: AppOptions) {
   const importLimit = bodyLimit({ maxSize: MAX_IMPORT_BYTES, onError: tooLarge('25 MB') });
   // A skill folder comes as JSON text: up to a guide's 4,000,000 characters.
   const guideImportLimit = bodyLimit({ maxSize: MAX_GUIDE_IMPORT_BYTES, onError: tooLarge('8 MB') });
+  // A page's files come as base64 in JSON: 10 MB of files, and room around them.
+  const pageUploadLimit = bodyLimit({ maxSize: MAX_PAGE_UPLOAD_BYTES, onError: tooLarge('10 MB') });
   app.use('/api/*', (c, next) => {
     if (c.req.method !== 'POST') return apiLimit(c, next);
     if (UPLOAD_PATH.test(c.req.path)) return uploadLimit(c, next);
     if (IMPORT_PATH.test(c.req.path)) return importLimit(c, next);
     if (GUIDE_IMPORT_PATH.test(c.req.path)) return guideImportLimit(c, next);
+    if (PAGE_UPLOAD_PATH.test(c.req.path)) return pageUploadLimit(c, next);
     return apiLimit(c, next);
   });
   // Answers of the web API are compressed (data and CSV downloads shrink several
@@ -166,6 +173,8 @@ export function createApp(input: McpServices, options: AppOptions) {
   // The link in delivery emails to stop receiving them: no session, its own page.
   unsubscribeRoutes(app, services);
   // Share links embedded in other sites: the sites their pages, and the frames in them, may be shown in.
+  // Files of pages made outside the platform, each in a sandbox of its own (before the web app's catch-all).
+  pageFileRoutes(app, services.db, services.pool.box);
   staticRoutes(app, services.plugins, {
     ofLink: (token) => embedSitesOf(services.db, token),
     ofPrefix: (prefix) => embedSitesByPrefix(services.db, prefix),

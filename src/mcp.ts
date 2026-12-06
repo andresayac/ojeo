@@ -5,7 +5,9 @@ import { Dashboards, type PlatformServices, type VersionSource } from './dashboa
 import { TeamShares } from './dashboards/team-shares.js';
 import { dashboardGuide } from './dashboards/guide.js';
 import { ALLOWED_TAG_LIST } from './dashboards/validate.js';
-import { isUserError } from './errors.js';
+import { isUserError, UserError } from './errors.js';
+import { PAGE_LIMITS, pageFileType, readPage } from './pages.js';
+import { savePage } from './page-upload.js';
 import { readGuideForAssistant, searchGuides } from './guides.js';
 import { ParamDefSchema, ParamValue, PARAM_TYPES } from './params.js';
 import { pictureDashboard } from './dashboards/picture.js';
@@ -76,8 +78,15 @@ const dashboardDoc = z
     look: z.record(z.string(), z.unknown()).optional().describe('Format, accent and density (see get_dashboard_guide).'),
     assumptions: z.array(z.string()).optional().describe('What you assumed that someone should check before publishing.'),
     html: z.string(),
+    page: z
+      .object({ bundle: z.string() })
+      .optional()
+      .describe('A page made outside the platform (save_page) draws it: keep it as get_dashboard gave it, with html empty.'),
   })
   .describe('The dashboard document. Its format is in get_dashboard_guide.');
+
+/** Characters of a page's text files get_page_files gives at most, all together. */
+const PAGE_TEXT_FOR_ASSISTANT = 400_000;
 
 /**
  * One MCP server instance per request, bound to the caller's team. The web
@@ -498,6 +507,108 @@ The draft is visible to you (and to the team's editors if the dashboard is alrea
         return { ...r, url: link(args.name, 'draft'), next: 'Ask the person to review the draft at the url and publish it.' };
       }),
   );
+
+  // Pages made outside the platform: for assistants that write a page themselves (the web app's writes blocks).
+  if (source === 'mcp') {
+    server.registerTool(
+      'save_page',
+      {
+        title: 'Publish a page made outside the platform',
+        description: `Saves a page you wrote (HTML with its own styles and scripts, and any other files) as a draft dashboard: a new one, or a new draft of a page saved before. Use it for a report that already exists as a web page, or when the person asks for one; for dashboards made here, use save_dashboard with blocks.
+The page runs in a sandbox of its own, in a frame: index.html first, other files by relative paths (never /absolute ones). Until a team lead allows it, it loads only its own files: put libraries in the files, or name their sites in "sites" for a lead to allow.
+To show the team's data, declare data sources and filters as a dashboard does (see get_dashboard_guide: "data", "filters", "drill"), and read them in the page with the platform's script, which every HTML file gets first:
+  platform.onData(function (s) { /* s.data.<source>.rows: [{column: value}], s.data.<source>.error, s.filters, s.locale, s.theme, s.loading */ })
+  platform.drill(name, inputs) opens a detail list; platform.download(source) downloads a source as CSV.
+The data is read as whoever looks at the page, with the filters they choose above it. The same can go in the page itself: platform.json beside index.html, or <script type="application/json" id="platform">{"data": …, "filters": …, "sites": […]}</script> in it.`,
+        inputSchema: z.object({
+          name: dashboardName.describe('Dashboard id: a new one, or a page you saved before (its draft is replaced). Lowercase letters, digits and hyphens.'),
+          files: z
+            .array(
+              z.object({
+                path: z.string().min(1).max(PAGE_LIMITS.path).describe('Path inside the page, e.g. index.html, app.js, img/logo.png.'),
+                text: z.string().optional().describe('Content of a text file (HTML, CSS, JavaScript, JSON, SVG, CSV).'),
+                base64: z.string().optional().describe('Content of any other file (images, fonts), in base64.'),
+              }),
+            )
+            .min(1)
+            .max(PAGE_LIMITS.files),
+          title: z.string().optional().describe("Title of the dashboard. Default: the page's manifest, else its <title>."),
+          description: z.string().optional(),
+          filters: dashboardDoc.shape.filters,
+          data: dashboardDoc.shape.data,
+          drill: dashboardDoc.shape.drill,
+          sites: z.array(z.string()).max(PAGE_LIMITS.sites).optional().describe('Sites the page loads from or calls, e.g. https://cdn.jsdelivr.net. A team lead allows them.'),
+          base_version: baseVersion.optional(),
+          area: z.string().optional().describe('Area id to file it under (optional).'),
+        }),
+        annotations: write,
+      },
+      (args) =>
+        guard(async () => {
+          const page = readPage({
+            files: args.files.map((f) => ({ path: f.path, content: f.base64 !== undefined ? Buffer.from(f.base64, 'base64') : Buffer.from(f.text ?? '', 'utf8') })),
+          });
+          const r = await savePage(
+            services.db,
+            boards,
+            who,
+            page,
+            {
+              name: args.name,
+              title: args.title,
+              description: args.description,
+              filters: args.filters,
+              data: args.data,
+              drill: args.drill,
+              sites: args.sites,
+              ...(args.base_version !== undefined ? { baseVersion: args.base_version } : {}),
+              area: args.area,
+            },
+            source,
+          );
+          return {
+            ...r,
+            url: link(r.name, 'draft'),
+            next: r.page.allowed
+              ? 'Ask the person to review the draft at the url and publish it.'
+              : 'Ask the person to review the draft at the url and publish it. Until a team lead allows it, the page loads only its own files and opens no links.',
+          };
+        }),
+    );
+
+    server.registerTool(
+      'get_page_files',
+      {
+        title: 'Read the files of a page made outside the platform',
+        description: 'The files of a page a dashboard draws (draft, published or an earlier version): text files with their content, others with their size. Read them before changing the page with save_page.',
+        inputSchema: z.object({
+          name: dashboardName,
+          version: z.union([z.enum(['draft', 'published']), z.int().min(1)]).optional(),
+        }),
+        annotations: read,
+      },
+      (args) =>
+        guard(async () => {
+          const d = await boards.get(args.name, args.version);
+          if (!d.doc.page) throw new UserError(`"${args.name}" is drawn with blocks, not a page made outside the platform. Use get_dashboard.`, 'invalid', 'page.not_a_page');
+          const page = await boards.pageOf(d.doc);
+          if (!page) throw new UserError('The files of this page are no longer kept.', 'not_found', 'page.not_found');
+          let left = PAGE_TEXT_FOR_ASSISTANT;
+          return {
+            name: d.name,
+            version: d.version,
+            entry: page.entry,
+            allowed: page.open,
+            files: page.files.map((f) => {
+              const type = pageFileType(f.path) ?? '';
+              const text = /^(text\/|application\/json|image\/svg)/.test(type) && f.content.length <= left ? f.content.toString('utf8') : null;
+              if (text !== null) left -= f.content.length;
+              return text !== null ? { path: f.path, text } : { path: f.path, size: f.content.length };
+            }),
+          };
+        }),
+    );
+  }
 
   server.registerTool(
     'edit_dashboard_block',

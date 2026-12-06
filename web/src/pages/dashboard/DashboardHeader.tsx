@@ -28,6 +28,8 @@ export function DashboardHeader(props: {
   /** Threads of comments still open; undefined: no comments here (an earlier version). */
   comments?: number | undefined;
   onToggle: (panel: Panel) => void;
+  /** A page made outside the platform: Edit opens its files, not the studio. */
+  outside?: boolean;
   children: ReactNode;
 }) {
   const { dash, editing } = props;
@@ -58,7 +60,13 @@ export function DashboardHeader(props: {
             </button>
           </div>
         )}
-        {dash.can_edit && !archived && (
+        {dash.can_edit && !archived && props.outside && (
+          <button type="button" className="btn" aria-pressed={props.shown === 'page'} title={t('page.editHint')} onClick={() => props.onToggle('page')}>
+            <Icon icon={Pencil} />
+            <span className="btn-label">{t('edit.mode')}</span>
+          </button>
+        )}
+        {dash.can_edit && !archived && !props.outside && (
           <button type="button" className="btn" aria-pressed={editing} title={t('edit.modeHint')} onClick={props.onToggleEditing}>
             <Icon icon={editing ? Check : Pencil} />
             <span className="btn-label">{editing ? t('edit.done') : t('edit.mode')}</span>

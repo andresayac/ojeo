@@ -1,5 +1,5 @@
-import { inflateRawSync } from 'node:zlib';
 import { UserError } from './errors.js';
+import { ZipReader, type ZipErrors } from './zip.js';
 
 /**
  * Excel workbooks (.xlsx) as rows of text cells: the first sheet for files
@@ -27,87 +27,14 @@ const tooLarge = () =>
     { max: `${Math.round(MAX_XLSX_UNPACKED / 1024 / 1024)} MB` },
   );
 
-interface Entry {
-  method: number;
-  packed: number;
-  local: number;
-}
-
-/** The zip's central directory, by entry name. */
-function entries(buf: Buffer): Map<string, Entry> {
-  let end = -1;
-  for (let i = buf.length - 22; i >= Math.max(0, buf.length - 65_557); i--) {
-    if (buf.readUInt32LE(i) === 0x06054b50) {
-      end = i;
-      break;
-    }
-  }
-  if (end < 0) throw damaged();
-  const count = buf.readUInt16LE(end + 10);
-  const offset = buf.readUInt32LE(end + 16);
-  if (count === 0xffff || offset === 0xffffffff) {
-    throw new UserError('This workbook uses a zip format (ZIP64) the platform does not read. Save it again from Excel, or as CSV.', 'invalid', 'import.workbook_zip64');
-  }
-  if (count > MAX_ENTRIES) throw damaged();
-  const out = new Map<string, Entry>();
-  let p = offset;
-  for (let n = 0; n < count; n++) {
-    if (p + 46 > buf.length || buf.readUInt32LE(p) !== 0x02014b50) throw damaged();
-    const flags = buf.readUInt16LE(p + 8);
-    const method = buf.readUInt16LE(p + 10);
-    const packed = buf.readUInt32LE(p + 20);
-    const nameLength = buf.readUInt16LE(p + 28);
-    const extra = buf.readUInt16LE(p + 30);
-    const comment = buf.readUInt16LE(p + 32);
-    const local = buf.readUInt32LE(p + 42);
-    if (p + 46 + nameLength > buf.length) throw damaged();
-    const name = buf.toString('utf8', p + 46, p + 46 + nameLength);
-    if (flags & 1) throw new UserError('The workbook is protected with a password. Save it without one and try again.', 'invalid', 'import.encrypted_workbook');
-    out.set(name, { method, packed, local });
-    p += 46 + nameLength + extra + comment;
-  }
-  return out;
-}
-
-/** Unpacks the entries it is asked for, counting the bytes really unpacked. */
-class Unpacker {
-  readonly #buf: Buffer;
-  readonly #entries: Map<string, Entry>;
-  #left: number;
-
-  constructor(buf: Buffer, budget: number) {
-    this.#buf = buf;
-    this.#entries = entries(buf);
-    this.#left = budget;
-  }
-
-  has(name: string): boolean {
-    return this.#entries.has(name);
-  }
-
-  get(name: string): Buffer | undefined {
-    const e = this.#entries.get(name);
-    if (!e) return undefined;
-    const buf = this.#buf;
-    if (e.local + 30 > buf.length || buf.readUInt32LE(e.local) !== 0x04034b50) throw damaged();
-    const start = e.local + 30 + buf.readUInt16LE(e.local + 26) + buf.readUInt16LE(e.local + 28);
-    if (start + e.packed > buf.length) throw damaged();
-    const raw = buf.subarray(start, start + e.packed);
-    let out: Buffer;
-    if (e.method === 0) out = raw;
-    else if (e.method === 8) {
-      try {
-        out = inflateRawSync(raw, { maxOutputLength: Math.max(1, this.#left) });
-      } catch (err) {
-        if (err instanceof RangeError || (err as { code?: string }).code === 'ERR_BUFFER_TOO_LARGE') throw tooLarge();
-        throw damaged();
-      }
-    } else throw damaged();
-    this.#left -= out.length;
-    if (this.#left < 0) throw tooLarge();
-    return out;
-  }
-}
+/** How a workbook that cannot be read is told. */
+const WORKBOOK_ERRORS: ZipErrors = {
+  damaged,
+  tooLarge,
+  zip64: () =>
+    new UserError('This workbook uses a zip format (ZIP64) the platform does not read. Save it again from Excel, or as CSV.', 'invalid', 'import.workbook_zip64'),
+  encrypted: () => new UserError('The workbook is protected with a password. Save it without one and try again.', 'invalid', 'import.encrypted_workbook'),
+};
 
 // ---------------------------------------------------------------- XML, one pass
 
@@ -335,7 +262,7 @@ function resolveTarget(target: string): string {
 
 /** A workbook opened for reading: its first sheets (up to the number asked for), where each one is, and where its strings and styles are. */
 interface Workbook {
-  zip: Unpacker;
+  zip: ZipReader;
   sheets: { name: string; path: string }[];
   date1904: boolean;
   stringsPath: string;
@@ -344,7 +271,7 @@ interface Workbook {
 
 /** Reads the workbook's list of sheets and its links, unpacking only those two entries. */
 function openWorkbook(file: Buffer, maxSheets: number, maxUnpacked: number): Workbook {
-  const zip = new Unpacker(file, maxUnpacked);
+  const zip = new ZipReader(file, { budget: maxUnpacked, maxEntries: MAX_ENTRIES, errors: WORKBOOK_ERRORS });
   const workbook = zip.get('xl/workbook.xml');
   if (!workbook) throw new UserError('The file is not an Excel workbook (.xlsx). Import a CSV, an Excel workbook or a JSON file.', 'invalid', 'import.not_workbook');
   const listed: { name: string; rel: string }[] = [];

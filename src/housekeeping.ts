@@ -4,6 +4,7 @@ import { trimResults } from './results.js';
 import { sweepRetention } from './retention.js';
 import { metrics } from './metrics.js';
 import { sweepStaleTurns } from './turns.js';
+import { sweepBundles } from './pages.js';
 
 /**
  * Tables that only grow are trimmed at start and once an hour: sessions past
@@ -11,7 +12,8 @@ import { sweepStaleTurns } from './turns.js';
  * ended, share-link unlock keys that expired, assistant turns whose process
  * stopped without saying so, dashboard results past their time (and the
  * oldest beyond what they may take together), query slots whose process
- * stopped without giving them back; and, as each organization chose, assistant
+ * stopped without giving them back, files of pages no dashboard draws any
+ * more; and, as each organization chose, assistant
  * conversations, the query log and the activity log past their time
  * (retention.ts).
  */
@@ -33,6 +35,8 @@ export async function sweep(db: Db): Promise<Record<string, number>> {
     running_turns: await sweepStaleTurns(db),
     dataset_results: await trimResults(db),
     query_slots: await sweepQuerySlots(db),
+    // Files of pages made outside the platform that no version of any dashboard draws any more.
+    page_bundles: await sweepBundles(db),
     ...(await sweepRetention(db)),
   };
   for (const [table, n] of Object.entries(deleted)) if (n) metrics.housekeeping.inc({ table }, n);

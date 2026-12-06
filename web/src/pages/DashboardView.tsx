@@ -20,6 +20,8 @@ import { DashboardHeader, DashboardTitle } from './dashboard/DashboardHeader';
 import { DrillPanel } from './dashboard/DrillPanel';
 import { FilterBar, updatedText } from './dashboard/filters';
 import { DashboardFrame, type FrameRequest } from './dashboard/frame';
+import { PageFrame, usePageState } from './dashboard/PageFrame';
+import { PagePanel } from './dashboard/PagePanel';
 import { AssumptionsBody, BlockProperties, Inspector, InspectorEmpty, inspectorPanels, type Panel } from './dashboard/Inspector';
 import { ReadingPanel } from './dashboard/ReadingPanel';
 import { CommentsPanel } from './dashboard/CommentsPanel';
@@ -137,6 +139,8 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
     rev: page?.version.number,
     highlight: highlight && page && highlight.version === page.version.number ? highlight.blocks : undefined,
   });
+  // A page made outside the platform gets the same data, filters and theme, and draws itself.
+  const pageState = usePageState(payload, loading);
 
   /** Goes to the latest draft, or reads it again when it is on screen. */
   const reloadDraft = () => {
@@ -331,6 +335,8 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
   };
 
   const assumptions = dash.version.kind === 'draft' && dash.can_edit ? (dash.doc.assumptions ?? []) : [];
+  /** A page made outside the platform draws this dashboard: no blocks to select, edit by touching or comment on. */
+  const outside = dash.page ?? null;
   const studio = editing && dash.version.kind === 'draft';
   // The outline lists the blocks of the tab on screen.
   const pageBlocks = outline.filter((b) => !tabs.length || !b.tab || b.tab === activeTab);
@@ -346,7 +352,8 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
     assumptions: assumptions.length,
     reading: readable || draftEditable,
     // Not on an earlier version: comments are on the dashboard, read with the version people see.
-    ...(dash.version.kind !== 'history' ? { comments: openComments ?? dash.open_comments ?? 0 } : {}),
+    ...(dash.version.kind !== 'history' && !outside ? { comments: openComments ?? dash.open_comments ?? 0 } : {}),
+    ...(outside ? { outside: { files: dash.can_edit || Boolean(outside.can_allow) } } : {}),
   });
   const shown = panel && panels.some((p) => p.id === panel) ? panel : null;
   const toggle = (p: Panel) => setPanel((now) => (now === p ? null : p));
@@ -478,6 +485,18 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
         readOnly={archived}
       />
     );
+  } else if (shown === 'page') {
+    body = (
+      <PagePanel
+        dash={dash}
+        onUploaded={(saved) => {
+          setNotice(saved.status === 'unchanged' ? t('page.unchanged') : t('page.uploaded', { n: saved.version }));
+          reloadDraft();
+          shell.refreshLibrary();
+        }}
+        onAllowed={reloadDoc}
+      />
+    );
   } else if (shown === 'assumptions') {
     body = <AssumptionsBody assumptions={assumptions} busy={drafts.busy} onChecked={(keep) => drafts.applyEdit({ op: 'assumptions', keep })} />;
   }
@@ -497,13 +516,14 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
           onToggleEditing={toggleEditing}
           aiEnabled={Boolean(aiUsage?.enabled)}
           shown={shown}
-          comments={dash.version.kind !== 'history' ? (openComments ?? dash.open_comments ?? 0) : undefined}
+          comments={dash.version.kind !== 'history' && !outside ? (openComments ?? dash.open_comments ?? 0) : undefined}
           onToggle={toggle}
+          outside={Boolean(outside)}
         >
           <MoreMenu
             dash={dash}
             busy={moreBusy}
-            onSelect={startSelecting}
+            onSelect={outside ? undefined : startSelecting}
             onHistory={() => setPanel('versions')}
             onSwitch={() => go(dash.version.kind === 'published' ? 'draft' : 'published')}
             onCopyLink={copyLink}
@@ -583,10 +603,14 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
             loading={loading}
             onRefresh={refresh}
             onCsv={download}
-            onImage={() => {
-              setSnapshotting(true);
-              tellFrame({ type: 'snapshot' });
-            }}
+            onImage={
+              outside
+                ? undefined
+                : () => {
+                    setSnapshotting(true);
+                    tellFrame({ type: 'snapshot' });
+                  }
+            }
             imageBusy={snapshotting}
           />
 
@@ -599,7 +623,10 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
                 <span />
               </div>
             )}
-            <DashboardFrame
+            {outside ? (
+              <PageFrame page={outside} state={pageState} onRequest={onFrameRequest} />
+            ) : (
+              <DashboardFrame
               // A new script of the team's own components needs a new frame: its policy names the script's hash.
               key={`${dash.frame_plugins.join(',')}|${dash.frame_components?.sha256 ?? ''}`}
               plugins={dash.frame_plugins}
@@ -637,6 +664,7 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
                 else setError(reason || t('dash.export.imageFailed'));
               }}
             />
+            )}
           </div>
           {drill && (
             <DrillPanel

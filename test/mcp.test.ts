@@ -69,8 +69,8 @@ describe('authentication', () => {
     const { tools } = await (await connect(world.tokens.anaSpain)).listTools();
     expect(tools.map((t) => t.name).sort()).toEqual(
       [
-        'describe_table', 'edit_dashboard_block', 'get_component_guide', 'get_dashboard', 'get_dashboard_guide', 'get_shared_template', 'get_workspace', 'list_components',
-        'list_dashboard_versions', 'list_dashboards', 'list_datasets', 'list_tables', 'propose_component', 'read_guide', 'replace_in_dashboard', 'run_dataset', 'run_query', 'save_dashboard', 'save_dataset',
+        'describe_table', 'edit_dashboard_block', 'get_component_guide', 'get_dashboard', 'get_dashboard_guide', 'get_page_files', 'get_shared_template', 'get_workspace', 'list_components',
+        'list_dashboard_versions', 'list_dashboards', 'list_datasets', 'list_tables', 'propose_component', 'read_guide', 'replace_in_dashboard', 'run_dataset', 'run_query', 'save_dashboard', 'save_dataset', 'save_page',
         'search_guides', 'validate_dashboard',
       ].sort(),
     );

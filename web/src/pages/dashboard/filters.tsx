@@ -274,7 +274,7 @@ export function FilterBar(props: {
   /** Reads the data again, skipping the cache. Without it, no refresh button. */
   onRefresh?: (() => void) | undefined;
   onCsv: (source: string) => void;
-  onImage: () => void;
+  onImage?: (() => void) | undefined;
   imageBusy: boolean;
   /** List filters whose choices follow other filters, and which (filter_deps of the page). */
   deps?: Record<string, string[]> | undefined;

@@ -74,6 +74,7 @@ import { parseDomains } from '../schedules/outside.js';
 import { deleteDesignSystem, listDesignSystems, saveDesignSystem, setTeamDesignSystem, teamDesignChoices } from '../design-systems.js';
 import { removeSso, saveSso, SSO_CALLBACK_PATH, ssoSettings } from '../sso.js';
 import { TeamComponents } from '../team-components.js';
+import { approveBundle, pageAddress, pageToken, pendingPages } from '../pages.js';
 import { adminAction, audit, listAudit, redact } from '../audit.js';
 import { invitationMail, trySend, type Mailer } from '../mail.js';
 import { body, fail, str, type ApiApp, type Ctx } from './common.js';
@@ -196,6 +197,13 @@ export function adminRoutes(app: ApiApp, services: PlatformServices, options: Ad
     // What it acts on: named in the path, or for something new, its name or email.
     let named = typeof b['name'] === 'string' ? b['name'] : typeof b['email'] === 'string' ? b['email'] : '';
     let details = redact(b) as Record<string, unknown>;
+    if (found.action === 'page.allow') {
+      // The log names the dashboard whose page was allowed, and what it may reach.
+      const r = (await c.res.clone().json().catch(() => ({}))) as { dashboard?: string | null; sites?: string[]; files?: number };
+      named = r.dashboard ?? '';
+      found.target = '';
+      details = { sites: r.sites ?? [], files: r.files };
+    }
     if (found.action === 'guide.import') {
       // The files are kept with the guide: the log says which guide, and how many files came and stayed out.
       const r = (await c.res.clone().json().catch(() => ({}))) as { name?: string; status?: string; files?: number; characters?: number; skipped?: unknown[] };
@@ -673,7 +681,32 @@ export function adminRoutes(app: ApiApp, services: PlatformServices, options: Ad
         own_components: await new TeamComponents(db, team.id).list(),
         // Tools of the team's applications waiting for a lead: new or changed.
         apps_waiting: await toolsWaiting(db, team.id),
+        // Pages made outside the platform waiting for a lead to allow them.
+        pages_waiting: (await pendingPages(db, team.id)).length,
       });
+    }),
+  );
+
+  // Pages made outside the platform waiting for a lead: their files to look at, and allowing them.
+  app.get(
+    '/api/admin/teams/:org/:team/pages',
+    guarded(async (c, s) => {
+      const team = await managedTeam(c, s.userId);
+      const pages = await pendingPages(db, team.id);
+      // Each with an address to open it and its files (closed: no other site, no data).
+      return c.json({ pages: pages.map((p) => ({ ...p, folder: pageAddress(pageToken(pool.box, { bundle: p.bundle }), '') })) });
+    }),
+  );
+
+  app.post(
+    '/api/admin/teams/:org/:team/pages/:bundle/allow',
+    guarded(async (c, s) => {
+      const team = await managedTeam(c, s.userId);
+      const bundle = c.req.param('bundle') ?? '';
+      const waiting = (await pendingPages(db, team.id)).find((p) => p.bundle === bundle);
+      // Whoever manages the team allows it as its lead.
+      const info = await approveBundle(db, { teamId: team.id, userId: s.userId, role: 'lead' }, bundle);
+      return c.json({ allowed: true, sites: info.sites, dashboard: waiting?.dashboard ?? null, files: info.files });
     }),
   );
 

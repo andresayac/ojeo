@@ -11,6 +11,7 @@ import { DATE_PRESETS, DATE_RANGE_FIELDS, isIsoDate, resolveDateRange, todayIn, 
 import { pinOf, teamRegion, Workspace, type DatasetPins, type Region, type Services } from '../workspace.js';
 import { applyTouchEdit, lookWithoutDefaults, type TouchEdit } from './touch.js';
 import { layoutOf } from './layout.js';
+import { bundleFiles, bundleInfo, type PageFile } from '../pages.js';
 import { diffDashboards, diffParsed, parseVersion, type BlockChanges } from './diff.js';
 import { edits, seesPublished, type AccessFacts, type EditPolicy, type Visibility } from './access.js';
 
@@ -553,6 +554,14 @@ export class Dashboards {
     const result = await this.validate(input.doc);
     if (!result.ok || !result.doc) throw this.#invalid(result);
     const doc = result.doc;
+    // A page made outside: its files must be this team's.
+    if (doc.page && !(await bundleInfo(this.#s.db, doc.page.bundle, this.#who.teamId))) {
+      throw new UserError(
+        `page.bundle "${doc.page.bundle}" is not a page of this team. Upload the page's files with save_page.`,
+        'invalid',
+        'page.not_found',
+      );
+    }
     const areaId = await this.#areaId(input.area);
     const existing = await this.#find(input.name);
     if (existing && !this.canEdit(existing)) {
@@ -995,6 +1004,22 @@ export class Dashboards {
   }
 
   /** "sales-copy", then "sales-copy-2"…, within the 60 characters a name may have. */
+  /** A name no dashboard of the team has: the base, or the base with -2, -3… */
+  freeName(base: string): Promise<string> {
+    return this.#freeName(base);
+  }
+
+  /**
+   * The page made outside the platform a dashboard draws, with every file, to
+   * draw it on the server; null for a dashboard of blocks. Open: a lead allowed it.
+   */
+  async pageOf(doc: Pick<DashboardDoc, 'page'>): Promise<{ entry: string; files: PageFile[]; open: boolean } | null> {
+    if (!doc.page) return null;
+    const info = await bundleInfo(this.#s.db, doc.page.bundle, this.#who.teamId);
+    if (!info) return null;
+    return { entry: info.entry, files: await bundleFiles(this.#s.db, info.id), open: info.approved };
+  }
+
   async #freeName(base: string): Promise<string> {
     for (let i = 1; ; i++) {
       const suffix = i === 1 ? '' : `-${i}`;
@@ -1023,7 +1048,19 @@ export class Dashboards {
     }
     // A published page draws the approved version of the team's components: one still waiting would show otherwise.
     if (Number.isInteger(version) && version >= 1 && version <= d.draft_version) {
-      const reviewed = await this.#s.db.query<{ html: string }>("SELECT doc->>'html' AS html FROM dashboard_versions WHERE dashboard_id = $1 AND version = $2", [d.id, version]);
+      const reviewed = await this.#s.db.query<{ html: string; bundle: string | null }>(
+        "SELECT doc->>'html' AS html, doc->'page'->>'bundle' AS bundle FROM dashboard_versions WHERE dashboard_id = $1 AND version = $2",
+        [d.id, version],
+      );
+      // A page made outside shows people their data, read as them: a lead looks at its code before anyone but its editors sees it.
+      const bundle = reviewed[0]?.bundle;
+      if (bundle && !(await bundleInfo(this.#s.db, bundle, this.#who.teamId))?.approved) {
+        throw new UserError(
+          'It cannot be published yet: a team lead must allow the page’s files first (Edit › Page › Allow it).',
+          'invalid',
+          'page.publish_unallowed',
+        );
+      }
       const waiting = reviewed[0] ? await this.#own.publishProblems(reviewed[0].html) : [];
       if (waiting.length) {
         throw new UserError(`It cannot be published yet: ${waiting.join('; ')}. A lead reviews it in the team's settings, under Components.`, 'invalid', 'dashboard.components_pending', {

@@ -1481,6 +1481,39 @@ svg.lucide.md-link-ico { width: 12px; height: 12px; }
 .palette-tile svg.lucide { color: var(--ai); }
 .is-editing .frame-wrap { padding: var(--space-4); border-radius: var(--radius-lg); background-color: var(--sunken); background-image: radial-gradient(color-mix(in srgb, var(--muted) 35%, transparent) 1px, transparent 1px); background-size: 16px 16px; }
 .is-editing .dash-frame { border-radius: var(--radius-md); box-shadow: var(--shadow-sm); }
+/* A page made outside the platform: in a frame of its own, with its own look. */
+/* Its edge is a shadow, not a border: a border would take from the height the page asked for, and it would scroll. */
+.page-frame { box-shadow: 0 0 0 1px var(--line); border-radius: var(--radius-md); background: var(--surface); }
+.page-upload { display: inline-flex; flex-direction: column; gap: 4px; }
+.page-panel { display: flex; flex-direction: column; gap: var(--space-4); }
+.page-panel section { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
+.page-panel section > p { margin: 0; }
+.page-panel h3 { display: flex; align-items: center; gap: 6px; margin: 0; font-size: 14px; }
+.page-panel h3 svg.lucide { width: 16px; height: 16px; }
+.page-state { align-self: stretch; padding: 10px 12px; border-radius: var(--radius-md); background: var(--sunken); }
+.page-state.is-allowed { background: var(--accent-soft); }
+.page-state.is-allowed h3 { color: var(--accent); }
+.page-sites, .page-files ul, .page-skipped ul { margin: 0; padding-left: 18px; }
+.page-sites code, .page-files code, .page-skipped code { font-size: 12px; overflow-wrap: anywhere; }
+.page-files { align-self: stretch; }
+.page-files ul { margin-top: 6px; display: flex; flex-direction: column; gap: 2px; }
+.page-files li { display: flex; justify-content: space-between; gap: 8px; }
+.page-snippet { align-self: stretch; margin: 0; padding: 8px 10px; border-radius: var(--radius-sm); background: var(--sunken); font-size: 12px; line-height: 1.5; white-space: pre; overflow-x: auto; }
+.admin-pages { display: flex; flex-direction: column; gap: var(--space-3); }
+.admin-pages > h2, .admin-pages > p { margin: 0; }
+.pending-pages { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--space-3); }
+.pending-page { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
+.pending-page > p { margin: 0; }
+.pending-page-head { align-self: stretch; display: flex; align-items: flex-start; justify-content: space-between; gap: var(--space-3); }
+.pending-page-head h3 { margin: 0 0 2px; font-size: 15px; }
+.pending-page-head p { margin: 0; }
+.pending-page details { align-self: stretch; }
+.pending-page code { font-size: 12px; overflow-wrap: anywhere; }
+.pending-page-files { list-style: none; margin: 6px 0 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+.pending-page-files li { display: flex; justify-content: space-between; gap: 8px; }
+.pending-page-files a { display: inline-flex; align-items: center; gap: 4px; }
+.pending-page-files a svg.lucide { width: 12px; height: 12px; }
+.pending-page-preview { height: 420px; }
 .block-props { gap: var(--space-4); }
 .block-props-title { font-size: 15px; }
 .prop { display: flex; flex-direction: column; gap: 6px; }

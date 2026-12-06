@@ -128,6 +128,10 @@ export const DashboardDocSchema = z.object({
     .optional()
     .describe('What the author assumed and someone should check before publishing. Shown to editors next to the draft.'),
   html: z.string().max(200_000),
+  page: z
+    .object({ bundle: z.string().uuid() })
+    .optional()
+    .describe('A page made outside the platform draws this dashboard instead of html blocks: its files, uploaded with save_page or in the web app. html is then empty.'),
 });
 export type DashboardDoc = z.infer<typeof DashboardDocSchema>;
 
@@ -744,6 +748,12 @@ export function validateDashboard(input: unknown, ctx: ValidationContext): Valid
     for (const col of [f.options.column, ...(f.options.count ? [f.options.count] : [])]) {
       if (!columns.includes(col)) c.error(`filters.${f.name}`, `Column "${q(col)}" is not in data source "${f.options.data}". Columns: ${columns.join(', ')}.`);
     }
+  }
+  // A page made outside draws itself: no blocks, no tabs; its own code reads the data sources.
+  if (doc.page) {
+    if (doc.html.trim()) c.error('html', 'A page made outside the platform draws this dashboard: leave html empty, or remove "page" to draw it with blocks.');
+    if (doc.tabs?.length) c.error('tabs', 'A page made outside the platform has no tabs: its own code shows its parts.');
+    return { ok: c.errors.length === 0, errors: c.errors, warnings: c.warnings, blocks: [], doc };
   }
   c.checkPage();
   if (!c.blocks.length && !c.errors.length) c.error('html', 'Add at least one block: <section data-block="Name">…</section>.');

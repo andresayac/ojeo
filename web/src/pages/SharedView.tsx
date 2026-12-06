@@ -8,6 +8,7 @@ import { useTabTitle } from '../tabs';
 import { DrillPanel } from './dashboard/DrillPanel';
 import { FilterBar, filterValuesFrom, toParams, updatedText } from './dashboard/filters';
 import { DashboardFrame, type FrameCommand, type FrameRequest } from './dashboard/frame';
+import { PageFrame, usePageState } from './dashboard/PageFrame';
 import { frameWrapClass, own, useFramePayload, type PageData } from './dashboard/payload';
 import { downloadDataUrl, exportName } from './exportPage';
 
@@ -182,6 +183,8 @@ export function SharedView({ source, theme, embed }: { source: SharedSource; the
   }, [shown, valuesKey, activeTab, key]);
 
   const payload = useFramePayload(page, data, { theme, loading, tab: activeTab, version: shown });
+  // A page made outside the platform gets the same data, and draws itself.
+  const pageState = usePageState(payload, loading);
 
   // Inside another site's frame: its height, each time it changes, so the site can fit the frame to it.
   useEffect(() => {
@@ -354,10 +357,14 @@ export function SharedView({ source, theme, embed }: { source: SharedSource; the
               status={loading ? t('dash.loading') : data ? updatedText(data, dash.locale) : ''}
               loading={loading}
               onCsv={downloadCsv}
-              onImage={() => {
-                setSnapshotting(true);
-                setCommand((c) => ({ seq: (c?.seq ?? 0) + 1, msg: { type: 'snapshot' } }));
-              }}
+              onImage={
+                dash.page
+                  ? undefined
+                  : () => {
+                      setSnapshotting(true);
+                      setCommand((c) => ({ seq: (c?.seq ?? 0) + 1, msg: { type: 'snapshot' } }));
+                    }
+              }
               imageBusy={snapshotting}
             />
           )}
@@ -371,7 +378,17 @@ export function SharedView({ source, theme, embed }: { source: SharedSource; the
                 <span />
               </div>
             )}
-            <DashboardFrame
+            {dash.page ? (
+              <PageFrame
+                page={dash.page}
+                state={pageState}
+                onRequest={(r) => {
+                  if (r.type === 'download') downloadCsv(r.source);
+                  else if (own(dash.doc.drill, r.name)) setDrill(r);
+                }}
+              />
+            ) : (
+              <DashboardFrame
               // A new script of the team's own components needs a new frame: its policy names the script's hash.
               key={`${dash.frame_plugins.join(',')}|${dash.frame_components?.sha256 ?? ''}`}
               plugins={dash.frame_plugins}
@@ -392,6 +409,7 @@ export function SharedView({ source, theme, embed }: { source: SharedSource; the
                 else setError(reason || t('dash.export.imageFailed'));
               }}
             />
+            )}
           </div>
           {drill && (
             <DrillPanel

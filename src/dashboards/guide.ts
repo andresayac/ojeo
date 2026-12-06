@@ -106,6 +106,10 @@ Classes:
 - density: comfortable (default) or compact (less space between and inside blocks).
 - design: the organization's design system, by id ("${PLATFORM_SYSTEM}" for the platform's own look). Leave it out: the page uses the team's default. A design system sets the accent (unless the page picks one), the chart colors, the fonts, the corners, how cards and tables look. So never write fixed colors, fonts or corner sizes: use var(--accent), var(--accent-soft), var(--s1) to var(--s8) for series, and the classes card, kpi and table; the page is then drawn well in any system.
 
+## Pages made outside the platform
+
+A dashboard whose document has "page" is drawn by a page made outside the platform (its own HTML and code, uploaded in the web app or with save_page), not by blocks: its html is empty and it has no tabs. Its filters and data sources work as in any dashboard, and its code reads them. You may change its title, description, filters and data sources with save_dashboard, keeping "page" as it is; its code changes only when its files are uploaded again.
+
 ## Assumptions
 
 "assumptions" (optional): up to 12 short sentences on what you assumed that someone should check before publishing, e.g. "Sales count only orders with status 'valid'." or "Spend comes from Google Ads only." Editors see them next to the draft and remove each one once checked. When the person confirms or corrects one, remove or update it.

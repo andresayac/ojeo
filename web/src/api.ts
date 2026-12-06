@@ -202,6 +202,51 @@ export interface CreatedLink {
   secret?: string;
 }
 
+/**
+ * A page made outside the platform, as the web app shows it: the address of
+ * its first file (which expires), the frame's sandbox, and whether a team lead
+ * allowed it to reach other sites and open links. Editors also get what it is
+ * made of.
+ */
+export interface OutsidePage {
+  src: string;
+  sandbox: string;
+  allowed: boolean;
+  bundle?: string;
+  entry?: string;
+  sites?: string[];
+  size?: number;
+  files?: { path: string; size: number }[];
+  allowed_by?: string | null;
+  allowed_at?: string | null;
+  can_allow?: boolean;
+}
+
+/** A page made outside the platform waiting for a lead, in the team's settings. */
+export interface PendingPage {
+  bundle: string;
+  dashboard: string;
+  title: string;
+  owner: string | null;
+  uploaded_at: string;
+  entry: string;
+  sites: string[];
+  size: number;
+  files: { path: string; size: number }[];
+  /** Where its files are: the folder each file's path goes after. */
+  folder: string;
+}
+
+/** What uploading a page made outside the platform gave. */
+export interface PageSaved {
+  name: string;
+  title: string;
+  status: 'created' | 'updated' | 'unchanged';
+  version: number;
+  page: { bundle: string; entry: string; files: number; sites: string[]; allowed: boolean };
+  skipped: { path: string; reason: 'type' | 'too_large' | 'hidden' | 'path' }[];
+}
+
 /** A dashboard as a share link shows it: the published version, without the datasets behind it. */
 export interface SharedDashboard {
   title: string;
@@ -221,6 +266,8 @@ export interface SharedDashboard {
   frame_components?: FrameComponents | null;
   /** Filters a signed view's token fixes: not offered to the viewer. */
   fixed?: string[];
+  /** A page made outside the platform draws it. */
+  page?: OutsidePage | null;
 }
 
 /** A team's own component in the team's settings: its approved version and any waiting for review. */
@@ -659,7 +706,11 @@ export interface Dashboard extends DashboardSummary {
     /** What the assistant assumed, for an editor to check before publishing. */
     assumptions?: string[];
     html: string;
+    /** A page made outside the platform draws it instead of html blocks. */
+    page?: { bundle: string };
   };
+  /** A page made outside the platform: where its files are, and (editors) what they are. */
+  page?: OutsidePage | null;
   /** The page as the frame draws it: every element numbered, so a selection can name it. */
   frame_html: string;
   frame_plugins: string[];
@@ -905,6 +956,8 @@ export interface TeamAdmin {
   datasets: TeamDataset[];
   /** Tools of the team's applications waiting for a lead: new or changed. */
   apps_waiting: number;
+  /** Pages made outside the platform waiting for a lead to allow them. */
+  pages_waiting: number;
 }
 
 /** A design system read from a picture, to review before saving. */
@@ -1515,6 +1568,9 @@ export const admin = {
   reviewComponent: (team: string, tag: string, version: number, decision: 'approve' | 'reject', note: string) =>
     request<{ tag: string; versions: OwnComponentVersion[] }>('POST', `${teamPath(team)}/components/${enc(tag)}/${version}/review`, { decision, note }),
   deleteComponent: (team: string, tag: string) => request<{ ok: true }>('DELETE', `${teamPath(team)}/components/${enc(tag)}`),
+  /** Pages made outside the platform waiting for a lead: their files, at a folder they can be opened from. */
+  pendingPages: (team: string) => request<{ pages: PendingPage[] }>('GET', `${teamPath(team)}/pages`),
+  allowPendingPage: (team: string, bundle: string) => request<{ allowed: true; sites: string[] }>('POST', `${teamPath(team)}/pages/${enc(bundle)}/allow`, {}),
   /** Saves the organization's single sign-on, once the server checked that its provider answers. */
   saveSso: (org: string, input: SsoInput) => request<SsoSettings>('PUT', `/api/admin/orgs/${enc(org)}/sso`, input),
   removeSso: (org: string) => request<{ ok: true }>('DELETE', `/api/admin/orgs/${enc(org)}/sso`),
@@ -1761,6 +1817,14 @@ export const api = {
   source: (name: string, source: string, version: 'draft' | 'published' | number) =>
     request<SourceInfo>('GET', `/api/dashboards/${encodeURIComponent(name)}/sources/${encodeURIComponent(source)}?version=${version}`),
   areas: () => request<{ areas: { id: string; name: string }[] }>('GET', '/api/areas'),
+  /**
+   * A page made outside the platform: its files (base64) or a zip, as a new
+   * draft dashboard, or a new draft of the page named.
+   */
+  uploadPage: (input: { name?: string; files?: { path: string; data: string }[]; zip?: string; base_version?: number }) =>
+    request<PageSaved>('POST', '/api/pages', input),
+  /** A team lead allows a page's files: it may reach the sites it names and open links. */
+  allowPage: (name: string, bundle: string) => request<{ allowed: true; sites: string[] }>('POST', `/api/dashboards/${encodeURIComponent(name)}/page/allow`, { bundle }),
   /** A private copy for the caller; the name is chosen by the platform unless given. */
   duplicate: (name: string, copyLabel: string) =>
     request<{ name: string; title: string; version: number }>('POST', `/api/dashboards/${encodeURIComponent(name)}/duplicate`, { copy_label: copyLabel }),

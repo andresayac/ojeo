@@ -42,6 +42,9 @@ import { filesRoutes } from './files-api.js';
 import { body, fail, setSessionCookie, str, type ApiApp, type Ctx } from './common.js';
 import { csvFileName, toCsv } from './csv.js';
 import { numberNodes } from '../dashboards/nodes.js';
+import { approveBundle, readPage, type PageFile } from '../pages.js';
+import { savePage } from '../page-upload.js';
+import { pageView } from './pages.js';
 import { filterDependencies, type DashboardDoc } from '../dashboards/validate.js';
 import {
   countShareUse,
@@ -90,6 +93,20 @@ function socketAddress(env: unknown): string | undefined {
   type Bindings = { incoming?: { socket?: { remoteAddress?: string } } };
   const e = env as (Bindings & { server?: Bindings }) | undefined;
   return (e?.incoming ?? e?.server?.incoming)?.socket?.remoteAddress;
+}
+
+/** A page's files as an upload sends them: each with its path and its bytes in base64, or one zip in base64. */
+function uploadedPage(b: Record<string, unknown>): { files?: PageFile[]; zip?: Buffer } {
+  if (typeof b['zip'] === 'string') return { zip: Buffer.from(b['zip'], 'base64') };
+  if (Array.isArray(b['files'])) {
+    return {
+      files: b['files'].flatMap((f) => {
+        const r = f && typeof f === 'object' ? (f as Record<string, unknown>) : {};
+        return typeof r['path'] === 'string' && typeof r['data'] === 'string' ? [{ path: r['path'], content: Buffer.from(r['data'], 'base64') }] : [];
+      }),
+    };
+  }
+  throw new UserError('Send the page: its files, or a zip.', 'invalid', 'page.nothing');
 }
 
 export function apiRoutes(root: Hono, services: McpServices, options: ApiOptions) {
@@ -753,7 +770,69 @@ export function apiRoutes(root: Hono, services: McpServices, options: ApiOptions
         frame_components: await ctx.dashboards.ownComponents(dashboard.version.kind, '/api/components/own/{mode}.js'),
         // Threads of comments on its blocks still open.
         open_comments: await openComments(ctx.session.principal!.teamId, c.req.param('name')),
+        // A page made outside the platform: where its files are, and for editors what they are.
+        page: await pageView(db, services.pool.box, dashboard.doc, {
+          teamId: ctx.session.principal!.teamId,
+          ...(dashboard.can_edit || ctx.session.principal!.role === 'lead' ? { detail: { lead: ctx.session.principal!.role === 'lead' } } : {}),
+        }),
       });
+    } catch (err) {
+      return fail(c, err);
+    }
+  });
+
+  /**
+   * A page made outside the platform, uploaded: its files (base64), or a zip.
+   * It becomes a draft of a new dashboard, or of the one named, which keeps
+   * what it had unless the page's manifest says otherwise.
+   */
+  app.post('/api/pages', async (c) => {
+    const ctx = withTeam(c);
+    if (ctx.error) return ctx.error;
+    try {
+      const b = await body(c);
+      const page = readPage(uploadedPage(b));
+      const saved = await savePage(
+        db,
+        ctx.dashboards,
+        ctx.session.principal!,
+        page,
+        {
+          name: str(b, 'name'),
+          title: str(b, 'title'),
+          area: str(b, 'area'),
+          ...(typeof b['base_version'] === 'number' ? { baseVersion: b['base_version'] } : {}),
+        },
+        'web',
+      );
+      return c.json(saved, saved.status === 'created' ? 201 : 200);
+    } catch (err) {
+      return fail(c, err);
+    }
+  });
+
+  /** A team lead allows the page a dashboard draws: it may then reach the sites it names and open links. */
+  app.post('/api/dashboards/:name/page/allow', async (c) => {
+    const ctx = withTeam(c);
+    if (ctx.error) return ctx.error;
+    const who = ctx.session.principal!;
+    const name = c.req.param('name');
+    try {
+      const bundle = str(await body(c), 'bundle') ?? '';
+      // Only page files this dashboard draws, in a version the lead can see.
+      const drawn = new Set<string>();
+      for (const ref of ['draft', 'published'] as const) {
+        try {
+          const d = await ctx.dashboards.get(name, ref);
+          if (d.doc.page) drawn.add(d.doc.page.bundle);
+        } catch (err) {
+          if (!(err instanceof UserError)) throw err;
+        }
+      }
+      if (!drawn.has(bundle)) throw new UserError(`"${name}" does not draw these page files.`, 'not_found', 'page.not_found');
+      const info = await approveBundle(db, who, bundle);
+      await audit(db, { organizationId: who.organizationId, teamId: who.teamId, actorId: who.userId, action: 'page.allow', target: name, details: { sites: info.sites, files: info.files } });
+      return c.json({ allowed: true, sites: info.sites });
     } catch (err) {
       return fail(c, err);
     }
@@ -1006,6 +1085,8 @@ export function apiRoutes(root: Hono, services: McpServices, options: ApiOptions
     opened?: () => Promise<void>;
     /** Filters a signed view's token fixes. */
     fixed?: FilterValues;
+    /** A share link's start: the sites it may be embedded in may show its page's files too. */
+    link?: string;
   }
 
   /**
@@ -1080,6 +1161,8 @@ export function apiRoutes(root: Hono, services: McpServices, options: ApiOptions
           frame_components: await s.dashboards.ownComponents('published', `${c.req.path}/components.js`),
           // Filters the view's token fixes: the page does not offer them.
           ...(fixed ? { fixed: fixed.names } : {}),
+          // A page made outside the platform: where its files are, for this view only.
+          page: await pageView(db, services.pool.box, doc, { link: s.link }),
         });
       } catch (err) {
         return sharedFail(c, err);
@@ -1174,6 +1257,7 @@ export function apiRoutes(root: Hono, services: McpServices, options: ApiOptions
       dashboards: s.dashboards,
       team: s.opened.who.teamName,
       opened: () => countShareUse(db, s.opened.link.id),
+      link: s.opened.link.prefix,
       ...(s.fixed ? { fixed: s.fixed } : {}),
     };
   });

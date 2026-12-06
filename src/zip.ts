@@ -1,11 +1,113 @@
-import { crc32, deflateRawSync } from 'node:zlib';
+import { crc32, deflateRawSync, inflateRawSync } from 'node:zlib';
 
 /**
- * A zip archive of text files, compressed with deflate, with UTF-8 names and
- * the time they were made: enough to download a guide as the folder it came
- * from. Archives stay far below the 4 GB a zip without its 64-bit extension
- * holds (a guide has a few megabytes).
+ * Zip archives. Written: text files, compressed with deflate, with UTF-8 names
+ * and the time they were made, enough to download a guide as the folder it
+ * came from. Archives stay far below the 4 GB a zip without its 64-bit
+ * extension holds (a guide has a few megabytes).
+ *
+ * Read (ZipReader): Excel workbooks and pages made outside the platform. It
+ * trusts nothing the archive declares: it reads a bounded number of entries,
+ * unpacks only those asked for and counts the bytes it really unpacks against
+ * a budget, so a damaged or hostile archive costs at most that budget.
  */
+
+/** What a reader says when an archive cannot be read: each caller words it for its own kind of file. */
+export interface ZipErrors {
+  damaged(): Error;
+  tooLarge(): Error;
+  /** The 64-bit format (archives over 4 GB, or of more than 65,535 entries). */
+  zip64(): Error;
+  encrypted(): Error;
+}
+
+interface ZipEntry {
+  method: number;
+  packed: number;
+  local: number;
+}
+
+export class ZipReader {
+  readonly #buf: Buffer;
+  readonly #entries = new Map<string, ZipEntry>();
+  readonly #errors: ZipErrors;
+  #left: number;
+
+  constructor(buf: Buffer, options: { budget: number; maxEntries: number; errors: ZipErrors }) {
+    this.#buf = buf;
+    this.#errors = options.errors;
+    this.#left = options.budget;
+    this.#read(options.maxEntries);
+  }
+
+  /** The archive's central directory, by entry name. */
+  #read(maxEntries: number) {
+    const buf = this.#buf;
+    const damaged = this.#errors.damaged;
+    let end = -1;
+    for (let i = buf.length - 22; i >= Math.max(0, buf.length - 65_557); i--) {
+      if (buf.readUInt32LE(i) === 0x06054b50) {
+        end = i;
+        break;
+      }
+    }
+    if (end < 0) throw damaged();
+    const count = buf.readUInt16LE(end + 10);
+    const offset = buf.readUInt32LE(end + 16);
+    if (count === 0xffff || offset === 0xffffffff) throw this.#errors.zip64();
+    if (count > maxEntries) throw damaged();
+    let p = offset;
+    for (let n = 0; n < count; n++) {
+      if (p + 46 > buf.length || buf.readUInt32LE(p) !== 0x02014b50) throw damaged();
+      const flags = buf.readUInt16LE(p + 8);
+      const method = buf.readUInt16LE(p + 10);
+      const packed = buf.readUInt32LE(p + 20);
+      const nameLength = buf.readUInt16LE(p + 28);
+      const extra = buf.readUInt16LE(p + 30);
+      const comment = buf.readUInt16LE(p + 32);
+      const local = buf.readUInt32LE(p + 42);
+      if (p + 46 + nameLength > buf.length) throw damaged();
+      const name = buf.toString('utf8', p + 46, p + 46 + nameLength);
+      if (flags & 1) throw this.#errors.encrypted();
+      this.#entries.set(name, { method, packed, local });
+      p += 46 + nameLength + extra + comment;
+    }
+  }
+
+  /** The names of the entries, folders (ending in /) included. */
+  names(): string[] {
+    return [...this.#entries.keys()];
+  }
+
+  has(name: string): boolean {
+    return this.#entries.has(name);
+  }
+
+  /** An entry unpacked, counted against the budget. */
+  get(name: string): Buffer | undefined {
+    const e = this.#entries.get(name);
+    if (!e) return undefined;
+    const buf = this.#buf;
+    const damaged = this.#errors.damaged;
+    if (e.local + 30 > buf.length || buf.readUInt32LE(e.local) !== 0x04034b50) throw damaged();
+    const start = e.local + 30 + buf.readUInt16LE(e.local + 26) + buf.readUInt16LE(e.local + 28);
+    if (start + e.packed > buf.length) throw damaged();
+    const raw = buf.subarray(start, start + e.packed);
+    let out: Buffer;
+    if (e.method === 0) out = raw;
+    else if (e.method === 8) {
+      try {
+        out = inflateRawSync(raw, { maxOutputLength: Math.max(1, this.#left) });
+      } catch (err) {
+        if (err instanceof RangeError || (err as { code?: string }).code === 'ERR_BUFFER_TOO_LARGE') throw this.#errors.tooLarge();
+        throw damaged();
+      }
+    } else throw damaged();
+    this.#left -= out.length;
+    if (this.#left < 0) throw this.#errors.tooLarge();
+    return out;
+  }
+}
 
 /** Date and time as zip keeps them (MS-DOS), in UTC. */
 function dosTime(d: Date): { time: number; date: number } {

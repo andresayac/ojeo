@@ -7,7 +7,7 @@ import { WIDTHS, type OutlineBlock } from './outline';
 import { DescriptionField } from './ReadingPanel';
 
 /** The panels of the side panel: one is open at a time. */
-export type Panel = 'block' | 'look' | 'assistant' | 'selection' | 'comments' | 'share' | 'versions' | 'assumptions' | 'reading';
+export type Panel = 'block' | 'look' | 'assistant' | 'selection' | 'comments' | 'share' | 'versions' | 'assumptions' | 'reading' | 'page';
 
 export interface PanelTab {
   id: Panel;
@@ -16,7 +16,17 @@ export interface PanelTab {
 }
 
 /** The panels this person has on this page now: the studio's while editing, the others while reading. */
-export function inspectorPanels(o: { studio: boolean; assistant: boolean; archived: boolean; canEdit: boolean; assumptions: number; reading: boolean; comments?: number }): PanelTab[] {
+export function inspectorPanels(o: {
+  studio: boolean;
+  assistant: boolean;
+  archived: boolean;
+  canEdit: boolean;
+  assumptions: number;
+  reading: boolean;
+  comments?: number;
+  /** A page made outside the platform: nothing to select in it; its files have a panel of their own. */
+  outside?: { files: boolean };
+}): PanelTab[] {
   return [
     ...(o.studio
       ? [
@@ -25,7 +35,8 @@ export function inspectorPanels(o: { studio: boolean; assistant: boolean; archiv
         ]
       : []),
     ...(o.assistant && !o.archived ? [{ id: 'assistant' as const, label: t('chat.title') }] : []),
-    ...(o.studio ? [] : [{ id: 'selection' as const, label: t('sel.title') }]),
+    ...(o.studio || o.outside ? [] : [{ id: 'selection' as const, label: t('sel.title') }]),
+    ...(o.outside?.files ? [{ id: 'page' as const, label: t('page.panel') }] : []),
     // Comments on the blocks, with the threads still open.
     ...(o.comments !== undefined ? [{ id: 'comments' as const, label: t('cm.title'), ...(o.comments ? { count: o.comments } : {}) }] : []),
     ...(o.reading ? [{ id: 'reading' as const, label: t('read.title') }] : []),

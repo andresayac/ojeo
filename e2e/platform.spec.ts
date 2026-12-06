@@ -422,6 +422,48 @@ test('as an animated summary the page plays scene after scene, is moved through 
   await expectSampleDrawn(page);
 });
 
+test('a page made outside the platform is uploaded, reads the team’s data in its sandbox, and a lead allows it', async () => {
+  const html = `<!doctype html><html><head><title>Outside report</title>
+<script type="application/json" id="platform">{"data": {"totals": {"dataset": "sample_sales_totals"}}, "sites": ["https://cdn.example.com"]}</script>
+</head><body><h1>Outside report</h1><p id="orders">waiting</p>
+<script>platform.onData(function (s) { document.getElementById('orders').textContent = 'Orders: ' + s.data.totals.rows[0].orders + ' · ' + (window.origin === 'null' ? 'sandboxed' : 'open'); });</script>
+</body></html>`;
+  // The tests after this one go on from where the one before left the page.
+  const before = page.url();
+  await page.goto('/');
+  await page.locator('.page-upload input[type="file"][accept]').setInputFiles({ name: 'outside.html', mimeType: 'text/html', buffer: Buffer.from(html) });
+  await expect(page).toHaveURL(/\/d\/outside-report\?version=draft$/);
+  const frame = page.frameLocator('iframe.page-frame');
+  await expect(frame.locator('#orders')).toHaveText(/^Orders: \d+ · sandboxed$/);
+  // Nothing in it to select, to edit by touching or to picture: Edit opens its files.
+  await page.getByRole('button', { name: 'More actions' }).click();
+  await expect(page.getByRole('menuitem', { name: 'Select a part' })).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: 'Edit' }).click();
+  const panel = page.getByRole('tabpanel', { name: 'Page' });
+  await expect(panel.getByRole('heading', { name: 'Runs closed' })).toBeVisible();
+  await expect(panel.getByText('https://cdn.example.com')).toBeVisible();
+  for (const theme of ['light', 'dark'] as const) {
+    await page.emulateMedia({ colorScheme: theme });
+    // The page takes the theme a moment later, and its colors fade into it: measured once they settle.
+    await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
+    await page.evaluate(async () => {
+      const doc = (globalThis as unknown as { document: { getAnimations(): { finished: Promise<unknown> }[] } }).document;
+      await Promise.all(doc.getAnimations().map((a) => a.finished));
+    });
+    const result = await new AxeBuilder({ page }).include('.inspector').withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']).analyze();
+    expect(result.violations.map((v) => `${theme}: ${v.id} at ${v.nodes.map((n) => `${n.target.join(' ')} (${n.failureSummary ?? ''})`).join('; ')}`)).toEqual([]);
+  }
+  await page.emulateMedia({ colorScheme: null });
+  await panel.getByRole('button', { name: 'Allow it' }).click();
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Allow it' }).click();
+  await expect(panel.getByRole('heading', { name: 'Allowed' })).toBeVisible();
+  await expect(page.locator('iframe.page-frame')).toHaveAttribute('sandbox', /allow-popups/);
+  await expect(frame.locator('#orders')).toHaveText(/^Orders: \d+ · sandboxed$/);
+  await page.goto(before);
+  await expectSampleDrawn(page);
+});
+
 test('the interface switches to Spanish, keeps it after a reload, and back to English', async () => {
   const person = page.locator('button.person');
   expect(downloaded(scripts, SPANISH)).toBe(false);

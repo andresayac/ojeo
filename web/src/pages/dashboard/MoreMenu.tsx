@@ -14,7 +14,8 @@ export function MoreMenu(props: {
   dash: Dashboard;
   /** A housekeeping action is running: its items wait. */
   busy: boolean;
-  onSelect: () => void;
+  /** Selecting a part of the page; left out where there is nothing to select (a page made outside the platform). */
+  onSelect?: (() => void) | undefined;
   onHistory: () => void;
   /** Goes to the other version: the draft from the published one, the published one from the draft or an earlier one. */
   onSwitch: () => void;
@@ -37,18 +38,20 @@ export function MoreMenu(props: {
     <Popover className="btn btn-icon" title={t('dash.more')} label={<Icon icon={Ellipsis} />}>
       {(close) => (
         <>
-          <button
-            type="button"
-            role="menuitem"
-            className="menu-item"
-            onClick={() => {
-              close();
-              props.onSelect();
-            }}
-          >
-            <Icon icon={MousePointerClick} />
-            <span>{t('sel.start')}</span>
-          </button>
+          {props.onSelect && (
+            <button
+              type="button"
+              role="menuitem"
+              className="menu-item"
+              onClick={() => {
+                close();
+                props.onSelect?.();
+              }}
+            >
+              <Icon icon={MousePointerClick} />
+              <span>{t('sel.start')}</span>
+            </button>
+          )}
           {dash.can_edit && (
             <button
               type="button"

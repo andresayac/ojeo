@@ -61,6 +61,9 @@ export async function pictureDashboard(boards: Dashboards, renderer: PageRendere
   const tabs = doc.tabs ?? [];
 
   let tab: string | undefined;
+  if (doc.page && input.block !== undefined) {
+    throw new UserError(`"${input.name}" is a page made outside the platform: it has no blocks. Picture it whole.`, 'invalid', 'picture.page_blocks', { p1: input.name });
+  }
   if (input.block !== undefined) {
     const where = tabOfBlock(doc.html, input.block);
     if (!where.found) {
@@ -83,12 +86,13 @@ export async function pictureDashboard(boards: Dashboards, renderer: PageRendere
 
   const theme = input.theme ?? 'light';
   const device = input.device ?? 'desktop';
-  const [result, region, design, plugins, components] = await Promise.all([
+  const [result, region, design, plugins, components, page] = await Promise.all([
     boards.data(input.name, ref, {}, signal, { tab }),
     boards.regionOf(doc),
     boards.designOf(doc),
     boards.pluginScripts(),
     boards.ownComponentsCode(d.version.kind === 'published' ? 'published' : 'draft'),
+    boards.pageOf(doc),
   ]);
   let shot;
   try {
@@ -103,6 +107,7 @@ export async function pictureDashboard(boards: Dashboards, renderer: PageRendere
       look: doc.look,
       design: design?.tokens ?? null,
       components,
+      page,
       theme,
       device,
       block: input.block,
@@ -128,6 +133,8 @@ export async function pictureDashboard(boards: Dashboards, renderer: PageRendere
       version: { kind: d.version.kind, number: d.version.number },
       ...(tab !== undefined ? { tab: tabs.find((t) => t.id === tab)?.label ?? tab } : {}),
       ...(input.block !== undefined ? { block: input.block } : {}),
+      // A page made outside is drawn here with its own files only: what it loads from other sites is missing.
+      ...(page ? { drawn: 'A page made outside the platform, drawn with its own files only: libraries or data it loads from other sites are missing here, though not in the browser once a lead allows them.' } : {}),
       theme,
       device: `${device}, ${device === 'phone' ? 390 : 1280} px wide`,
       ...(design ? { design_system: design.name } : {}),
