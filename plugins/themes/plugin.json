@@ -1,0 +1,51 @@
+{
+  "name": "themes",
+  "version": "1.0.0",
+  "title": "Themes",
+  "description": "Three looks to start a design system from: an editorial one with serif type, a calm blue one, and a ledger in monospace. An organization's admin adds one to its design systems and can change it there.",
+  "platform": 1,
+  "themes": [
+    {
+      "id": "newsprint",
+      "name": "Newsprint",
+      "description": "Serif titles and text, no card borders, ink-dark accent: a report that reads like a paper.",
+      "tokens": {
+        "accent": "#1f3a5f",
+        "palette": ["#1f4e79", "#b85c38", "#5a7d4f", "#8c6d1f", "#6b4c7a", "#3f6f73"],
+        "font": "serif",
+        "display": "serif",
+        "radius": 4,
+        "cards": "flat",
+        "tables": "lines"
+      }
+    },
+    {
+      "id": "harbor",
+      "name": "Harbor",
+      "description": "The system's own type, a clear blue accent and striped tables: calm and familiar.",
+      "tokens": {
+        "accent": "#0b5cad",
+        "palette": ["#0b5cad", "#ef8a17", "#1b998b", "#c03221", "#7d5ba6", "#5c946e", "#d1a000"],
+        "font": "system",
+        "display": "body",
+        "radius": 6,
+        "cards": "border",
+        "tables": "stripes"
+      }
+    },
+    {
+      "id": "ledger",
+      "name": "Ledger",
+      "description": "Monospaced figures, square corners and a rust accent: for pages that are mostly numbers.",
+      "tokens": {
+        "accent": "#9a3412",
+        "palette": ["#9a3412", "#1e3a8a", "#166534", "#a16207", "#6b21a8", "#0e7490"],
+        "font": "mono",
+        "display": "body",
+        "radius": 4,
+        "cards": "border",
+        "tables": "stripes"
+      }
+    }
+  ]
+}

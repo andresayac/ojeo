@@ -1,5 +1,5 @@
 import { useRef, useState, type CSSProperties, type FormEvent } from 'react';
-import { ImagePlus, Pencil, Plus, Trash2, X } from 'lucide-react';
+import { ImagePlus, Pencil, Plus, Puzzle, Trash2, X } from 'lucide-react';
 import {
   accentProblem,
   contrast,
@@ -15,7 +15,7 @@ import {
   PLATFORM_DESIGN,
   SURFACES,
 } from '../../../src/shared/design';
-import { admin, type DesignSuggestion, type DesignSystem, type DesignTokens } from '../api';
+import { admin, type DesignSuggestion, type DesignSystem, type DesignTokens, type PluginTheme } from '../api';
 import { currentLanguage, plural, t, type MessageKey } from '../i18n';
 import { confirmAction, ErrorText, Icon, useAction, WarnTag } from '../ui';
 
@@ -24,7 +24,18 @@ import { confirmAction, ErrorText, Icon, useAction, WarnTag } from '../ui';
  * dashboards are drawn with. Each team picks one as its default (in the
  * team's settings) and a dashboard may pick another in its look.
  */
-export function DesignSystemsSetting({ org, systems, reload }: { org: string; systems: DesignSystem[]; reload: () => Promise<void> | void }) {
+export function DesignSystemsSetting({
+  org,
+  systems,
+  themes = [],
+  reload,
+}: {
+  org: string;
+  systems: DesignSystem[];
+  /** Themes plugins offer: added as a design system of the organization, a copy it can change. */
+  themes?: PluginTheme[];
+  reload: () => Promise<void> | void;
+}) {
   const action = useAction();
   // The system being edited: a new one (id null) or one of the list.
   const [editing, setEditing] = useState<{ id: string | null; name: string; tokens: DesignTokens } | null>(null);
@@ -85,6 +96,36 @@ export function DesignSystemsSetting({ org, systems, reload }: { org: string; sy
             </li>
           ))}
         </ul>
+      )}
+      {themes.length > 0 && !editing && (
+        <div className="stack-tight">
+          <h3 className="small">{t('ds.fromPlugins')}</h3>
+          <p className="muted small">{t('ds.fromPlugins.hint')}</p>
+          <ul className="ds-list">
+            {themes.map((theme) => (
+              <li key={`${theme.plugin}/${theme.id}`}>
+                <Swatches tokens={theme.tokens} />
+                <div className="ds-list-text">
+                  <strong>{theme.name}</strong>
+                  <span className="muted small">
+                    {theme.description ? `${theme.description} · ` : ''}
+                    {t('ds.fromPlugin', { plugin: theme.plugin_title })}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  className="btn btn-small"
+                  disabled={action.busy}
+                  aria-label={t('ds.addThemeNamed', { name: theme.name })}
+                  onClick={() => setEditing({ id: null, name: systems.some((s) => s.name === theme.name) ? `${theme.name} 2` : theme.name, tokens: theme.tokens })}
+                >
+                  <Icon icon={Puzzle} />
+                  {t('ds.addTheme')}
+                </button>
+              </li>
+            ))}
+          </ul>
+        </div>
       )}
       {editing && reference && (
         <div className="ds-reference">

@@ -1,0 +1,21 @@
+{
+  "name": "sqlite",
+  "version": "1.0.0",
+  "title": "SQLite",
+  "description": "Reads SQLite database files from a folder of the server, read-only. Whoever runs the server names the folder with SQLITE_DIR; a connection names one file in it.",
+  "server": "server/index.js",
+  "platform": 1,
+  "connectors": [
+    {
+      "kind": "sqlite",
+      "title": "SQLite",
+      "description": "A SQLite database file in the server's SQLite folder (SQLITE_DIR), opened read-only. It has no user or password.",
+      "schemes": ["sqlite"],
+      "example": "sqlite:sales.db",
+      "sql": "postgres",
+      "placeholder": "?",
+      "notes": "Its SQL is SQLite's: dates are text, so use date(), strftime('%Y-%m', day) and julianday(); || joins text; LIKE ignores case for ASCII and there is no ILIKE; CAST(x AS REAL) for decimals; the only database is main.",
+      "credentials": false
+    }
+  ]
+}

@@ -33,9 +33,14 @@ export function toCsv(columns: { name: string }[], rows: unknown[][], locale: st
 
 /** A safe file name: letters, digits, dots, hyphens and underscores. */
 export function csvFileName(...parts: string[]): string {
+  return dataFileName('csv', ...parts);
+}
+
+/** A safe file name with an extension: csv, or a plugin format's (xlsx). */
+export function dataFileName(extension: string, ...parts: string[]): string {
   const base = parts
     .map((p) => p.normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^-+|-+$/g, ''))
     .filter(Boolean)
     .join('-');
-  return `${base.slice(0, 120) || 'data'}.csv`;
+  return `${base.slice(0, 120) || 'data'}.${extension.replace(/[^a-z0-9]/g, '') || 'dat'}`;
 }

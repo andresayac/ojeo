@@ -40,7 +40,8 @@ import { adminRoutes } from './admin-api.js';
 import { chatRoutes, type ChatApiOptions } from './chat-api.js';
 import { filesRoutes } from './files-api.js';
 import { body, fail, setSessionCookie, str, type ApiApp, type Ctx } from './common.js';
-import { csvFileName, toCsv } from './csv.js';
+import { dataFileName, toCsv } from './csv.js';
+import { pluginKinds } from '../connectors/kinds.js';
 import { numberNodes } from '../dashboards/nodes.js';
 import { approveBundle, readPage, type PageFile } from '../pages.js';
 import { savePage } from '../page-upload.js';
@@ -448,6 +449,9 @@ export function apiRoutes(root: Hono, services: McpServices, options: ApiOptions
       active_team: s.principal ? `${s.principal.organizationSlug}/${s.principal.teamSlug}` : null,
       locale: options.locale,
       mcp_url: `${options.publicUrl}/mcp`,
+      // Formats plugins add to download data in, besides CSV, and kinds of database for the connection form.
+      data_formats: dataFormats(),
+      connection_kinds: pluginKinds().map((k) => ({ kind: k.kind, title: k.title, description: k.description, schemes: k.schemes, example: k.example, credentials: k.credentials })),
     });
   });
 
@@ -876,13 +880,37 @@ export function apiRoutes(root: Hono, services: McpServices, options: ApiOptions
     };
   };
 
-  const csvResponse = (c: Ctx, file: string, columns: { name: string }[], rows: unknown[][], truncated: boolean, locale = options.locale) =>
-    c.body(toCsv(columns, rows, locale), 200, {
-      'content-type': 'text/csv; charset=utf-8',
-      'content-disposition': `attachment; filename="${file}"`,
-      'cache-control': 'no-store',
-      ...(truncated ? { 'x-truncated': '1' } : {}),
+  /**
+   * Rows as a file to download: CSV, or the format a plugin adds that the
+   * request names (?format=xlsx). The name is made of its parts and the day.
+   */
+  /** Formats plugins add, as the web app offers them next to CSV. */
+  const dataFormats = () => (services.serverPlugins?.formats ?? []).map(({ id, title, extension }) => ({ id, title, extension }));
+
+  const dataResponse = async (
+    c: Ctx,
+    o: { name: string[]; title: string; columns: { name: string; type?: string }[]; rows: unknown[][]; truncated: boolean; locale?: string | undefined },
+  ) => {
+    const id = c.req.query('format') || 'csv';
+    const locale = o.locale ?? options.locale;
+    const day = new Date().toISOString().slice(0, 10);
+    const common = { 'cache-control': 'no-store', ...(o.truncated ? { 'x-truncated': '1' } : {}) };
+    if (id === 'csv') {
+      return c.body(toCsv(o.columns, o.rows, locale), 200, {
+        'content-type': 'text/csv; charset=utf-8',
+        'content-disposition': `attachment; filename="${dataFileName('csv', ...o.name, day)}"`,
+        ...common,
+      });
+    }
+    const format = services.serverPlugins?.format(id);
+    if (!format) throw new UserError(`There is no format "${id}". Formats: csv${(services.serverPlugins?.formats ?? []).map((f) => `, ${f.id}`).join('')}.`, 'invalid', 'format.unknown', { p1: id });
+    const bytes = await services.serverPlugins!.write(id, { title: o.title, columns: o.columns, rows: o.rows, locale });
+    return c.body(new Uint8Array(bytes), 200, {
+      'content-type': format.contentType,
+      'content-disposition': `attachment; filename="${dataFileName(format.extension, ...o.name, day)}"`,
+      ...common,
     });
+  };
 
   app.get('/api/dashboards/:name/data', async (c) => {
     const ctx = withTeam(c);
@@ -904,7 +932,7 @@ export function apiRoutes(root: Hono, services: McpServices, options: ApiOptions
       const name = c.req.param('name');
       const r = await ctx.dashboards.sourceRows(name, q.kind, q.values, c.req.param('source'), c.req.raw.signal);
       const { locale } = await ctx.dashboards.regionOf({});
-      return csvResponse(c, csvFileName(name, r.label, new Date().toISOString().slice(0, 10)), r.columns, r.rows, r.truncated, locale);
+      return await dataResponse(c, { name: [name, r.label], title: r.label, columns: r.columns, rows: r.rows, truncated: r.truncated, locale });
     } catch (err) {
       return fail(c, err);
     }
@@ -935,9 +963,9 @@ export function apiRoutes(root: Hono, services: McpServices, options: ApiOptions
     try {
       const name = c.req.param('name');
       const r = await ctx.dashboards.drill(name, q.kind, q.values, c.req.param('drill'), q.inputs, c.req.raw.signal, { limit: 5_000 });
-      const columns = r.columns.map((col) => ({ name: r.headers[col.name] ?? col.name }));
+      const columns = r.columns.map((col) => ({ name: r.headers[col.name] ?? col.name, type: col.type }));
       const { locale } = await ctx.dashboards.regionOf({});
-      return csvResponse(c, csvFileName(name, r.label, new Date().toISOString().slice(0, 10)), columns, r.rows, r.truncated, locale);
+      return await dataResponse(c, { name: [name, r.label], title: r.label, columns, rows: r.rows, truncated: r.truncated, locale });
     } catch (err) {
       return fail(c, err);
     }
@@ -1163,6 +1191,7 @@ export function apiRoutes(root: Hono, services: McpServices, options: ApiOptions
           ...(fixed ? { fixed: fixed.names } : {}),
           // A page made outside the platform: where its files are, for this view only.
           page: await pageView(db, services.pool.box, doc, { link: s.link }),
+          data_formats: dataFormats(),
         });
       } catch (err) {
         return sharedFail(c, err);
@@ -1204,7 +1233,7 @@ export function apiRoutes(root: Hono, services: McpServices, options: ApiOptions
         if (fixed?.hidden.has(source)) throw new UserError(`This dashboard has no data source "${source}".`, 'not_found', 'dashboard.no_source', { p1: source });
         const r = await s.dashboards.sourceRows(s.slug, 'published', withFixed(q.values, s.fixed), source, c.req.raw.signal, fixed?.names);
         const { locale } = await s.dashboards.regionOf({});
-        return csvResponse(c, csvFileName(s.slug, r.label, new Date().toISOString().slice(0, 10)), r.columns, r.rows, r.truncated, locale);
+        return await dataResponse(c, { name: [s.slug, r.label], title: r.label, columns: r.columns, rows: r.rows, truncated: r.truncated, locale });
       } catch (err) {
         return sharedFail(c, err);
       }
@@ -1240,9 +1269,9 @@ export function apiRoutes(root: Hono, services: McpServices, options: ApiOptions
           limit: 5_000,
           ...(fixed ? { fixed: fixed.names } : {}),
         });
-        const columns = r.columns.map((col) => ({ name: r.headers[col.name] ?? col.name }));
+        const columns = r.columns.map((col) => ({ name: r.headers[col.name] ?? col.name, type: col.type }));
         const { locale } = await s.dashboards.regionOf({});
-        return csvResponse(c, csvFileName(s.slug, r.label, new Date().toISOString().slice(0, 10)), columns, r.rows, r.truncated, locale);
+        return await dataResponse(c, { name: [s.slug, r.label], title: r.label, columns, rows: r.rows, truncated: r.truncated, locale });
       } catch (err) {
         return sharedFail(c, err);
       }
@@ -1517,6 +1546,7 @@ export function apiRoutes(root: Hono, services: McpServices, options: ApiOptions
     outside: { email: string }[];
     attach_pdf: boolean;
     attach_csv: boolean;
+    data_format: string;
     paused: boolean;
     condition: unknown;
   }) => ({
@@ -1529,7 +1559,7 @@ export function apiRoutes(root: Hono, services: McpServices, options: ApiOptions
     // Addresses outside the team are named: the team's data goes to them.
     ...(s.outside.length ? { outside: s.outside.map((o) => o.email) } : {}),
     // Files with the team's data that leave the platform by email.
-    ...(s.attach_pdf || s.attach_csv ? { attachments: [...(s.attach_pdf ? ['pdf'] : []), ...(s.attach_csv ? ['csv'] : [])] } : {}),
+    ...(s.attach_pdf || s.attach_csv ? { attachments: [...(s.attach_pdf ? ['pdf'] : []), ...(s.attach_csv ? [s.data_format] : [])] } : {}),
     paused: s.paused,
     // An alert: what it checks.
     ...(s.condition ? { condition: s.condition } : {}),

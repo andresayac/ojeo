@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { downloadFile, errorText, getJson, type DrillRows } from '../../api';
+import { downloadFile, errorText, getJson, type DataFormat, type DrillRows } from '../../api';
 import { plural, t } from '../../i18n';
 import { useTabActive } from '../../tabs';
 import { ErrorText, useDialogFocus } from '../../ui';
@@ -12,6 +12,8 @@ export function DrillPanel(props: {
   base: string;
   /** Sent with every request of a shared page that has a password. */
   shareKey?: string | undefined;
+  /** Formats plugins add to download in, besides CSV. */
+  formats?: readonly DataFormat[] | undefined;
   request: Extract<FrameRequest, { type: 'drill' }>;
   label: string;
   params: URLSearchParams;
@@ -78,6 +80,20 @@ export function DrillPanel(props: {
                 {t('drill.csv')}
               </button>
             )}
+            {rows &&
+              rows.rows.length > 0 &&
+              (props.formats ?? []).map((f) => (
+                <button
+                  key={f.id}
+                  type="button"
+                  className="btn btn-small"
+                  onClick={() =>
+                    void downloadFile(`${csv}&format=${encodeURIComponent(f.id)}`, exportName(request.name, f.extension), shareKey).catch((err: unknown) => setError(errorText(err, t('app.error'))))
+                  }
+                >
+                  {t('drill.download', { format: f.title })}
+                </button>
+              ))}
             <button data-autofocus type="button" className="btn btn-small btn-ghost" onClick={onClose}>
               {t('drill.close')}
             </button>

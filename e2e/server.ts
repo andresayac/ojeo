@@ -130,6 +130,7 @@ const services: McpServices = {
   pool: runtime.pool,
   files: runtime.files,
   plugins: runtime.plugins,
+  serverPlugins: runtime.serverPlugins,
   timeZone: config.timeZone,
   publicUrl: config.publicUrl,
   currency: config.currency,

@@ -32,9 +32,14 @@ describe('plugins', () => {
   it('loads the built-in plugin, the example and the maps', () => {
     expect(plugins.list().map((p) => [p.name, p.builtin])).toEqual([
       ['core', true],
+      ['excel', false],
       ['funnel', false],
       ['maps', false],
+      ['sqlite', false],
+      ['themes', false],
     ]);
+    // Plugins without components (a format, a connector, themes) load no script in the frame.
+    expect(plugins.scriptsFor(['excel', 'sqlite', 'themes'])).toEqual(['core']);
     expect([...plugins.components(['maps']).keys()]).toContain('pt-map');
     expect([...plugins.components([]).keys()]).toEqual(['pt-kpi', 'pt-bar-chart', 'pt-line-chart', 'pt-table', 'pt-tree', 'pt-combo-chart', 'pt-sparkline', 'pt-progress', 'pt-pivot', 'pt-treemap', 'pt-sankey', 'pt-scatter', 'pt-histogram', 'pt-heatmap', 'pt-calendar', 'pt-timeline', 'pt-profile']);
     expect([...plugins.components(['funnel']).keys()]).toContain('pt-funnel');

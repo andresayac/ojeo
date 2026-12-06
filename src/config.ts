@@ -15,6 +15,7 @@ const Env = z.object({
   NODE_ENV: z.string().optional(),
   PUBLIC_URL: z.string().url().optional(),
   PLUGINS_DIR: z.string().default('./plugins'),
+  SERVER_PLUGINS: z.string().optional(),
   TIMEZONE: z.string().default('UTC'),
   LOCALE: z.string().default('en-US'),
   CURRENCY: z.string().default('USD'),
@@ -41,6 +42,12 @@ export interface Config {
   /** Address people use to open the platform, for links. Defaults to http://HOST:PORT. */
   publicUrl: string;
   pluginsDir: string;
+  /**
+   * Plugins whose server code (connectors, formats) may run in the server: it
+   * runs with the server's own rights, so it is a choice of whoever runs it.
+   * Unset: the ones that ship with the platform (SHIPPED_SERVER_PLUGINS).
+   */
+  serverPlugins: string[];
   /** Time zone that defines "today" for date filters. */
   timeZone: string;
   /** Number and date formatting in dashboards. */
@@ -113,6 +120,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     production,
     publicUrl: (e.PUBLIC_URL ?? `http://${urlHost}:${e.PORT}`).replace(/\/$/, ''),
     pluginsDir: resolve(e.PLUGINS_DIR),
+    serverPlugins: serverPluginsOf(e.SERVER_PLUGINS),
     timeZone: e.TIMEZONE,
     locale,
     currency: e.CURRENCY,
@@ -153,6 +161,21 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     config.mail = { smtpUrl: e.SMTP_URL, from: e.MAIL_FROM };
   }
   return config;
+}
+
+/** Plugins that ship with the platform and have server code: allowed unless SERVER_PLUGINS says otherwise. */
+export const SHIPPED_SERVER_PLUGINS = ['excel', 'sqlite'];
+
+/** SERVER_PLUGINS: names separated by commas; "none" or empty for none; unset for the ones that ship with the platform. */
+function serverPluginsOf(value: string | undefined): string[] {
+  if (value === undefined) return [...SHIPPED_SERVER_PLUGINS];
+  const names = value
+    .split(',')
+    .map((n) => n.trim().toLowerCase())
+    .filter((n) => n && n !== 'none');
+  const wrong = names.filter((n) => !/^[a-z][a-z0-9-]{1,40}$/.test(n));
+  if (wrong.length) throw new Error(`Invalid configuration: SERVER_PLUGINS names plugins by their folder (lowercase, e.g. excel,sqlite); "${wrong.join('", "')}" is not one.`);
+  return [...new Set(names)];
 }
 
 /** PDF_BROWSER: "off" turns PDF files off; a path names the browser; unset, Playwright's Chromium is used if installed. */

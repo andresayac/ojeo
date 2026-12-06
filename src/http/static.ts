@@ -364,7 +364,8 @@ export function staticRoutes(app: Hono, plugins: PluginRegistry, embed?: EmbedSi
     const relative = c.req.path.slice(`/plugins/${name}/`.length);
     const plugin = plugins.get(name);
     const file = plugin ? plugins.file(name, relative) : undefined;
-    if (!plugin || !file || !PLUGIN_FILES.has(extname(relative).toLowerCase())) return c.notFound();
+    // A plugin's server code (its connectors and formats) runs in the server only: browsers never get it.
+    if (!plugin || !file || !PLUGIN_FILES.has(extname(relative).toLowerCase()) || plugins.isServerFile(name, relative)) return c.notFound();
     const res = await sendFile(c, plugin.dir, relative, { ...PUBLIC_ASSET, 'cache-control': versioned(c, 'no-cache') });
     return res ?? c.notFound();
   });
@@ -389,12 +390,12 @@ export function staticRoutes(app: Hono, plugins: PluginRegistry, embed?: EmbedSi
     const requested = (c.req.query('plugins') ?? '').split(',').filter((n) => plugins.get(n));
     // Inside an embedded link's page, the sites that show that page are this frame's ancestors too.
     const embeddedIn = embed && c.req.query('embed') ? await embed.ofPrefix(c.req.query('embed')!) : [];
-    const names = [...new Set(['core', ...requested])].filter((n) => plugins.get(n));
+    const names = [...new Set(['core', ...requested])].filter((n) => plugins.get(n)?.entry);
     const origin = new URL(c.req.url).origin;
     const files = [
       { src: '/static/vendor/echarts.min.js', file: echarts },
       { src: '/static/frame/frame.js', file: join(WEB_DIR, 'frame', 'frame.js') },
-      ...names.map((n) => ({ src: `/plugins/${n}/${plugins.get(n)!.entry}`, file: plugins.file(n, plugins.get(n)!.entry) })),
+      ...names.map((n) => ({ src: `/plugins/${n}/${plugins.get(n)!.entry!}`, file: plugins.file(n, plugins.get(n)!.entry!) })),
     ];
     const scripts: { src: string; v: string; sha256: string | null }[] = [];
     for (const f of files) {

@@ -337,7 +337,7 @@ export function AdminOrganization({ org, onChanged }: { org: string; onChanged: 
       {data.retention && <RetentionSetting org={org} retention={data.retention} reload={reload} />}
       <DeliveryDomainsSetting org={org} domains={data.delivery_domains} outside={data.outside_recipients} reload={reload} />
       <SsoSetting org={org} sso={data.sso} redirectUri={data.sso_redirect_uri} teams={data.teams.map((x) => ({ id: x.id, name: x.name }))} reload={reload} />
-      <DesignSystemsSetting org={org} systems={data.design_systems} reload={reload} />
+      <DesignSystemsSetting org={org} systems={data.design_systems} themes={data.plugin_themes ?? []} reload={reload} />
       <AuditLog load={orgAudit} showTeam title={t('audit.title')} />
     </section>
   );

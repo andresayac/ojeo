@@ -6,7 +6,7 @@ import { numberNodes } from '../dashboards/nodes.js';
 import { Dashboards, MAX_SEARCH, type FilterState, type FilterValues } from '../dashboards/service.js';
 import type { DashboardDoc } from '../dashboards/validate.js';
 import { UserError } from '../errors.js';
-import { csvFileName, toCsv } from '../http/csv.js';
+import { csvFileName, dataFileName, toCsv } from '../http/csv.js';
 import { Limiter } from '../limiter.js';
 import type { MailAttachment, Mailer, MailMessage } from '../mail.js';
 import type { McpServices } from '../mcp.js';
@@ -65,6 +65,8 @@ interface ScheduleRow {
   hour: number;
   filters: FilterValues;
   attach_csv: boolean;
+  /** The format its data goes in: null for CSV, or a plugin's. */
+  data_format: string | null;
   attach_pdf: boolean;
   paused: boolean;
   next_run_at: Date | string;
@@ -127,6 +129,8 @@ export interface ScheduleInput {
   filters?: unknown;
   recipients?: unknown;
   attach_csv?: unknown;
+  /** The format of the attached data: csv (or null), or one a plugin adds. */
+  data_format?: unknown;
   attach_pdf?: unknown;
   paused?: unknown;
   /** An alert's condition (alerts.ts); null for a plain delivery. */
@@ -200,7 +204,7 @@ async function compose(
   services: McpServices,
   runAs: Principal,
   read: Published,
-  input: { slug: string; filters: FilterValues; attachCsv: boolean; attachPdf: boolean; when: When; scheduledBy: string; test: boolean; alert?: AlertMail },
+  input: { slug: string; filters: FilterValues; attachCsv: boolean; dataFormat?: string | null; attachPdf: boolean; when: When; scheduledBy: string; test: boolean; alert?: AlertMail },
   to: Addressee[],
   pdf: PageRenderer | undefined,
 ): Promise<{ messages: MailMessage[]; failedSources: number; pdfFailed: boolean }> {
@@ -242,12 +246,24 @@ async function compose(
   }
   if (input.attachCsv) {
     let bytes = 0;
+    // A plugin's format when it still runs here; else CSV, so the data still arrives.
+    const format = input.dataFormat ? services.serverPlugins?.format(input.dataFormat) : undefined;
     for (const [source, s] of sources) {
       if ('error' in s) continue;
-      const content = toCsv(s.columns, s.rows, region.locale);
-      bytes += Buffer.byteLength(content);
+      const label = page.doc.data?.[source]?.label ?? source;
+      let file: MailAttachment | null = null;
+      if (format) {
+        try {
+          const content = Buffer.from(await services.serverPlugins!.write(format.id, { title: label, columns: s.columns, rows: s.rows, locale: region.locale }));
+          file = { filename: dataFileName(format.extension, input.slug, label, today), content, contentType: format.contentType };
+        } catch (err) {
+          console.error('[schedules] data format', format.id, err instanceof Error ? err.message.split('\n')[0] : err);
+        }
+      }
+      file ??= { filename: csvFileName(input.slug, label, today), content: toCsv(s.columns, s.rows, region.locale), contentType: 'text/csv; charset=utf-8' };
+      bytes += typeof file.content === 'string' ? Buffer.byteLength(file.content) : file.content.length;
       if (bytes > MAX_ATTACHED_BYTES) break;
-      attachments.push({ filename: csvFileName(input.slug, page.doc.data?.[source]?.label ?? source, today), content, contentType: 'text/csv; charset=utf-8' });
+      attachments.push(file);
     }
   }
   const query = new URLSearchParams();
@@ -268,6 +284,10 @@ async function compose(
     timeZone: region.timeZone,
     failedSources,
     attachments,
+    // The data's format in words, when a plugin's wrote it: a file that fell back to CSV says CSV.
+    ...(attachments.some((a) => a.contentType !== 'application/pdf' && !a.contentType.startsWith('text/csv')) && input.dataFormat
+      ? { dataFormat: services.serverPlugins?.format(input.dataFormat)?.title }
+      : {}),
     test: input.test,
     alert: input.alert ?? null,
   };
@@ -343,6 +363,7 @@ export class Schedules {
       hour: r.hour,
       filters: r.filters,
       attach_csv: r.attach_csv,
+      data_format: r.data_format ?? 'csv',
       attach_pdf: r.attach_pdf,
       paused: r.paused,
       recipients: people.members,
@@ -504,8 +525,8 @@ export class Schedules {
         throw new UserError(`"${name}" already has ${MAX_SCHEDULES_PER_DASHBOARD} deliveries; remove one first.`, 'invalid', 'schedule.too_many', { p1: name, p2: MAX_SCHEDULES_PER_DASHBOARD });
       }
       await tx.query(
-        `INSERT INTO dashboard_schedules (id, dashboard_id, created_by, frequency, weekday, month_day, hour, filters, attach_csv, attach_pdf, next_run_at, condition)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+        `INSERT INTO dashboard_schedules (id, dashboard_id, created_by, frequency, weekday, month_day, hour, filters, attach_csv, attach_pdf, next_run_at, condition, data_format)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
         [
           id,
           d.id,
@@ -519,11 +540,23 @@ export class Schedules {
           attachPdf,
           nextRun(when, region.timeZone, new Date()),
           condition ? JSON.stringify(condition) : null,
+          this.#dataFormat(input.data_format, null),
         ],
       );
       await saveRecipients(tx, id, recipients);
     });
     return this.#one(id);
+  }
+
+  /** The format of a delivery's data: null for CSV, or a format a plugin adds here. */
+  #dataFormat(value: unknown, current: string | null): string | null {
+    if (value === undefined) return current;
+    if (value === null || value === 'csv') return null;
+    const formats = this.#s.serverPlugins?.formats ?? [];
+    if (typeof value !== 'string' || !formats.some((f) => f.id === value)) {
+      throw new UserError(`data_format must be csv${formats.map((f) => `, ${f.id}`).join('')}.`, 'invalid', 'schedule.bad_format', { p1: ['csv', ...formats.map((f) => f.id)].join(', ') });
+    }
+    return value;
   }
 
   /** A delivery of a dashboard of the team that the person asking can see, and whether they may change it. */
@@ -576,7 +609,7 @@ export class Schedules {
     await this.#s.db.transaction(async (tx) => {
       await tx.query(
         `UPDATE dashboard_schedules SET frequency = $2, weekday = $3, month_day = $4, hour = $5, filters = $6, attach_csv = $7, paused = $8, next_run_at = $9, attach_pdf = $10,
-                last_error = CASE WHEN $8 THEN last_error ELSE NULL END, condition = $11,
+                last_error = CASE WHEN $8 THEN last_error ELSE NULL END, condition = $11, data_format = $13,
                 alert_state = CASE WHEN $12 THEN NULL ELSE alert_state END, alert_since = CASE WHEN $12 THEN NULL ELSE alert_since END,
                 alert_check = CASE WHEN $12 THEN NULL ELSE alert_check END
           WHERE id = $1`,
@@ -593,6 +626,7 @@ export class Schedules {
           attachPdf,
           condition ? JSON.stringify(condition) : null,
           fresh,
+          this.#dataFormat(input.data_format, r.data_format),
         ],
       );
       if (recipients) await saveRecipients(tx, id, recipients);
@@ -624,7 +658,7 @@ export class Schedules {
       this.#s,
       this.#who,
       read,
-      { slug: r.slug, filters: r.filters, attachCsv: r.attach_csv, attachPdf: r.attach_pdf, when: whenOf(r), scheduledBy: r.created_by_name, test: true, ...(alert ? { alert } : {}) },
+      { slug: r.slug, filters: r.filters, attachCsv: r.attach_csv, dataFormat: r.data_format, attachPdf: r.attach_pdf, when: whenOf(r), scheduledBy: r.created_by_name, test: true, ...(alert ? { alert } : {}) },
       // As a member gets it, without a link to stop it: the person asking is not on its list.
       [{ email: this.#who.email, stop: null, outside: false }],
       this.#pdf,
@@ -784,7 +818,7 @@ export async function runDueSchedules(services: McpServices, mailer: Mailer, now
         services,
         who,
         read,
-        { slug: r.slug, filters: r.filters, attachCsv: r.attach_csv, attachPdf: r.attach_pdf, when: whenOf(r), scheduledBy: r.created_by_name, test: false, ...(alert ? { alert } : {}) },
+        { slug: r.slug, filters: r.filters, attachCsv: r.attach_csv, dataFormat: r.data_format, attachPdf: r.attach_pdf, when: whenOf(r), scheduledBy: r.created_by_name, test: false, ...(alert ? { alert } : {}) },
         to,
         pdf,
       );

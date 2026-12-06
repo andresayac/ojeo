@@ -1,6 +1,6 @@
 import { useCallback, useState, type FormEvent } from 'react';
 import { AppWindow, Blocks, BookOpen, Database, FileCode2, History, Plug, Puzzle, Shapes, Users, type LucideIcon } from 'lucide-react';
-import { admin, type Delivery, type Invitation, type Me, type Role, type TeamAdmin } from '../api';
+import { admin, installationExtras, type Delivery, type Invitation, type Me, type Role, type TeamAdmin } from '../api';
 import { currentLanguage, plural, relativeTime, t, type MessageKey } from '../i18n';
 import { Link, useLocation } from '../router';
 import { confirmAction, DeliveryNote, ErrorText, formatDate, Icon, Notice, useAction, useLoad, WarnTag } from '../ui';
@@ -827,6 +827,9 @@ function ConnectionCard({
   const [cred, setCred] = useState({ url: conn.url, username: conn.username, password: '' });
   const [test, setTest] = useState<{ ok: boolean; text: string } | null>(null);
   const action = useAction();
+  // A plugin's kind may have no user or password (a file): only its address changes.
+  const added = installationExtras().kinds.find((k) => k.kind === conn.kind);
+  const credentials = added?.credentials ?? true;
 
   const openDatabases = () =>
     void action.run(async () => {
@@ -847,9 +850,9 @@ function ConnectionCard({
       <div className="row spread">
         <div className="stack-tight">
           <h2>
-            {conn.name} <span className="tag">{CONNECTION_KIND_NAMES[conn.kind as ConnectionKind] ?? conn.kind}</span>
+            {conn.name} <span className="tag">{CONNECTION_KIND_NAMES[conn.kind as ConnectionKind] ?? added?.title ?? conn.kind}</span>
           </h2>
-          <span className="muted small">{t('team.conn.meta', { user: conn.username, url: conn.url })}</span>
+          <span className="muted small">{credentials ? t('team.conn.meta', { user: conn.username, url: conn.url }) : conn.url}</span>
           <Health health={conn.health} />
         </div>
         <div className="row">
@@ -875,7 +878,7 @@ function ConnectionCard({
             {t(conn.kind === 'postgres' ? 'team.conn.editSchemas' : 'team.conn.editDatabases')}
           </button>
           <button type="button" className="btn btn-small" onClick={() => setMode('credential')}>
-            {t('team.conn.editCredential')}
+            {t(credentials ? 'team.conn.editCredential' : 'team.conn.editAddress')}
           </button>
           <button
             type="button"
@@ -939,7 +942,7 @@ function ConnectionCard({
           onSubmit={(e) => {
             e.preventDefault();
             void action.run(async () => {
-              await done((await admin.updateConnection(team, conn.name, cred)).extra);
+              await done((await admin.updateConnection(team, conn.name, credentials ? cred : { url: cred.url })).extra);
               setCred({ ...cred, password: '' });
             });
           }}
@@ -949,16 +952,20 @@ function ConnectionCard({
               <span>{t('team.conn.url')}</span>
               <input required value={cred.url} onChange={(e) => setCred({ ...cred, url: e.target.value })} />
             </label>
-            <label className="field">
-              <span>{t('team.conn.user')}</span>
-              <input required value={cred.username} onChange={(e) => setCred({ ...cred, username: e.target.value })} />
-            </label>
-            <label className="field">
-              <span>{t('team.conn.password')}</span>
-              <input type="password" required autoComplete="new-password" value={cred.password} onChange={(e) => setCred({ ...cred, password: e.target.value })} />
-            </label>
+            {credentials && (
+              <>
+                <label className="field">
+                  <span>{t('team.conn.user')}</span>
+                  <input required value={cred.username} onChange={(e) => setCred({ ...cred, username: e.target.value })} />
+                </label>
+                <label className="field">
+                  <span>{t('team.conn.password')}</span>
+                  <input type="password" required autoComplete="new-password" value={cred.password} onChange={(e) => setCred({ ...cred, password: e.target.value })} />
+                </label>
+              </>
+            )}
           </div>
-          <p className="muted small">{t('team.conn.credentialHint')}</p>
+          {credentials && <p className="muted small">{t('team.conn.credentialHint')}</p>}
           <div className="row">
             <button type="submit" className="btn btn-primary" disabled={action.busy}>
               {action.busy ? t('team.conn.checking') : t('common.save')}
@@ -975,6 +982,11 @@ function ConnectionCard({
 
 export function NewConnection({ team, onDone, onCancel }: { team: string; onDone: (extra: string[]) => Promise<void>; onCancel: () => void }) {
   const [form, setForm] = useState({ name: '', url: '', username: '', password: '', timeout_s: '60', max_rows: '10000' });
+  // Kinds of database plugins add: told by the address's scheme, some without user or password (a file).
+  const { kinds } = installationExtras();
+  const kind = connectionKind(form.url, kinds);
+  const added = kinds.find((k) => k.kind === kind);
+  const credentials = added?.credentials ?? true;
   const [found, setFound] = useState<string[] | null>(null);
   const [chosen, setChosen] = useState<string[]>([]);
   const action = useAction();
@@ -1015,7 +1027,7 @@ export function NewConnection({ team, onDone, onCancel }: { team: string; onDone
           <span>{t('team.conn.name')}</span>
           <input
             required
-            pattern="[a-z0-9][a-z0-9_-]{0,47}"
+            pattern="[a-z0-9][a-z0-9_\-]{0,47}"
             placeholder="replica"
             value={form.name}
             onChange={set('name')}
@@ -1025,10 +1037,10 @@ export function NewConnection({ team, onDone, onCancel }: { team: string; onDone
         <label className="field grow">
           <span>
             {t('team.conn.url')}
-            {form.url.includes('://') && (
+            {(form.url.includes('://') || added) && (
               <>
                 {' '}
-                <span className="tag">{CONNECTION_KIND_NAMES[connectionKind(form.url)]}</span>
+                <span className="tag">{added?.title ?? CONNECTION_KIND_NAMES[kind as ConnectionKind]}</span>
               </>
             )}
           </span>
@@ -1040,21 +1052,30 @@ export function NewConnection({ team, onDone, onCancel }: { team: string; onDone
       </p>
       <p id="conn-url-hint" className="muted small">
         {t('team.conn.urlHint')}
+        {kinds.map((k) => (
+          <span key={k.kind}>
+            {' · '}
+            {k.title}: {k.example}
+          </span>
+        ))}
       </p>
-      <div className="row">
-        <label className="field grow">
-          <span>{t('team.conn.user')}</span>
-          <input required autoComplete="off" value={form.username} onChange={set('username')} />
-        </label>
-        <label className="field grow">
-          <span>{t('team.conn.password')}</span>
-          <input type="password" required autoComplete="new-password" value={form.password} onChange={set('password')} />
-        </label>
-      </div>
+      {added && <p className="muted small">{added.description}</p>}
+      {credentials && (
+        <div className="row">
+          <label className="field grow">
+            <span>{t('team.conn.user')}</span>
+            <input required autoComplete="off" value={form.username} onChange={set('username')} />
+          </label>
+          <label className="field grow">
+            <span>{t('team.conn.password')}</span>
+            <input type="password" required autoComplete="new-password" value={form.password} onChange={set('password')} />
+          </label>
+        </div>
+      )}
       {found && (
         <>
-          <p className="muted small">{t(connectionKind(form.url) === 'postgres' ? 'team.conn.reachesSchemas' : 'team.conn.reaches', { n: found.length })}</p>
-          <DatabasePicker found={found} chosen={chosen} onChange={setChosen} kind={connectionKind(form.url)} />
+          <p className="muted small">{t(kind === 'postgres' ? 'team.conn.reachesSchemas' : 'team.conn.reaches', { n: found.length })}</p>
+          <DatabasePicker found={found} chosen={chosen} onChange={setChosen} kind={kind as ConnectionKind} />
           {chosen.length > 0 && found.length > chosen.length && (
             <Notice tone="warn" live={false}>
               <p>{t('team.conn.extraWarn', { dbs: found.filter((d) => !chosen.includes(d)).join(', ') })}</p>
@@ -1080,7 +1101,7 @@ export function NewConnection({ team, onDone, onCancel }: { team: string; onDone
           </button>
         ) : (
           <button type="submit" className="btn btn-primary" disabled={action.busy}>
-            {action.busy ? t('team.conn.checking') : t('team.conn.check')}
+            {action.busy ? t('team.conn.checking') : t(credentials ? 'team.conn.check' : 'team.conn.checkAddress')}
           </button>
         )}
         <button type="button" className="btn btn-ghost" onClick={onCancel}>
@@ -1108,10 +1129,21 @@ function Plugins({ team, data, reload }: { team: string; data: TeamAdmin; reload
                 {p.title} <span className="muted small">{p.name} {p.version}</span>
               </strong>
               <span className="muted small">{p.description}</span>
-              <span className="muted small">{t('team.plugins.components', { list: p.components.join(', ') })}</span>
+              {p.components.length > 0 && <span className="muted small">{t('team.plugins.components', { list: p.components.join(', ') })}</span>}
+              {(p.themes?.length ?? 0) > 0 && <span className="muted small">{t('team.plugins.themes', { list: p.themes!.join(', ') })}</span>}
+              {(p.connectors?.length ?? 0) > 0 && <span className="muted small">{t('team.plugins.connectors', { list: p.connectors!.join(', ') })}</span>}
+              {(p.formats?.length ?? 0) > 0 && <span className="muted small">{t('team.plugins.formats', { list: p.formats!.join(', ') })}</span>}
+              {p.server_off && (
+                <span>
+                  <WarnTag>{t('team.plugins.serverOff')}</WarnTag>
+                </span>
+              )}
             </div>
             {p.builtin ? (
               <span className="tag">{t('team.plugins.builtin')}</span>
+            ) : !p.components.length ? (
+              // Themes, connectors and formats are for every team: nothing to turn on here.
+              <span className="tag">{t('team.plugins.everyone')}</span>
             ) : (
               <label className="switch">
                 <input

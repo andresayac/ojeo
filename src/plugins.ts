@@ -2,13 +2,19 @@ import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, resolve, sep } from 'node:path';
 import { z } from 'zod';
 import { PLATFORM_CONTRACT } from './shared/contract.js';
+import { DESIGN_SLUG, readTokens, type DesignTokens } from './shared/design.js';
 
 /**
- * Plugins add components to dashboards. Each plugin is a folder with a
- * plugin.json manifest (read by the server: what the component is, which
- * attributes it takes, which data it expects) and a browser script (run inside
- * the isolated dashboard frame: how it draws). The built-in components use the
- * very same contract, from the "core" plugin.
+ * Plugins add components to dashboards, design themes, connectors to databases
+ * and formats to download data in. Each plugin is a folder with a plugin.json
+ * manifest (read by the server: what the component is, which attributes it
+ * takes, which data it expects) and, for components, a browser script (run
+ * inside the isolated dashboard frame: how it draws). The built-in components
+ * use the very same contract, from the "core" plugin.
+ *
+ * Themes are data only. Connectors and formats are code that runs in the
+ * server (the manifest's "server" module): it is loaded only for the plugins
+ * whoever runs the server allows (SERVER_PLUGINS), see server-plugins.ts.
  */
 
 export const ATTRIBUTE_TYPES = ['string', 'number', 'boolean', 'enum', 'data', 'column', 'columns', 'format', 'condition', 'drill'] as const;
@@ -40,24 +46,86 @@ export const ComponentSpecSchema = z
   .strict();
 export type ComponentSpec = z.infer<typeof ComponentSpecSchema>;
 
+/** A design theme a plugin offers: an organization adds it to its design systems, as a copy it can change. */
+const ThemeSpecSchema = z
+  .object({
+    id: z.string().regex(DESIGN_SLUG, 'Theme ids use lowercase letters, digits and hyphens'),
+    name: z.string().min(1).max(80),
+    description: z.string().min(1).max(500).optional(),
+    tokens: z.record(z.string(), z.unknown()),
+  })
+  .strict();
+export type ThemeSpec = Omit<z.infer<typeof ThemeSpecSchema>, 'tokens'> & { tokens: DesignTokens };
+
+/** The SQL dialects the platform checks: a connector's SQL is read, checked and quoted as one of them. */
+export const CONNECTOR_SQL = ['clickhouse', 'duckdb', 'postgres', 'mysql'] as const;
+/** How a connector's driver takes values: ? in order, $1 $2… in order, or :name. */
+export const PLACEHOLDERS = ['?', '$1', ':name'] as const;
+
+/** A kind of database a plugin connects to (its code is in the plugin's server module). */
+const ConnectorSpecSchema = z
+  .object({
+    kind: z.string().regex(/^[a-z][a-z0-9]{1,20}$/, 'Connector kinds use lowercase letters and digits'),
+    title: z.string().min(1).max(60),
+    description: z.string().min(1).max(500),
+    /** Address schemes that pick it: "sqlite" for sqlite:sales.db. */
+    schemes: z.array(z.string().regex(/^[a-z][a-z0-9+.-]{1,20}$/)).min(1).max(4),
+    /** An address, as the connection form shows it. */
+    example: z.string().min(1).max(200),
+    /** Whose read-only checks, quoting and placeholders its SQL follows. */
+    sql: z.enum(CONNECTOR_SQL),
+    placeholder: z.enum(PLACEHOLDERS),
+    /** For whoever writes SQL for it (the assistant): how it differs from the dialect in "sql". */
+    notes: z.string().min(1).max(1000).optional(),
+    /** false when it has no user or password (a file). */
+    credentials: z.boolean().optional(),
+  })
+  .strict();
+export type ConnectorSpec = z.infer<typeof ConnectorSpecSchema>;
+
+/** A file format to download data in (its code is in the plugin's server module). */
+const FormatSpecSchema = z
+  .object({
+    id: z.string().regex(/^[a-z][a-z0-9-]{1,30}$/, 'Format ids use lowercase letters, digits and hyphens'),
+    title: z.string().min(1).max(60),
+    extension: z.string().regex(/^[a-z0-9]{1,8}$/),
+    contentType: z.string().regex(/^[a-z]+\/[\w.+-]+(?:; ?charset=[\w-]+)?$/),
+  })
+  .strict();
+export type FormatSpec = z.infer<typeof FormatSpecSchema>;
+
 const Manifest = z
   .object({
     name: z.string().regex(/^[a-z][a-z0-9-]{1,40}$/),
     version: z.string().min(1).max(40),
     title: z.string().min(1).max(80),
     description: z.string().min(1).max(1000),
-    entry: z.string().regex(/^[\w./-]+\.js$/),
+    /** The browser script that draws its components. */
+    entry: z.string().regex(/^[\w./-]+\.js$/).optional(),
+    /** The server module with its connectors and formats: an ES module. */
+    server: z.string().regex(/^[\w./-]+\.m?js$/).optional(),
     /** The contract version it was written for (PLATFORM_CONTRACT); 1 when left out. */
     platform: z.number().int().min(1).optional(),
-    components: z.array(ComponentSpecSchema).min(1),
+    components: z.array(ComponentSpecSchema).default([]),
+    themes: z.array(ThemeSpecSchema).max(20).default([]),
+    connectors: z.array(ConnectorSpecSchema).max(10).default([]),
+    formats: z.array(FormatSpecSchema).max(10).default([]),
   })
   .strict();
+type ManifestData = z.infer<typeof Manifest>;
 
-export interface Plugin extends z.infer<typeof Manifest> {
+export interface Plugin extends Omit<ManifestData, 'themes'> {
+  themes: ThemeSpec[];
   dir: string;
   /** Built-in plugins are enabled for every team. */
   builtin: boolean;
 }
+
+/** Kinds of connection and address schemes the platform has itself. */
+const OWN_KINDS = new Set(['clickhouse', 'postgres', 'mysql', 'files']);
+const OWN_SCHEMES = new Set(['http', 'https', 'postgres', 'postgresql', 'mysql', 'mariadb']);
+/** Formats the platform has itself. */
+const OWN_FORMATS = new Set(['csv', 'pdf']);
 
 export const BUILTIN_PLUGINS = new Set(['core']);
 const GENERIC_COMPONENT_ATTRIBUTES = new Set(['class', 'style', 'data-if', 'data-if-off']);
@@ -77,8 +145,26 @@ export function componentProblems(c: ComponentSpec): string[] {
 }
 
 /** What is wrong with a manifest beyond its shape; empty when the plugin can load. */
-export function manifestProblems(plugin: z.infer<typeof Manifest>): string[] {
+export function manifestProblems(plugin: ManifestData): string[] {
   const problems = plugin.components.flatMap(componentProblems);
+  if (!plugin.components.length && !plugin.themes.length && !plugin.connectors.length && !plugin.formats.length) {
+    problems.push('it adds nothing: give it components, themes, connectors or formats');
+  }
+  if (plugin.components.length && !plugin.entry) problems.push('its components need an "entry": the script that draws them');
+  if ((plugin.connectors.length || plugin.formats.length) && !plugin.server) problems.push('its connectors and formats need a "server" module');
+  for (const t of plugin.themes) {
+    const read = readTokens(t.tokens);
+    if ('problem' in read) problems.push(`theme ${t.id}: ${read.problem.message}`);
+  }
+  for (const c of plugin.connectors) {
+    if (OWN_KINDS.has(c.kind)) problems.push(`connector ${c.kind}: the platform has that kind itself`);
+    for (const scheme of c.schemes) if (OWN_SCHEMES.has(scheme)) problems.push(`connector ${c.kind}: the scheme ${scheme} is the platform's`);
+  }
+  for (const f of plugin.formats) if (OWN_FORMATS.has(f.id)) problems.push(`format ${f.id}: the platform has that format itself`);
+  const twice = (list: string[]) => list.filter((x, i) => list.indexOf(x) !== i);
+  for (const id of twice(plugin.themes.map((t) => t.id))) problems.push(`theme ${id} is there twice`);
+  for (const id of twice(plugin.formats.map((f) => f.id))) problems.push(`format ${id} is there twice`);
+  for (const id of twice(plugin.connectors.map((c) => c.kind))) problems.push(`connector ${id} is there twice`);
   if ((plugin.platform ?? 1) > PLATFORM_CONTRACT) {
     problems.push(`it was written for version ${plugin.platform} of the platform's contract, and this server knows up to ${PLATFORM_CONTRACT}: update the platform`);
   }
@@ -88,7 +174,7 @@ export function manifestProblems(plugin: z.infer<typeof Manifest>): string[] {
 }
 
 /** A manifest read as the registry reads it: its shape checked, then manifestProblems. */
-export function parseManifest(value: unknown): { manifest: z.infer<typeof Manifest> } | { problems: string[] } {
+export function parseManifest(value: unknown): { manifest: ManifestData } | { problems: string[] } {
   const result = Manifest.safeParse(value);
   if (!result.success) return { problems: [z.prettifyError(result.error)] };
   const problems = manifestProblems(result.data);
@@ -114,6 +200,10 @@ export class PluginRegistry {
   static load(dir: string, log: (message: string) => void = console.warn): PluginRegistry {
     const plugins: Plugin[] = [];
     const tags = new Set<string>();
+    // Connector kinds, address schemes and formats are the first plugin's that names them.
+    const kinds = new Set<string>();
+    const schemes = new Set<string>();
+    const formats = new Set<string>();
     if (!existsSync(dir)) {
       log(`Plugins folder not found: ${dir}`);
       return new PluginRegistry([]);
@@ -129,7 +219,7 @@ export class PluginRegistry {
         log(`Plugin "${name}" skipped: ${err instanceof Error ? err.message : err}`);
         continue;
       }
-      let parsed: z.infer<typeof Manifest>;
+      let parsed: ManifestData;
       try {
         const result = Manifest.safeParse(JSON.parse(readFileSync(manifestFile, 'utf8')));
         if (!result.success) {
@@ -144,16 +234,32 @@ export class PluginRegistry {
       const problems = manifestProblems(parsed);
       if (parsed.name !== name) problems.push(`its folder must be named "${parsed.name}"`);
       const root = resolve(folder);
-      const entry = resolve(root, parsed.entry);
-      if (!entry.startsWith(root + sep)) problems.push(`entry file ${parsed.entry} must be inside the plugin's folder`);
-      else if (!existsSync(entry)) problems.push(`entry file ${parsed.entry} not found`);
+      for (const [what, file] of [
+        ['entry', parsed.entry],
+        ['server', parsed.server],
+      ] as const) {
+        if (!file) continue;
+        const full = resolve(root, file);
+        if (!full.startsWith(root + sep)) problems.push(`${what} file ${file} must be inside the plugin's folder`);
+        else if (!existsSync(full)) problems.push(`${what} file ${file} not found`);
+      }
       for (const c of parsed.components) if (tags.has(c.tag)) problems.push(`component ${c.tag} already defined by another plugin`);
+      for (const c of parsed.connectors) {
+        if (kinds.has(c.kind)) problems.push(`connector ${c.kind} already defined by another plugin`);
+        for (const scheme of c.schemes) if (schemes.has(scheme)) problems.push(`the scheme ${scheme} is already another plugin's`);
+      }
+      for (const f of parsed.formats) if (formats.has(f.id)) problems.push(`format ${f.id} already defined by another plugin`);
       if (problems.length) {
         log(`Plugin "${name}" skipped: ${problems.join('; ')}`);
         continue;
       }
       for (const c of parsed.components) tags.add(c.tag);
-      plugins.push({ ...parsed, dir: resolve(folder), builtin: BUILTIN_PLUGINS.has(parsed.name) });
+      for (const c of parsed.connectors) {
+        kinds.add(c.kind);
+        for (const scheme of c.schemes) schemes.add(scheme);
+      }
+      for (const f of parsed.formats) formats.add(f.id);
+      plugins.push(pluginFrom(parsed, resolve(folder), BUILTIN_PLUGINS.has(parsed.name)));
     }
     return new PluginRegistry(plugins);
   }
@@ -181,7 +287,7 @@ export class PluginRegistry {
   scriptsFor(enabled: Iterable<string>): string[] {
     const on = new Set(enabled);
     return this.list()
-      .filter((p) => p.builtin || on.has(p.name))
+      .filter((p) => p.entry && p.components.length && (p.builtin || on.has(p.name)))
       .sort((a, b) => Number(b.builtin) - Number(a.builtin) || a.name.localeCompare(b.name))
       .map((p) => p.name);
   }
@@ -193,6 +299,31 @@ export class PluginRegistry {
     const full = resolve(p.dir, relative);
     return full.startsWith(p.dir + sep) && existsSync(full) ? full : undefined;
   }
+
+  /** Whether a file of a plugin is its server module, or inside the folder that holds it: never sent to browsers. */
+  isServerFile(name: string, relative: string): boolean {
+    const p = this.#plugins.get(name);
+    if (!p?.server) return false;
+    const full = resolve(p.dir, relative);
+    const server = resolve(p.dir, p.server);
+    const folder = resolve(server, '..');
+    return full === server || (folder !== p.dir && full.startsWith(folder + sep));
+  }
+
+  /** The design themes plugins offer, each with its plugin. */
+  themes(): (ThemeSpec & { plugin: string; pluginTitle: string })[] {
+    return this.list().flatMap((p) => p.themes.map((t) => ({ ...t, plugin: p.name, pluginTitle: p.title })));
+  }
+}
+
+/** A plugin as the registry keeps it, from a manifest without problems (manifestProblems): its themes' tokens read. */
+export function pluginFrom(parsed: ManifestData, dir: string, builtin: boolean): Plugin {
+  const themes = parsed.themes.map((t) => {
+    const read = readTokens(t.tokens);
+    if ('problem' in read) throw new Error(`theme ${t.id}: ${read.problem.message}`);
+    return { ...t, tokens: read.tokens };
+  });
+  return { ...parsed, themes, dir, builtin };
 }
 
 export { GENERIC_COMPONENT_ATTRIBUTES };

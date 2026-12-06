@@ -4,8 +4,9 @@ import { serve } from '@hono/node-server';
 import { Hono } from 'hono';
 import { staticRoutes } from './http/static.js';
 import { componentGuide } from './plugin-contract.js';
-import { parseManifest, PLATFORM_CONTRACT, PluginRegistry, type Plugin } from './plugins.js';
+import { parseManifest, PLATFORM_CONTRACT, pluginFrom, PluginRegistry, type Plugin } from './plugins.js';
 import { createPageRenderer } from './render.js';
+import { ServerPlugins } from './server-plugins.js';
 import { SampleSchema, type Sample } from './team-components.js';
 
 /**
@@ -138,8 +139,14 @@ function readPlugin(dir: string): { plugin: Plugin | null; sample: Sample; probl
   if ('problems' in parsed) return { plugin: null, sample, problems: parsed.problems.map((p) => `plugin.json: ${p}`), warnings };
   const manifest = parsed.manifest;
   if (folder.split(/[\\/]/).pop() !== manifest.name) problems.push(`The folder must be named "${manifest.name}", as the plugin.`);
-  const entry = resolve(folder, manifest.entry);
-  if (!entry.startsWith(folder) || !existsSync(entry)) problems.push(`The entry file ${manifest.entry} is not in the folder.`);
+  const entry = manifest.entry ? resolve(folder, manifest.entry) : null;
+  if (manifest.server) {
+    const server = resolve(folder, manifest.server);
+    if (!server.startsWith(folder) || !existsSync(server)) problems.push(`The server module ${manifest.server} is not in the folder.`);
+  }
+  if (!entry || !manifest.entry) {
+    // No components: nothing is drawn in the frame.
+  } else if (!entry.startsWith(folder) || !existsSync(entry)) problems.push(`The entry file ${manifest.entry} is not in the folder.`);
   else {
     const code = readFileSync(entry, 'utf8');
     try {
@@ -158,8 +165,8 @@ function readPlugin(dir: string): { plugin: Plugin | null; sample: Sample; probl
     } catch (err) {
       problems.push(`${SAMPLE_FILE} is not JSON: ${err instanceof Error ? err.message : err}`);
     }
-  } else warnings.push(`No ${SAMPLE_FILE}: the examples are drawn without data.`);
-  return { plugin: { ...manifest, dir: folder, builtin: false }, sample, problems, warnings };
+  } else if (manifest.components.length || manifest.formats.length) warnings.push(`No ${SAMPLE_FILE}: the examples are drawn without data.`);
+  return { plugin: pluginFrom(manifest, folder, false), sample, problems, warnings };
 }
 
 /** The platform's plugins with the one being written added (it replaces an installed one of the same name). */
@@ -187,8 +194,34 @@ export async function checkPlugin(o: { dir: string; pluginsDir: string; pictures
   const { registry, clashes } = registryWith(plugin, o.pluginsDir);
   lines.push(...clashes.map((c) => `✗ ${c}`));
   if (read.problems.length || clashes.length) return { ok: false, lines };
-  const renderer = createPageRenderer(registry, { executablePath: o.browser });
   let ok = true;
+  for (const theme of plugin.themes) lines.push(`✓ theme ${theme.id}: its colors read well on the page`);
+  if (plugin.server) {
+    // Its server code, loaded as the server loads it, and each format tried with the sample data.
+    const loaded = await ServerPlugins.load(new PluginRegistry([plugin]), [plugin.name], (m) => {
+      ok = false;
+      lines.push(`✗ ${m}`);
+    });
+    for (const k of loaded.kinds) lines.push(`✓ connector ${k.kind}: exported (try it with a connection of a team: ${k.example})`);
+    const [name, source] = Object.entries(read.sample)[0] ?? ['data', { columns: [], rows: [] }];
+    for (const f of loaded.formats) {
+      try {
+        const file = await loaded.write(f.id, { title: name, columns: source.columns, rows: source.rows, locale: 'en-US' });
+        if (!file.length) throw new Error('it wrote an empty file');
+        lines.push(`✓ format ${f.id}: wrote ${file.length} bytes from "${name}"`);
+        if (o.pictures) {
+          mkdirSync(o.pictures, { recursive: true });
+          writeFileSync(join(o.pictures, `${name}.${f.extension}`), file);
+        }
+      } catch (err) {
+        ok = false;
+        lines.push(`✗ format ${f.id}: ${err instanceof Error ? err.message : err}`);
+      }
+    }
+  }
+  // Only components are drawn: a plugin without them needs no browser.
+  if (!plugin.components.length) return { ok, lines };
+  const renderer = createPageRenderer(registry, { executablePath: o.browser });
   try {
     if (!(await renderer.available())) {
       return { ok: false, lines: [...lines, '✗ No browser to draw the examples with: install one with npx playwright install chromium, or name it with --browser.'] };
@@ -316,7 +349,7 @@ const PREVIEW_PAGE = `<!doctype html>
 export function previewPlugin(o: { dir: string; pluginsDir: string; port: number }): { url: string; close: () => void } {
   const folder = resolve(o.dir);
   const stamp = () =>
-    ['plugin.json', SAMPLE_FILE, ...(readPlugin(folder).plugin ? [readPlugin(folder).plugin!.entry] : [])]
+    ['plugin.json', SAMPLE_FILE, ...(readPlugin(folder).plugin?.entry ? [readPlugin(folder).plugin!.entry!] : [])]
       .map((f) => (existsSync(join(folder, f)) ? statSync(join(folder, f)).mtimeMs : 0))
       .join('-');
   const first = readPlugin(folder);

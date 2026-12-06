@@ -31,6 +31,7 @@ const services = {
   files: runtime.files,
   results: runtime.results,
   plugins: runtime.plugins,
+  serverPlugins: runtime.serverPlugins,
   timeZone: config.timeZone,
   publicUrl: config.publicUrl,
   currency: config.currency,
@@ -60,6 +61,8 @@ const server = serve({ fetch: app.fetch, hostname: config.host, port: config.por
       : 'Visitor addresses: from the connection (no reverse proxy; set TRUST_PROXY behind one)',
   );
   console.log(`Plugins: ${runtime.plugins.list().map((p) => p.name).join(', ') || 'none'}`);
+  const extra = [...runtime.serverPlugins.kinds.map((k) => `${k.title} (${k.plugin})`), ...runtime.serverPlugins.formats.map((f) => `${f.title} files (${f.plugin})`)];
+  if (extra.length) console.log(`From plugins' server code: ${extra.join(', ')}`);
   if (!config.databaseUrl) console.log(`Embedded database in ${config.dataDir}`);
   console.log(
     runtime.sharing === 'database'

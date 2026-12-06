@@ -104,7 +104,7 @@ Connections:
 | FUE-9 | MySQL/MariaDB and PostgreSQL connectors. | Later | Done. The address says the kind (postgres://, mysql://); read-only transactions with time limits, read-only checks in each dialect, and the PostgreSQL plan checked against the team's schemas |
 | FUE-11 | Tunnel or agent for databases on another network. | Later | Not started |
 | FUE-12 | Finer split: by table or by rows. | Later | Done. A team lead gives an area of the team, on a connection, a database user of its own (tried before it is saved) or no access (**Access by area**). Its members' queries, everywhere they run, use that user, so the database's privileges and row policies decide the tables and rows they read; the platform never rewrites a query. Cached results are kept per user, no access wins over another area, and two areas with users of their own are refused rather than one chosen. Guide with ClickHouse and PostgreSQL examples: [row-access.md](row-access.md) |
-| FUE-13 | More connectors and scheduled extracts. | Later | Partial: scheduled extracts done (a dataset saved on a schedule into a table of imported files, as a history with the time of each run or as a copy). More connectors are not |
+| FUE-13 | More connectors and scheduled extracts. | Later | Partial: scheduled extracts done (a dataset saved on a schedule into a table of imported files, as a history with the time of each run or as a copy). Connectors can now come from plugins (CMP-9), and SQLite ships as one; others (BigQuery, Snowflake, SQL Server) are not written |
 
 Datasets (the named, reusable queries behind every figure):
 
@@ -273,7 +273,7 @@ The second thing the assistant does: a person asks a question and it investigate
 | CMP-4 | Plugins: a package adds components without touching the platform. It is installed on the installation and each team enables the ones it uses. | Support | Done |
 | CMP-7 | Custom component: when none fits, the AI writes one inside the dashboard, with its own code. The team lead reviews and approves it; from then on it is a plugin the whole team uses. | Later | Done. `propose_component` (pt-x- tags), drawn at once with sample data for the assistant; drafts use it, a lead reviews each version (drawn, settings, code) and pages with it are published only once approved |
 | CMP-8 | Plugin development kit: project template, preview and tests. The contract is versioned. | Later | Done. `plugin new`, `plugin check` (draws every example in a headless browser), `plugin preview` and `plugin guide`; manifests name the contract version (`platform`); docs/plugins.md |
-| CMP-9 | Plugins can also add connectors, themes and output formats. | Later | Not started |
+| CMP-9 | Plugins can also add connectors, themes and output formats. | Later | Done. A manifest may add `themes` (design tokens, checked as an organization's; an admin adds one to its design systems as a copy), `connectors` (a kind of database by its address scheme, whose SQL follows the read-only checks of one of the platform's dialects; the platform binds the values and holds the answers to the connection's limits) and `formats` (data as another file, next to CSV in downloads, detail lists, share links and deliveries). Connectors and formats are server code, loaded only for the plugins `SERVER_PLUGINS` names. Three ship as examples: `sqlite` (files of `SQLITE_DIR`, read-only, each query in a process ended at its limit), `excel` (.xlsx) and `themes`. `plugin check` loads the server code and tries each format |
 | CMP-10 | Community plugin gallery. | Later | Not started |
 | MCP-2 | **The platform as an MCP client**: each team registers the MCP servers of its applications. | Later | Done: remote servers over Streamable HTTP, with a header key kept encrypted. See docs/apps-mcp.md |
 | MCP-3 | The team lead classifies each tool: read, sensitive (can expose secrets or personal data) or action (changes something). What the server declares is only a suggestion. An unclassified tool is not used. | Later | Done, with blocked as a fourth choice |
@@ -303,7 +303,7 @@ Core requirements, by step of the loop:
 | Sign-in and tokens | 2 | 0 | 0 |
 | **Core, total (61)** | **60** | **1** | **0** |
 
-Around the core: the 33 support requirements are done. Of the 38 later requirements, 19 are done (ANA-12, ANA-13, AUT-3, CMP-7, CMP-8, CON-3, CON-4, CON-6, CRE-12, FUE-9, FUE-12, IA-9, IA-10, SHR-3, SHR-4, SHR-5, TAB-8, TAB-14, TAB-16), 1 is partly covered (AUT-4) and the rest are not started.
+Around the core: the 33 support requirements are done. Of the 38 later requirements, 31 are done (ANA-12, ANA-13, AUT-3, CMP-7, CMP-8, CMP-9, CON-3, CON-4, CON-6, CRE-12, CRE-14, FUE-9, FUE-12, IA-9, IA-10, MCP-2 to MCP-9, SHR-3, SHR-4, SHR-5, TAB-8, TAB-14, TAB-15, TAB-16, TAB-18), 4 are partly covered (AUT-4, CRE-15, FUE-13, MCP-10) and 3 are not started (CMP-10, EQU-7, FUE-11).
 
 So the loop from creating a report to delivering it is built, and a first report no longer needs a database: a file or the sample data is enough. What is left in the core is the product's name (OSS-1).
 
@@ -328,7 +328,7 @@ In this order. Each item closes a gap in the core.
 5. **Open source basics** (OSS-1): license, contribution guide and public repository are done; the name is still the owner's decision.
 6. **Components from real reports** (CMP-6): done, with dependent and search filters (TAB-13).
 
-After the core, in the order they are most likely to matter: plugins for connectors, themes and formats (CMP-9), and application connectors over MCP (MCP-2 to MCP-10).
+After the core, in the order they are most likely to matter: plugins for connectors, themes and formats (CMP-9, done), and application connectors over MCP (MCP-2 to MCP-10, all but per-person sign-in done).
 
 What has been delivered so far is described in the README: the MCP server and the data layer, the page format with its components and plugins, administration, the Docker installation, the assistant next to the dashboard, the creation wizard, editing by selecting and touching, version history, the analysis assistant, guides, certified datasets, the audit log, the regional and currency settings, the controls to edit a component by hand, the design systems, the assistant looking at the dashboard, single sign-on, the team's own components, the plugin kit, alerts with reconciliation checks, embedding in other sites, scheduled investigations, two-step sign-in, and investigations shared with the team.
 
@@ -394,7 +394,7 @@ Example: an organization with a team per country, each with its Sales and Operat
 | NF-6 | **Languages**: translatable interface; Spanish and English from the start. | Done |
 | NF-7 | **Accessibility**: contrast, keyboard, color-blind-safe palettes. | Done. Checked palettes and accents, visible focus, phone layout; an automated WCAG 2.1 AA audit (axe) of the main pages in both themes, on desktop and phone widths, the dashboard's frame included, found and fixed: the tab bar's close buttons inside the tab list, buttons whose name did not hold their visible text (search, the person), row levels on a plain table, a page without a main heading. The end-to-end tests run the audit on eight pages in both themes and fail on any violation |
 | NF-8 | **Observability**: logs and metrics for queries, tools and AI calls. | Done. Query log, audit log and AI spending per team; `/metrics` in Prometheus' text format, for a scraper with `METRICS_TOKEN`: HTTP requests and their time by part of the platform, queries on the teams' connections and their time, the dashboard cache, the assistant's calls, tokens and cost, emails sent and refused, rows the housekeeping deleted, and the database, sessions and running answers at the moment |
-| NF-9 | **Extensibility**: connectors, components, themes and formats as documented plugins. | Partial. Components only |
+| NF-9 | **Extensibility**: connectors, components, themes and formats as documented plugins. | Done. Components, themes, connectors and download formats, in docs/plugins.md, with the kit to check them |
 | NF-10 | **AI cost**: cap per team, budget per question, progressive loading of guides and tools. | Done |
 | NF-11 | **Privacy**: questions and use of personal data are logged; configurable retention. | Done. Questions are logged; an organization admin chooses how long assistant conversations (with their evidence, files and ratings), the query log and the activity log are kept, and the hourly housekeeping deletes what is older (never an answer being written; spending is kept without what was asked); keeping less is confirmed first, and every change is in the activity log |
 | NF-12 | Open source **license** and contribution guide. | Moved to OSS-1 |

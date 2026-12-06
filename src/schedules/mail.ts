@@ -45,6 +45,8 @@ export interface Delivery {
   /** Data sources that could not be read. */
   failedSources: number;
   attachments: MailAttachment[];
+  /** The format of the attached data, as people know it: CSV, or a plugin's (Excel). */
+  dataFormat?: string | undefined;
   /** A test sent to the person who asked for it. */
   test: boolean;
   /** Sent to an address outside the team: no button to open the dashboard. */
@@ -73,7 +75,11 @@ const TEXT = {
     first: 'over the period',
     noFigures: 'This dashboard has no key figures to show here. Open it to see its charts and tables.',
     someFailed: (n: number) => `${n === 1 ? 'One data source' : `${n} data sources`} could not be read. Open the dashboard to see what happened.`,
-    attached: { csv: 'The data is attached as CSV.', pdf: 'The dashboard is attached as PDF.', both: 'The dashboard is attached as PDF, and its data as CSV.' },
+    attached: {
+      csv: (format: string) => `The data is attached as ${format}.`,
+      pdf: 'The dashboard is attached as PDF.',
+      both: (format: string) => `The dashboard is attached as PDF, and its data as ${format}.`,
+    },
     tab: (label: string) => `Tab: ${label}`,
     why: (who: string, team: string, when: string) => `${when}, because ${who} scheduled it in ${team}. To change it, open the dashboard and go to Share.`,
     whyOutside: (who: string, team: string, when: string) => `${when}, because ${who} (${team}) added you to this delivery.`,
@@ -108,7 +114,11 @@ const TEXT = {
     first: 'en el periodo',
     noFigures: 'Este tablero no tiene cifras clave que mostrar aquí. Ábrelo para ver sus gráficos y tablas.',
     someFailed: (n: number) => `${n === 1 ? 'Una fuente de datos no se pudo leer' : `${n} fuentes de datos no se pudieron leer`}. Abre el tablero para ver qué pasó.`,
-    attached: { csv: 'Los datos van adjuntos en CSV.', pdf: 'El tablero va adjunto en PDF.', both: 'El tablero va adjunto en PDF, y sus datos en CSV.' },
+    attached: {
+      csv: (format: string) => `Los datos van adjuntos en ${format}.`,
+      pdf: 'El tablero va adjunto en PDF.',
+      both: (format: string) => `El tablero va adjunto en PDF, y sus datos en ${format}.`,
+    },
     tab: (label: string) => `Pestaña: ${label}`,
     why: (who: string, team: string, when: string) => `${when}, porque ${who} lo programó en ${team}. Para cambiarlo, abre el tablero y ve a Compartir.`,
     whyOutside: (who: string, team: string, when: string) => `${when}, porque ${who} (${team}) te añadió a este envío.`,
@@ -196,12 +206,12 @@ function moment(date: Date, l: MailLocale, timeZone: string): string {
   }
 }
 
-/** What goes with the email, in words: the dashboard as PDF, its data as CSV, or both. */
-function attachedText(attachments: MailAttachment[], lang: Lang): string {
+/** What goes with the email, in words: the dashboard as PDF, its data as CSV (or a plugin's format), or both. */
+function attachedText(attachments: MailAttachment[], lang: Lang, format = 'CSV'): string {
   const pdf = attachments.some((a) => a.contentType === 'application/pdf');
-  const csv = attachments.some((a) => a.contentType.startsWith('text/csv'));
+  const data = attachments.some((a) => a.contentType !== 'application/pdf');
   const said = TEXT[lang].attached;
-  return pdf && csv ? said.both : pdf ? said.pdf : csv ? said.csv : '';
+  return pdf && data ? said.both(format) : pdf ? said.pdf : data ? said.csv(format) : '';
 }
 
 /**
@@ -285,7 +295,7 @@ export function deliveryMail(d: Delivery, l: MailLocale): MailMessage {
   const why = d.test ? said.test : d.outside ? said.whyOutside(d.scheduledBy, d.team, said.when) : said.why(d.scheduledBy, d.team, said.when);
   const heading = alert ? alertHeading(alert, l) : '';
   const lines = alert ? alertLines(alert, l) : [];
-  const attached = attachedText(d.attachments, lang);
+  const attached = attachedText(d.attachments, lang, d.dataFormat);
   const noFigures = d.outside ? T.noFiguresOutside : T.noFigures;
   const someFailed = d.outside ? T.someFailedOutside : T.someFailed;
 

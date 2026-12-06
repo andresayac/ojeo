@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Sparkles } from 'lucide-react';
-import { api, chat, downloadFile, errorText, type AiUsage, type ChatChange, type ChatContext, type CreatedLink, type Me } from '../api';
+import { api, chat, downloadFile, errorText, installationExtras, type AiUsage, type ChatChange, type ChatContext, type CreatedLink, type Me } from '../api';
 import { ChatPanel } from './ChatPanel';
 import { SharePanel } from './SharePanel';
 import { AccessPanel } from './dashboard/AccessPanel';
@@ -15,7 +15,7 @@ import { t } from '../i18n';
 import { Link, useLocation, useNavigate } from '../router';
 import { useTab, useTabActive, useTabTitle } from '../tabs';
 import { useShell } from '../shell';
-import { confirmAction, copyText, ErrorText, Icon, scrollToPoint } from '../ui';
+import { chooseDataFormat, confirmAction, copyText, ErrorText, Icon, scrollToPoint } from '../ui';
 import { DashboardHeader, DashboardTitle } from './dashboard/DashboardHeader';
 import { DrillPanel } from './dashboard/DrillPanel';
 import { FilterBar, updatedText } from './dashboard/filters';
@@ -316,9 +316,14 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
 
   const download = (source: string) => {
     if (!own(dash.doc.data, source)) return;
-    void downloadFile(`/api/dashboards/${encodeURIComponent(name)}/csv/${encodeURIComponent(source)}?${dataParams().toString()}`, exportName(source, 'csv')).catch(
-      (err: unknown) => setError(errorText(err, t('app.error'))),
-    );
+    void (async () => {
+      // CSV, or a format a plugin adds (Excel): asked only when there is more than CSV.
+      const format = await chooseDataFormat(installationExtras().formats, dash.doc.data?.[source]?.label ?? source);
+      if (!format) return;
+      const params = dataParams();
+      if (format.id !== 'csv') params.set('format', format.id);
+      await downloadFile(`/api/dashboards/${encodeURIComponent(name)}/csv/${encodeURIComponent(source)}?${params.toString()}`, exportName(source, format.extension));
+    })().catch((err: unknown) => setError(errorText(err, t('app.error'))));
   };
 
   const onFrameRequest = (r: FrameRequest) => {
@@ -669,6 +674,7 @@ export function DashboardView(props: { name: string; me: Me; team: Me['teams'][n
           {drill && (
             <DrillPanel
               base={`/api/dashboards/${encodeURIComponent(name)}`}
+              formats={installationExtras().formats}
               request={drill}
               label={own(dash.doc.drill, drill.name)?.label ?? drill.name}
               params={dataParams()}

@@ -27,15 +27,12 @@ import {
   setPluginEnabled,
   type Role,
 } from './admin.js';
-import { createClickHouseConnector } from './connectors/clickhouse.js';
 import { componentGuide } from './plugin-contract.js';
+import { usesCredentials } from './connectors/kinds.js';
 import { checkPlugin, newPlugin, previewPlugin } from './plugin-kit.js';
-import { createMysqlConnector } from './connectors/mysql.js';
 import { clearTwoFactor } from './two-factor.js';
-import { createPostgresConnector } from './connectors/postgres.js';
 
 /** A throwaway connector per kind of database, to check a credential before saving it. */
-const PROBES = { clickhouse: createClickHouseConnector, postgres: createPostgresConnector, mysql: createMysqlConnector };
 import { addOrganizationAdmin, createPasswordReset, listPeopleAdmins, removeOrganizationAdmin, setInstallationAdmin } from './access.js';
 
 const HELP = `Dashboard platform administration
@@ -60,9 +57,9 @@ Usage: npm run cli -- <command> [options]
   area add --team <org/team> --area <id> --email <email>
   token create --team <org/team> --email <email> [--name <text>]
   token revoke --prefix <pt_...>
-  connection create --team <org/team> --name <id> --url <http://host:8123 | postgres://host:5432/db | mysql://host:3306> --user <user>
+  connection create --team <org/team> --name <id> --url <http://host:8123 | postgres://host:5432/db | mysql://host:3306 | a plugin's> --user <user>
                     [--databases <db1,db2>] [--timeout <seconds>] [--rows <n>]
-                    Asks for the password (or reads CONNECTION_PASSWORD).
+                    Asks for the password (or reads CONNECTION_PASSWORD). A plugin's kind without credentials (sqlite:sales.db) takes neither.
   connection databases --team <org/team> --name <id> --databases <db1,db2>
   connection test --team <org/team> --name <id>
   plugin list
@@ -292,17 +289,16 @@ async function run(rt: Runtime, command: string, action: string | undefined, fla
       const team = need(flags, 'team');
       const name = need(flags, 'name');
       const url = need(flags, 'url');
-      const username = need(flags, 'user');
+      // The kind of database comes from the address: http(s) for ClickHouse, postgres:// or mysql://, or a plugin's scheme.
+      const kind = connectionKind(connectionUrl(url));
+      // A file (a plugin's kind without credentials) has no user or password.
+      const withCredentials = usesCredentials(kind);
+      const username = withCredentials ? need(flags, 'user') : '';
       const databases = list(flags.databases);
       const timeoutS = positiveInt(flags.timeout, 'timeout');
       const maxRows = positiveInt(flags.rows, 'rows');
-      const password = process.env['CONNECTION_PASSWORD'] ?? (await askHidden(`Password for ${username}: `));
-      // The kind of database comes from the address: http(s) for ClickHouse, postgres:// or mysql://.
-      const kind = connectionKind(connectionUrl(url));
-      const probe = PROBES[kind](
-        { url, username, timeoutMs: 30_000, maxRows: CONNECTION_DEFAULTS.maxRows, maxConcurrent: 1 },
-        password,
-      );
+      const password = withCredentials ? (process.env['CONNECTION_PASSWORD'] ?? (await askHidden(`Password for ${username}: `))) : '';
+      const probe = rt.pool.probe(kind, { url, username, timeoutMs: 30_000, maxRows: CONNECTION_DEFAULTS.maxRows, maxConcurrent: 1 }, password);
       let reachable: string[];
       try {
         reachable = await probe.listDatabases();
@@ -350,8 +346,16 @@ async function run(rt: Runtime, command: string, action: string | undefined, fla
     case 'plugin list': {
       const plugins = rt.plugins.list();
       if (!plugins.length) console.log(`No plugins found in ${rt.config.pluginsDir}.`);
+      const running = new Set(rt.serverPlugins.kinds.map((k) => k.plugin).concat(rt.serverPlugins.formats.map((f) => f.plugin)));
       for (const p of plugins) {
-        console.log(`${p.name} ${p.version}${p.builtin ? ' (built in)' : ''}: ${p.title}. Components: ${p.components.map((c) => c.tag).join(', ')}`);
+        const parts = [
+          p.components.length ? `components: ${p.components.map((c) => c.tag).join(', ')}` : '',
+          p.themes.length ? `themes: ${p.themes.map((t) => t.name).join(', ')}` : '',
+          p.connectors.length ? `connectors: ${p.connectors.map((c) => c.title).join(', ')}` : '',
+          p.formats.length ? `formats: ${p.formats.map((f) => f.title).join(', ')}` : '',
+          p.server ? (running.has(p.name) ? 'server code running' : 'server code off (SERVER_PLUGINS)') : '',
+        ].filter(Boolean);
+        console.log(`${p.name} ${p.version}${p.builtin ? ' (built in)' : ''}: ${p.title}. ${parts.join('; ')}`);
       }
       return;
     }

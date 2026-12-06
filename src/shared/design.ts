@@ -162,6 +162,53 @@ export function themeColors(tokens: DesignTokens, mode: 'light' | 'dark'): { acc
   return { accent, accentSoft, series };
 }
 
+/** Why tokens cannot be used: a sentence, and its message code and values for other languages. */
+export interface TokenProblem {
+  message: string;
+  code: string;
+  params?: Record<string, string | number>;
+}
+
+/**
+ * Tokens as someone wrote them (a person, a plugin's theme), checked: every
+ * problem is named, with what would be right.
+ */
+export function readTokens(input: unknown): { tokens: DesignTokens } | { problem: TokenProblem } {
+  const problem = (message: string, code: string, params?: Record<string, string | number>) => ({ problem: { message, code, ...(params ? { params } : {}) } });
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return problem('Send the design as an object of tokens.', 'design.invalid');
+  const v = input as Record<string, unknown>;
+  const accent = hexColor(v['accent']);
+  if (!accent) return problem('The accent must be a color like #047857.', 'design.accent');
+  const low = accentProblem(accent);
+  if (low) {
+    return problem(`The accent ${accent} is too light to read as text on the page (${low.contrast}:1; it needs 4.5:1). Pick a darker shade.`, 'design.accent_contrast', {
+      p1: accent,
+      p2: low.contrast,
+    });
+  }
+  const raw = Array.isArray(v['palette']) ? v['palette'] : [];
+  const palette = raw.map(hexColor);
+  if (raw.length < MIN_PALETTE || raw.length > MAX_PALETTE || palette.some((c) => c === null)) {
+    return problem(`The chart palette needs ${MIN_PALETTE} to ${MAX_PALETTE} colors like #257de0.`, 'design.palette', { p1: MIN_PALETTE, p2: MAX_PALETTE });
+  }
+  if (new Set(palette).size !== palette.length) return problem('Each color of the chart palette must be different.', 'design.palette_repeated');
+  const lists = { font: DESIGN_FONTS, display: DESIGN_DISPLAYS, radius: DESIGN_RADII, cards: DESIGN_CARDS, tables: DESIGN_TABLES } as const;
+  for (const [name, list] of Object.entries(lists) as [string, readonly (string | number)[]][]) {
+    if (!list.includes(v[name] as string | number)) return problem(`"${name}" must be one of: ${list.join(', ')}.`, 'design.token', { p1: name, p2: list.join(', ') });
+  }
+  return {
+    tokens: {
+      accent,
+      palette: palette as string[],
+      font: v['font'] as DesignFont,
+      display: v['display'] as DesignDisplay,
+      radius: v['radius'] as DesignRadius,
+      cards: v['cards'] as DesignCards,
+      tables: v['tables'] as DesignTables,
+    },
+  };
+}
+
 const oneOf = <T extends string | number>(list: readonly T[], value: unknown, fallback: T): T => (list.includes(value as T) ? (value as T) : fallback);
 
 /**

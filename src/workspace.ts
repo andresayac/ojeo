@@ -17,10 +17,20 @@ import { filesConnection } from './imports.js';
 import type { ColumnInfo } from './connectors/types.js';
 import { checkFileSql, checkMysqlSql, checkPostgresSql, checkReadOnlySql, findAppRefs, findDatasetRefs, findPlaceholders, type AppRef, type SqlDialect } from './sql-guard.js';
 import { appTable, appTableName } from './apps/tables.js';
+import { pluginKind } from './connectors/kinds.js';
 
-/** The SQL dialect of a kind of connection: imported files are read with DuckDB. */
+/** The SQL dialect of a kind of connection: imported files are read with DuckDB; a plugin's kind says whose it follows. */
 export function dialectOf(kind: string): SqlDialect {
+  const added = pluginKind(kind);
+  if (added) return added.sql;
   return kind === 'files' ? 'duckdb' : kind === 'postgres' ? 'postgres' : kind === 'mysql' ? 'mysql' : 'clickhouse';
+}
+
+/** How a connection's SQL is named to the assistant: a plugin's kind by its own name, with how it differs. */
+function dialectName(kind: string): string {
+  const added = pluginKind(kind);
+  if (!added) return DIALECT_NAMES[dialectOf(kind)];
+  return `${added.title} (checked as ${DIALECT_NAMES[added.sql]})${added.notes ? `. ${added.notes}` : ''}`;
 }
 
 /** How a connection's SQL is named to the assistant. */
@@ -456,7 +466,7 @@ export class Workspace {
         name: c.name,
         kind: c.kind,
         // Placeholders are {name:Type} in every dialect.
-        sql_dialect: DIALECT_NAMES[dialectOf(c.kind)],
+        sql_dialect: dialectName(c.kind),
         databases: c.databases,
         query_timeout_s: Math.round(c.settings.timeoutMs / 1000),
       })),

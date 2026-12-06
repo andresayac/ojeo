@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { RefreshCw } from 'lucide-react';
 import { ApiError, downloadFile, errorText, getJson, isApiError, sharing, teamSharing, type DashboardData, type FilterValues, type SharedDashboard } from '../api';
 import { relativeTime, t } from '../i18n';
-import { ErrorText, Icon, LanguageSelect } from '../ui';
+import { chooseDataFormat, ErrorText, Icon, LanguageSelect } from '../ui';
 import { useLocation } from '../router';
 import { useTabTitle } from '../tabs';
 import { DrillPanel } from './dashboard/DrillPanel';
@@ -223,7 +223,14 @@ export function SharedView({ source, theme, embed }: { source: SharedSource; the
   // With a password, the key goes in a header and the file is saved from memory: never in an address.
   const downloadCsv = (source: string) => {
     if (!page || !own(page.doc.data, source)) return;
-    void downloadFile(`${base}/csv/${encodeURIComponent(source)}?${toParams(values).toString()}`, `${source}.csv`, key).catch((err: unknown) => {
+    void (async () => {
+      // CSV, or a format a plugin adds (Excel): asked only when there is more than CSV.
+      const format = await chooseDataFormat(page.data_formats ?? [], page.doc.data?.[source]?.label ?? source);
+      if (!format) return;
+      const params = toParams(values);
+      if (format.id !== 'csv') params.set('format', format.id);
+      await downloadFile(`${base}/csv/${encodeURIComponent(source)}?${params.toString()}`, `${source}.${format.extension}`, key);
+    })().catch((err: unknown) => {
       if (isApiError(err, 401)) locked(err);
       else setError(errorText(err, t('app.error')));
     });
@@ -415,6 +422,7 @@ export function SharedView({ source, theme, embed }: { source: SharedSource; the
             <DrillPanel
               base={base}
               shareKey={key}
+              formats={page?.data_formats}
               request={drill}
               label={own(dash.doc.drill, drill.name)?.label ?? drill.name}
               params={toParams(values)}

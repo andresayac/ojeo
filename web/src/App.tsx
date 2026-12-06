@@ -1,6 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { Info, RefreshCw, TriangleAlert, X } from 'lucide-react';
-import { api, errorText, isApiError, onSessionEnded, onTeamChanged, setActiveTeam, type Me } from './api';
+import { api, errorText, isApiError, onSessionEnded, onTeamChanged, setActiveTeam, setInstallationExtras, type Me } from './api';
 import { currentLanguage, onLanguageChange, t } from './i18n';
 import { Icon, PageErrorBoundary, PageLoading } from './ui';
 import { forgetStoredWork, setStorageUser, Shell } from './shell';
@@ -99,6 +99,7 @@ export function App({ first }: { first?: Promise<FirstMe> | undefined }) {
     // Before anything is drawn for this person: what the browser keeps is theirs.
     setStorageUser(next.user.email);
     setActiveTeam(next.active_team);
+    setInstallationExtras(next);
     setMe(next);
     setFailed(false);
   }, []);

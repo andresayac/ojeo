@@ -176,11 +176,13 @@ test('a delivery by email is scheduled, and a test of it arrives with the dashbo
   await expect(panel.getByRole('checkbox', { name: /admin/ })).toBeChecked();
   await panel.getByLabel('Period').selectOption('last_7_days');
   await panel.getByLabel('Attach the dashboard as PDF').check();
-  await panel.getByLabel('Attach the data as CSV').check();
+  // The data in a format the excel plugin adds, next to CSV.
+  await panel.getByRole('checkbox', { name: 'Attach the data as' }).check();
+  await panel.getByLabel('Format of the data').selectOption('xlsx');
   await panel.getByRole('button', { name: 'Schedule', exact: true }).click();
   await expect(panel.getByText('Delivery saved.')).toBeVisible();
   await expect(panel.getByRole('listitem').filter({ hasText: 'Every Monday at 08:00' })).toContainText('Last 7 days');
-  await expect(panel.getByRole('listitem').filter({ hasText: 'Every Monday at 08:00' })).toContainText('with PDF and CSV');
+  await expect(panel.getByRole('listitem').filter({ hasText: 'Every Monday at 08:00' })).toContainText('with PDF and the data in Excel');
   await panel.getByRole('button', { name: 'Send me a test' }).click();
   // The server prints the dashboard in its own headless browser first.
   await expect(panel.getByText('Test sent to your email.')).toBeVisible({ timeout: 30_000 });
@@ -194,14 +196,16 @@ test('a delivery by email is scheduled, and a test of it arrives with the dashbo
   expect(sent[0]!.text).toMatch(/Revenue: \$[\d,.]+/);
   expect(sent[0]!.html).toContain(`/d/${DASHBOARD}?period=last_7_days`);
   // The dashboard printed as a PDF first, then the data.
-  const [pdf, ...csv] = sent[0]!.attachments;
+  const [pdf, ...data] = sent[0]!.attachments;
   expect(pdf).toMatchObject({ contentType: 'application/pdf', filename: expect.stringMatching(/^sample-sales-\d{4}-\d{2}-\d{2}\.pdf$/) });
   const printed = Buffer.from(pdf!.content, 'base64');
   expect(printed.subarray(0, 5).toString()).toBe('%PDF-');
   // Kept with the run's results (dist/e2e-results), to look at.
   writeFileSync(test.info().outputPath('delivery.pdf'), printed);
-  expect(csv.length).toBeGreaterThan(0);
-  expect(sent[0]!.text).toContain('The dashboard is attached as PDF, and its data as CSV.');
+  expect(data.length).toBeGreaterThan(0);
+  expect(data[0]).toMatchObject({ contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', filename: expect.stringMatching(/\.xlsx$/) });
+  expect(Buffer.from(data[0]!.content, 'base64').subarray(0, 2).toString()).toBe('PK');
+  expect(sent[0]!.text).toContain('The dashboard is attached as PDF, and its data as Excel.');
 });
 
 test('an alert is set on a key figure, says how it stands now, and its test says it holds', async () => {

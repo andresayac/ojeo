@@ -25,6 +25,7 @@ import {
   type Role,
   type TeamRef,
 } from '../admin.js';
+import { pluginKind, usesCredentials } from '../connectors/kinds.js';
 import {
   canManageOrganization,
   canManageTeam,
@@ -366,6 +367,8 @@ export function adminRoutes(app: ApiApp, services: PlatformServices, options: Ad
           )[0]?.n ?? 0,
         delivery_domains: await deliveryDomainsOf(org.id),
         design_systems: await listDesignSystems(db, org.id),
+        // Themes plugins offer: an admin adds one as a design system of the organization, a copy it can then change.
+        plugin_themes: services.plugins.themes().map((t) => ({ plugin: t.plugin, plugin_title: t.pluginTitle, id: t.id, name: t.name, description: t.description ?? '', tokens: t.tokens })),
         sso: await ssoSettings(db, org.id, options.publicUrl),
         sso_redirect_uri: `${options.publicUrl}${SSO_CALLBACK_PATH}`,
         // Addresses outside the teams that deliveries go to now, in the approved domains or not.
@@ -1119,6 +1122,14 @@ export function adminRoutes(app: ApiApp, services: PlatformServices, options: Ad
       // What the other end answered stays in the server's log: it may be an internal
       // service's page, and the address is whatever the lead typed.
       console.error('[connection check]', settings.url, err instanceof Error ? err.message : String(err));
+      // A plugin's connector says what is wrong in its own words (its code is the server's own, allowed by whoever runs it).
+      const added = pluginKind(connectionKind(settings.url));
+      if (added && err instanceof UserError) {
+        throw new UserError(`Could not connect to ${settings.url}: ${err.message.slice(0, 300)}`, 'invalid', 'connection.plugin_failed', {
+          p1: settings.url,
+          p2: err.message.slice(0, 300),
+        });
+      }
       const reason = connectionProblem(err);
       throw new UserError(`Could not connect to ${settings.url} as ${settings.username}: ${reason.text}`, 'invalid', reason.code, {
         p1: settings.url,
@@ -1159,6 +1170,8 @@ export function adminRoutes(app: ApiApp, services: PlatformServices, options: Ad
         'connection.password_again',
       );
     }
+    // A kind without credentials (a plugin's file database) has neither user nor password.
+    if (url && !usesCredentials(connectionKind(url))) return { url, username: '', password: '' };
     const password = typed ?? (stored && sameTarget ? pool.box.open(stored.secret) : undefined);
     if (!url || !username || password === undefined) throw new UserError('Give the address, the database user and the password.', 'invalid', 'connection.credential_required');
     return { url, username, password };
@@ -1179,8 +1192,9 @@ export function adminRoutes(app: ApiApp, services: PlatformServices, options: Ad
       const team = await managedTeam(c, s.userId);
       const b = await body(c);
       const url = connectionUrl(str(b, 'url') ?? '');
-      const username = (str(b, 'username') ?? '').trim();
-      const password = str(b, 'password') ?? '';
+      const credentials = usesCredentials(connectionKind(url));
+      const username = credentials ? (str(b, 'username') ?? '').trim() : '';
+      const password = credentials ? (str(b, 'password') ?? '') : '';
       const databases = list(b['databases']) ?? [];
       if (!databases.length) throw new UserError('Choose at least one database for the team.', 'invalid', 'connection.no_databases');
       const extra = checkChosen(await reachable({ url, username }, password), databases);

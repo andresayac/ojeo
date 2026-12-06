@@ -1,0 +1,16 @@
+{
+  "name": "excel",
+  "version": "1.0.0",
+  "title": "Excel",
+  "description": "Downloads data as Excel workbooks (.xlsx): one sheet with the columns as a header row, numbers as numbers and dates as dates, the header frozen and filters on.",
+  "server": "server/index.js",
+  "platform": 1,
+  "formats": [
+    {
+      "id": "xlsx",
+      "title": "Excel",
+      "extension": "xlsx",
+      "contentType": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    }
+  ]
+}

@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react';
-import { admin, type AreaConnectionAccess, type TeamAdmin } from '../api';
+import { admin, installationExtras, type AreaConnectionAccess, type TeamAdmin } from '../api';
 import { t } from '../i18n';
 import { ErrorText, Notice, useAction } from '../ui';
 
@@ -22,7 +22,8 @@ export function AreaAccess({
 }) {
   const [editing, setEditing] = useState<string | null>(null);
   const [notice, setNotice] = useState('');
-  const files = conn.kind === 'files';
+  // Imported files, and a plugin's kind without users (a SQLite file): an area reads it all or not at all.
+  const files = conn.kind === 'files' || installationExtras().kinds.some((k) => k.kind === conn.kind && !k.credentials);
   const ofArea = (id: string) => conn.access.find((x) => x.area === id);
   const changed = conn.access.length;
 

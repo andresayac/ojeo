@@ -7,7 +7,7 @@ import type { ConnectionSettings } from './connectors/types.js';
 import type { PluginRegistry } from './plugins.js';
 import { clearSignInBrake, hashPassword } from './sessions.js';
 import { MAX_EMAIL_LENGTH, MAX_PASSWORD_LENGTH } from './limiter.js';
-import { connectionKind, type ConnectionKind } from './shared/connection-kind.js';
+import { kindOfUrl, pluginKinds, serverCodeRuns, usesCredentials } from './connectors/kinds.js';
 import { teamAccess } from './connection-access.js';
 
 /**
@@ -317,6 +317,10 @@ export async function setPluginEnabled(db: Db, plugins: PluginRegistry, input: {
     throw new UserError(`Plugin "${input.plugin}" is not installed. Installed: ${plugins.list().map((p) => p.name).join(', ') || 'none'}.`, 'invalid', 'plugin.not_installed', { p1: input.plugin, p2: plugins.list().map((p) => p.name).join(', ') || 'none' });
   }
   if (plugin.builtin) throw new UserError(`"${plugin.name}" is built in and always enabled.`, 'invalid', 'plugin.builtin', { p1: plugin.name });
+  // Themes, connectors and formats are for everyone: only components are chosen team by team.
+  if (!plugin.components.length) {
+    throw new UserError(`"${plugin.name}" adds no components, so there is nothing to enable for a team: what it adds is there for everyone.`, 'invalid', 'plugin.no_components', { p1: plugin.name });
+  }
   if (input.enabled) {
     await db.query('INSERT INTO team_plugins (team_id, plugin) VALUES ($1, $2) ON CONFLICT DO NOTHING', [team.id, plugin.name]);
   } else {
@@ -327,7 +331,8 @@ export async function setPluginEnabled(db: Db, plugins: PluginRegistry, input: {
 export interface ConnectionInput {
   team: string;
   name: string;
-  kind: ConnectionKind;
+  /** The platform's (clickhouse, postgres, mysql) or a plugin's. */
+  kind: string;
   url: string;
   username: string;
   password: string;
@@ -353,7 +358,7 @@ export async function createConnection(db: Db, box: SecretBox, input: Connection
   if (!CONNECTION_NAME.test(input.name)) {
     throw new UserError(`Invalid connection name "${input.name}". Use lowercase letters, digits, hyphens and underscores.`, 'invalid', 'connection.name_invalid', { p1: input.name });
   }
-  if (!input.username.trim()) throw new UserError('The connection needs a database user.', 'invalid', 'connection.user_required');
+  if (usesCredentials(input.kind) && !input.username.trim()) throw new UserError('The connection needs a database user.', 'invalid', 'connection.user_required');
   const settings = {
     url: connectionUrl(input.url),
     username: input.username.trim(),
@@ -494,7 +499,7 @@ export async function updateConnection(
     }
   }
   if (input.username !== undefined) {
-    if (!input.username.trim()) throw new UserError('The connection needs a database user.', 'invalid', 'connection.user_required');
+    if (usesCredentials(conn.kind) && !input.username.trim()) throw new UserError('The connection needs a database user.', 'invalid', 'connection.user_required');
     settings.username = input.username.trim();
   }
   if (input.timeoutMs !== undefined) settings.timeoutMs = input.timeoutMs;
@@ -507,9 +512,14 @@ export async function updateConnection(
   ]);
 }
 
-/** Checks a connection address and returns it without a trailing slash. */
-export { connectionKind, type ConnectionKind } from './shared/connection-kind.js';
+export type { ConnectionKind } from './shared/connection-kind.js';
 
+/** The kind of database an address reaches: the platform's, or a plugin's by its scheme. */
+export function connectionKind(url: string): string {
+  return kindOfUrl(url);
+}
+
+/** Checks a connection address and returns it without a trailing slash. */
 export function connectionUrl(value: string): string {
   let url: URL;
   try {
@@ -517,8 +527,16 @@ export function connectionUrl(value: string): string {
   } catch {
     throw new UserError(`Invalid address: ${value}. Example: http://10.0.0.5:8123`, 'invalid', 'connection.url_invalid', { p1: value });
   }
-  if (!['http:', 'https:', 'postgres:', 'postgresql:', 'mysql:', 'mariadb:'].includes(url.protocol)) {
-    throw new UserError('The address must start with http:// or https:// (ClickHouse), postgres:// (PostgreSQL) or mysql:// (MySQL, MariaDB).', 'invalid', 'connection.url_scheme');
+  const added = pluginKinds();
+  const schemes = added.flatMap((k) => k.schemes.map((scheme) => `${scheme}:`));
+  if (![...['http:', 'https:', 'postgres:', 'postgresql:', 'mysql:', 'mariadb:'], ...schemes].includes(url.protocol)) {
+    const others = added.map((k) => `, ${k.example.split(':')[0]}: (${k.title})`).join('');
+    throw new UserError(
+      `The address must start with http:// or https:// (ClickHouse), postgres:// (PostgreSQL) or mysql:// (MySQL, MariaDB)${others}.`,
+      'invalid',
+      added.length ? 'connection.url_scheme_more' : 'connection.url_scheme',
+      added.length ? { p1: added.map((k) => `${k.example.split(':')[0]}: (${k.title})`).join(', ') } : undefined,
+    );
   }
   if (url.username || url.password) throw new UserError('Do not put a user or password inside the address.', 'invalid', 'connection.url_credentials');
   // A PostgreSQL connection is to one database: its name ends the address.
@@ -672,7 +690,15 @@ export async function teamAdminView(db: Db, plugins: PluginRegistry, teamId: str
       builtin: p.builtin,
       enabled: p.builtin || enabled.has(p.name),
       components: p.components.map((c) => c.tag),
+      // What else it adds: themes for the organization's design systems, kinds of database and file formats for everyone.
+      themes: p.themes.map((t) => t.name),
+      connectors: p.connectors.map((c) => c.title),
+      formats: p.formats.map((f) => f.title),
+      // Its connectors and formats are off when whoever runs the server did not allow its server code.
+      server_off: Boolean(p.server) && !serverCodeRuns(p.name),
     })),
+    // Kinds of database plugins add, for the connection form: the schemes that pick them and whether they take a user and password.
+    connection_kinds: pluginKinds().map((k) => ({ kind: k.kind, title: k.title, description: k.description, schemes: k.schemes, example: k.example, credentials: k.credentials })),
   };
 }
 

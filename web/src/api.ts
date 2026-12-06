@@ -268,6 +268,15 @@ export interface SharedDashboard {
   fixed?: string[];
   /** A page made outside the platform draws it. */
   page?: OutsidePage | null;
+  /** Formats plugins add to download data in, besides CSV. */
+  data_formats?: DataFormat[];
+}
+
+/** A file format a plugin adds to download data in (xlsx), besides CSV. */
+export interface DataFormat {
+  id: string;
+  title: string;
+  extension: string;
 }
 
 /** A team's own component in the team's settings: its approved version and any waiting for review. */
@@ -430,6 +439,22 @@ export interface Me {
   active_team: string | null;
   locale: string;
   mcp_url: string;
+  /** Formats plugins add to download data in, besides CSV. */
+  data_formats?: DataFormat[];
+  /** Kinds of database plugins add, for the connection form. */
+  connection_kinds?: PluginConnectionKind[];
+}
+
+/** What plugins add to this installation, as /api/me says: kept here for the pages that offer it. */
+let extras: { formats: DataFormat[]; kinds: PluginConnectionKind[] } = { formats: [], kinds: [] };
+
+export function setInstallationExtras(me: Pick<Me, 'data_formats' | 'connection_kinds'>): void {
+  extras = { formats: me.data_formats ?? [], kinds: me.connection_kinds ?? [] };
+}
+
+/** Download formats and kinds of database plugins add here. */
+export function installationExtras(): { formats: DataFormat[]; kinds: PluginConnectionKind[] } {
+  return extras;
 }
 
 /** Who a published dashboard is for: its owner, its area's members (and the team's leads), or the whole team. */
@@ -568,6 +593,8 @@ export interface Schedule {
   hour: number;
   filters: Record<string, string | string[]>;
   attach_csv: boolean;
+  /** The format its data goes in: csv, or one a plugin adds (xlsx). */
+  data_format?: string;
   /** The dashboard goes printed as a PDF. */
   attach_pdf: boolean;
   paused: boolean;
@@ -619,6 +646,7 @@ export interface ScheduleInput {
   filters: Record<string, string | string[]>;
   recipients: string[];
   attach_csv: boolean;
+  data_format?: string;
   attach_pdf: boolean;
   condition: AlertCondition | null;
 }
@@ -945,7 +973,23 @@ export interface TeamAdmin {
     /** Areas that query it otherwise than with the team's database user. */
     access: AreaConnectionAccess[];
   }[];
-  plugins: { name: string; title: string; description: string; version: string; builtin: boolean; enabled: boolean; components: string[] }[];
+  plugins: {
+    name: string;
+    title: string;
+    description: string;
+    version: string;
+    builtin: boolean;
+    enabled: boolean;
+    components: string[];
+    /** What else it adds, for everyone: themes for design systems, kinds of database, file formats. */
+    themes?: string[];
+    connectors?: string[];
+    formats?: string[];
+    /** Its connectors and formats are off: whoever runs the server did not allow its server code. */
+    server_off?: boolean;
+  }[];
+  /** Kinds of database plugins add, for the connection form. */
+  connection_kinds?: PluginConnectionKind[];
   ai: AiUsage;
   /** Where the team works; each null field takes the installation's (region_defaults). */
   region: TeamRegion;
@@ -1422,9 +1466,31 @@ export interface OrganizationAdmin {
   delivery_domains: string[];
   outside_recipients: number;
   design_systems: DesignSystem[];
+  /** Themes plugins offer, to add as design systems. */
+  plugin_themes?: PluginTheme[];
   /** The organization's single sign-on, null when it has none; the redirect URI its provider must know. */
   sso: SsoSettings | null;
   sso_redirect_uri: string;
+}
+
+/** A kind of database a plugin adds: the address schemes that pick it, and whether it takes a user and password. */
+export interface PluginConnectionKind {
+  kind: string;
+  title: string;
+  description: string;
+  schemes: string[];
+  example: string;
+  credentials: boolean;
+}
+
+/** A theme a plugin offers, to add as a design system of the organization. */
+export interface PluginTheme {
+  plugin: string;
+  plugin_title: string;
+  id: string;
+  name: string;
+  description: string;
+  tokens: DesignTokens;
 }
 
 /** A rule of single sign-on: people in this group of the provider ("*": everyone) get this team and role. */

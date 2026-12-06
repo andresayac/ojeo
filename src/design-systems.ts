@@ -2,21 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { Db } from './db.js';
 import { UserError } from './errors.js';
 import { slugify } from './admin.js';
-import {
-  accentProblem,
-  cleanDesign,
-  DESIGN_CARDS,
-  DESIGN_DISPLAYS,
-  DESIGN_FONTS,
-  DESIGN_RADII,
-  DESIGN_SLUG,
-  DESIGN_TABLES,
-  hexColor,
-  MAX_PALETTE,
-  MIN_PALETTE,
-  PLATFORM_SYSTEM,
-  type DesignTokens,
-} from './shared/design.js';
+import { cleanDesign, DESIGN_SLUG, PLATFORM_SYSTEM, readTokens, type DesignTokens } from './shared/design.js';
 
 /**
  * Design systems of an organization: its admins define them, each team picks
@@ -48,38 +34,9 @@ export interface ResolvedDesign {
 
 /** Tokens as a person sent them, checked: every problem is named, with what would be right. */
 export function parseTokens(input: unknown): DesignTokens {
-  if (!input || typeof input !== 'object' || Array.isArray(input)) throw new UserError('Send the design as an object of tokens.', 'invalid', 'design.invalid');
-  const v = input as Record<string, unknown>;
-  const accent = hexColor(v['accent']);
-  if (!accent) throw new UserError('The accent must be a color like #047857.', 'invalid', 'design.accent');
-  const problem = accentProblem(accent);
-  if (problem) {
-    throw new UserError(
-      `The accent ${accent} is too light to read as text on the page (${problem.contrast}:1; it needs 4.5:1). Pick a darker shade.`,
-      'invalid',
-      'design.accent_contrast',
-      { p1: accent, p2: problem.contrast },
-    );
-  }
-  const raw = Array.isArray(v['palette']) ? v['palette'] : [];
-  const palette = raw.map(hexColor);
-  if (raw.length < MIN_PALETTE || raw.length > MAX_PALETTE || palette.some((c) => c === null)) {
-    throw new UserError(`The chart palette needs ${MIN_PALETTE} to ${MAX_PALETTE} colors like #257de0.`, 'invalid', 'design.palette', { p1: MIN_PALETTE, p2: MAX_PALETTE });
-  }
-  if (new Set(palette).size !== palette.length) throw new UserError('Each color of the chart palette must be different.', 'invalid', 'design.palette_repeated');
-  const pick = <T extends string | number>(name: string, list: readonly T[]): T => {
-    if (!list.includes(v[name] as T)) throw new UserError(`"${name}" must be one of: ${list.join(', ')}.`, 'invalid', 'design.token', { p1: name, p2: list.join(', ') });
-    return v[name] as T;
-  };
-  return {
-    accent,
-    palette: palette as string[],
-    font: pick('font', DESIGN_FONTS),
-    display: pick('display', DESIGN_DISPLAYS),
-    radius: pick('radius', DESIGN_RADII),
-    cards: pick('cards', DESIGN_CARDS),
-    tables: pick('tables', DESIGN_TABLES),
-  };
+  const read = readTokens(input);
+  if ('problem' in read) throw new UserError(read.problem.message, 'invalid', read.problem.code, read.problem.params);
+  return read.tokens;
 }
 
 function checkName(name: unknown): string {

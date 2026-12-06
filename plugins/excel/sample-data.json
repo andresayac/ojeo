@@ -1,0 +1,15 @@
+{
+  "sales": {
+    "columns": [
+      { "name": "day", "type": "Date" },
+      { "name": "region", "type": "String" },
+      { "name": "orders", "type": "UInt32" },
+      { "name": "revenue", "type": "Decimal(18, 2)" }
+    ],
+    "rows": [
+      ["2026-12-01", "North", 31, "1250.40"],
+      ["2026-12-01", "South", 26, "980.00"],
+      ["2026-12-02", "North", 35, "1402.75"]
+    ]
+  }
+}

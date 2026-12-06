@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { Bell, Mail, TriangleAlert } from 'lucide-react';
-import { api, errorText, isApiError, type DashboardSchedules, type Frequency, type Schedule, type ScheduleInput } from '../../api';
+import { api, errorText, installationExtras, isApiError, type DashboardSchedules, type Frequency, type Schedule, type ScheduleInput } from '../../api';
 import { currentLanguage, relativeTime, t, type MessageKey } from '../../i18n';
 import { confirmAction, ErrorText, Icon, Notice } from '../../ui';
 import { AlertFields, checkText, conditionOf, conditionText, draftOf, type AlertKind } from './AlertFields';
@@ -34,8 +34,10 @@ export function nextText(iso: string, timeZone: string): string {
   return new Intl.DateTimeFormat(currentLanguage(), { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', timeZone }).format(new Date(iso));
 }
 
-/** What goes with a delivery's email: the dashboard as PDF, its data as CSV. */
-function attachedText(s: Pick<Schedule, 'attach_pdf' | 'attach_csv'>): string {
+/** What goes with a delivery's email: the dashboard as PDF, its data as CSV (or in a plugin's format). */
+function attachedText(s: Pick<Schedule, 'attach_pdf' | 'attach_csv' | 'data_format'>): string {
+  const format = s.data_format && s.data_format !== 'csv' ? (installationExtras().formats.find((f) => f.id === s.data_format)?.title ?? s.data_format) : null;
+  if (format && s.attach_csv) return t(s.attach_pdf ? 'schedule.withPdfData' : 'schedule.withData', { format });
   if (s.attach_pdf && s.attach_csv) return t('schedule.withPdfCsv');
   if (s.attach_pdf) return t('schedule.withPdf');
   return s.attach_csv ? t('schedule.withCsv') : '';
@@ -312,6 +314,9 @@ function ScheduleForm(props: {
   // Shown where the organization approves domains, or to take out addresses a delivery still has.
   const outsideField = page.outside_domains.length > 0 || (schedule?.outside.length ?? 0) > 0;
   const [csv, setCsv] = useState(schedule?.attach_csv ?? false);
+  // The data in CSV, or a format a plugin adds (Excel).
+  const formats = installationExtras().formats;
+  const [dataFormat, setDataFormat] = useState(schedule?.data_format ?? 'csv');
   const [pdf, setPdf] = useState(schedule?.attach_pdf ?? false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -349,6 +354,7 @@ function ScheduleForm(props: {
         filters,
         recipients: [...recipients, ...guests],
         attach_csv: csv,
+        ...(formats.length || dataFormat !== 'csv' ? { data_format: dataFormat } : {}),
         attach_pdf: pdf,
         condition,
       });
@@ -480,10 +486,27 @@ function ScheduleForm(props: {
         </label>
         <span className="muted small hint">{page.pdf ? t('schedule.form.pdfHint') : t('schedule.form.pdfOff')}</span>
       </div>
-      <label className="check">
-        <input type="checkbox" checked={csv} onChange={(e) => setCsv(e.target.checked)} />
-        {t('schedule.form.csv')}
-      </label>
+      {formats.length ? (
+        <div className="row">
+          <label className="check">
+            <input type="checkbox" checked={csv} onChange={(e) => setCsv(e.target.checked)} />
+            {t('schedule.form.data')}
+          </label>
+          <select value={dataFormat} disabled={!csv} onChange={(e) => setDataFormat(e.target.value)} aria-label={t('schedule.form.dataFormat')}>
+            <option value="csv">CSV</option>
+            {formats.map((f) => (
+              <option key={f.id} value={f.id}>
+                {f.title}
+              </option>
+            ))}
+          </select>
+        </div>
+      ) : (
+        <label className="check">
+          <input type="checkbox" checked={csv} onChange={(e) => setCsv(e.target.checked)} />
+          {t('schedule.form.csv')}
+        </label>
+      )}
       <ErrorText small>{error}</ErrorText>
       <div className="row end">
         <button type="button" className="btn" onClick={props.onCancel} disabled={busy}>

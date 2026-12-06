@@ -5,6 +5,7 @@ import type { Db } from '../db.js';
 import { resolveDesign, type ResolvedDesign } from '../design-systems.js';
 import { UserError } from '../errors.js';
 import type { ComponentSpec, PluginRegistry } from '../plugins.js';
+import type { ServerPlugins } from '../server-plugins.js';
 import { TeamComponents, type DrawMode } from '../team-components.js';
 import { PLATFORM_SYSTEM } from '../shared/design.js';
 import { DATE_PRESETS, DATE_RANGE_FIELDS, isIsoDate, resolveDateRange, todayIn, type DatePreset, type DateRange } from '../shared/template.js';
@@ -117,6 +118,8 @@ async function pinBases(db: Db, dashboardId: string, version: number) {
 
 export interface PlatformServices extends Services {
   plugins: PluginRegistry;
+  /** Plugin code that runs in the server: its formats to download data in. */
+  serverPlugins?: ServerPlugins | undefined;
   timeZone: string;
 }
 

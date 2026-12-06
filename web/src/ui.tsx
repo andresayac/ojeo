@@ -11,7 +11,7 @@ import {
   type RefObject,
 } from 'react';
 import { CircleCheck, Info, TriangleAlert, type LucideIcon } from 'lucide-react';
-import { errorText, type Delivery } from './api';
+import { errorText, type DataFormat, type Delivery } from './api';
 import { currentLanguage, LANGUAGES, pickLanguage, t, type Language } from './i18n';
 
 /** Small pieces shared by several pages. */
@@ -199,7 +199,10 @@ interface Question {
   confirm?: string | undefined;
   /** The action destroys something: its button is in the signal colour. */
   danger?: boolean | undefined;
-  answer: (yes: boolean) => void;
+  /** Several ways to go ahead, one button each (CSV, Excel…), instead of one. */
+  choices?: { id: string; label: string }[] | undefined;
+  /** The choice made ('yes' when there is one way), or null when the person goes back. */
+  answer: (choice: string | null) => void;
 }
 
 let askHost: ((q: Question) => void) | null = null;
@@ -208,7 +211,25 @@ let askHost: ((q: Question) => void) | null = null;
 export function confirmAction(message: string, options: { confirm?: string; danger?: boolean } = {}): Promise<boolean> {
   const host = askHost;
   if (!host) return Promise.resolve(window.confirm(message));
-  return new Promise((answer) => host({ message, confirm: options.confirm, danger: options.danger, answer }));
+  return new Promise((answer) => host({ message, confirm: options.confirm, danger: options.danger, answer: (choice) => answer(choice === 'yes') }));
+}
+
+/** Asks the person to choose one way to go ahead; its id, or null when they go back. Without the dialog on the page, the first. */
+export function chooseAction(message: string, choices: { id: string; label: string }[]): Promise<string | null> {
+  const host = askHost;
+  if (!host) return Promise.resolve(choices[0]?.id ?? null);
+  return new Promise((answer) => host({ message, choices, answer }));
+}
+
+/**
+ * The format to download data in: CSV, or one a plugin adds (Excel), asked
+ * only when there is more than CSV. Null when the person goes back.
+ */
+export async function chooseDataFormat(formats: readonly DataFormat[], name: string): Promise<{ id: string; extension: string } | null> {
+  if (!formats.length) return { id: 'csv', extension: 'csv' };
+  const id = await chooseAction(t('download.as', { name }), [{ id: 'csv', label: 'CSV' }, ...formats.map((f) => ({ id: f.id, label: f.title }))]);
+  if (!id) return null;
+  return id === 'csv' ? { id, extension: 'csv' } : { id, extension: formats.find((f) => f.id === id)?.extension ?? id };
 }
 
 /** Where confirmAction asks: once, at the root of the app. */
@@ -220,7 +241,7 @@ export function ConfirmHost() {
     askHost = (q) =>
       setQuestion((now) => {
         // A question still open counts as answered no: only one is asked at a time.
-        now?.answer(false);
+        now?.answer(null);
         return q;
       });
     return () => {
@@ -228,8 +249,8 @@ export function ConfirmHost() {
     };
   }, []);
   useDialogFocus(box, question !== null);
-  const answer = (yes: boolean) => {
-    question?.answer(yes);
+  const answer = (choice: string | null) => {
+    question?.answer(choice);
     setQuestion(null);
   };
   useEffect(() => {
@@ -237,7 +258,7 @@ export function ConfirmHost() {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
       e.stopPropagation();
-      question.answer(false);
+      question.answer(null);
       setQuestion(null);
     };
     document.addEventListener('keydown', onKey, true);
@@ -245,18 +266,26 @@ export function ConfirmHost() {
   }, [question]);
   if (!question) return null;
   return (
-    <div className="modal-backdrop confirm-backdrop" onMouseDown={(e) => e.target === e.currentTarget && answer(false)}>
+    <div className="modal-backdrop confirm-backdrop" onMouseDown={(e) => e.target === e.currentTarget && answer(null)}>
       <div className="modal confirm-dialog" role="alertdialog" aria-modal="true" aria-describedby={id} ref={box}>
         <p id={id} className="confirm-text">
           {question.message}
         </p>
         <div className="row end">
-          <button type="button" className="btn" onClick={() => answer(false)} data-autofocus>
+          <button type="button" className="btn" onClick={() => answer(null)} data-autofocus>
             {t('common.cancel')}
           </button>
-          <button type="button" className={`btn ${question.danger ? 'btn-danger' : 'btn-primary'}`} onClick={() => answer(true)}>
-            {question.confirm ?? t('common.confirm')}
-          </button>
+          {question.choices ? (
+            question.choices.map((c, i) => (
+              <button key={c.id} type="button" className={`btn ${i === 0 ? 'btn-primary' : ''}`} onClick={() => answer(c.id)}>
+                {c.label}
+              </button>
+            ))
+          ) : (
+            <button type="button" className={`btn ${question.danger ? 'btn-danger' : 'btn-primary'}`} onClick={() => answer('yes')}>
+              {question.confirm ?? t('common.confirm')}
+            </button>
+          )}
         </div>
       </div>
     </div>

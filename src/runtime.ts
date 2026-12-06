@@ -10,6 +10,7 @@ import { createPostgresConnector } from './connectors/postgres.js';
 import { ConnectorPool } from './connectors/pool.js';
 import { QuerySlots } from './connectors/slots.js';
 import { PluginRegistry } from './plugins.js';
+import { ServerPlugins } from './server-plugins.js';
 import { SharedResults, type ResultCache } from './results.js';
 
 /**
@@ -44,6 +45,8 @@ export interface Runtime {
   /** Files the teams imported, one DuckDB database per team. */
   files: FileStore;
   plugins: PluginRegistry;
+  /** The server code of the plugins SERVER_PLUGINS allows: connectors and formats. */
+  serverPlugins: ServerPlugins;
   sharing: Sharing;
   /** Dashboard results shared through the database; absent: kept in this process. */
   results?: ResultCache | undefined;
@@ -93,18 +96,27 @@ export async function openRuntime(config: Config, options: { sharing?: Sharing }
   const files = new FileStore(join(config.dataDir, 'files'));
   const sharing = options.sharing ?? defaultSharing(db);
   const { results, slots } = sharedState(db, sharing);
+  const plugins = PluginRegistry.load(config.pluginsDir);
+  const serverPlugins = (await ServerPlugins.load(plugins, config.serverPlugins)).register();
   const pool = new ConnectorPool(
-    { clickhouse: createClickHouseConnector, postgres: createPostgresConnector, mysql: createMysqlConnector, files: (settings) => fileConnector(files, settings) },
+    {
+      // The platform's own kinds win over a plugin's of the same name (the registry refuses those anyway).
+      ...serverPlugins.factories(),
+      clickhouse: createClickHouseConnector,
+      postgres: createPostgresConnector,
+      mysql: createMysqlConnector,
+      files: (settings) => fileConnector(files, settings),
+    },
     box,
     { slots },
   );
-  const plugins = PluginRegistry.load(config.pluginsDir);
   return {
     config,
     db,
     box,
     pool,
     plugins,
+    serverPlugins,
     files,
     sharing,
     results,

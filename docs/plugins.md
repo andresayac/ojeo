@@ -1,27 +1,128 @@
-# Plugins and components
+# Plugins
 
-Components draw what a dashboard shows: charts, tables, figures. They come from plugins (folders the platform loads at start, enabled per team) and from a team's own components (written by the assistant and approved by a team lead). Both follow the same contract, version 1.
+A plugin adds to the platform without changing its code. It can add four things:
+
+- **Components** that draw what a dashboard shows: charts, tables, figures. They run in the dashboard's isolated frame. Team leads turn a plugin's components on for their team.
+- **Themes**: design tokens (accent, chart colors, type, corners, cards, tables). An organization admin adds one to the organization's design systems, as a copy to change.
+- **Connectors** to kinds of database the platform does not have.
+- **Download formats** for data, besides CSV.
+
+Connectors and formats are code that runs in the server, with the server's own rights. So that code is loaded only for the plugins whoever runs the server names in `SERVER_PLUGINS` (unset: the ones that ship with the platform, `excel` and `sqlite`). Themes are data, and components run sandboxed.
+
+Components also come from a team's own components (written by the assistant and approved by a team lead). Everything follows the same contract, version 1.
 
 ## A plugin
 
-A folder in the plugins folder (`PLUGINS_DIR`, `plugins` by default) named as the plugin:
+A folder in the plugins folder (`PLUGINS_DIR`, `plugins` by default), named as the plugin:
 
-- `plugin.json`: the manifest. `name` (the folder's), `version`, `title`, `description`, `entry` (the code file), `platform` (the contract version it was written for; 1 when left out) and `components` (each described below). A plugin written for a newer contract than the server knows is not loaded, and the log says why.
+- `plugin.json`: the manifest. Its fields:
+  - `name` (the folder's), `version`, `title`, `description`;
+  - `platform`: the contract version it was written for (1 when left out);
+  - any of `components`, `themes`, `connectors` and `formats`, at least one;
+  - `entry`: the browser script that draws the components;
+  - `server`: the server module with the connectors and formats.
+
+  A plugin written for a newer contract than the server knows is not loaded, and the log says why. So is one that reuses a component tag, connector kind, address scheme or format of a plugin loaded before it, or of the platform.
 - the entry file: plain JavaScript run inside the dashboard's isolated frame.
-- `sample-data.json` (for the kit): data sources by name, `{ "columns": [{ "name", "type" }], "rows": [[…]] }`, to draw the examples with.
+- the server module: an ES module. Keep it in a folder of its own (`server/`): the platform never sends that folder to browsers.
+- `sample-data.json` (for the kit): data sources by name, `{ "columns": [{ "name", "type" }], "rows": [[…]] }`, to draw the examples and try the formats with.
 
-The built-in `core` plugin is enabled for every team; team leads enable the others in their team's settings. Tags starting with `pt-x-` are for teams' own components: plugins cannot use them.
+The built-in `core` plugin is enabled for every team; team leads enable the others' components in their team's settings. Themes, connectors and formats are there for every team. Tags starting with `pt-x-` are for teams' own components: plugins cannot use them.
+
+## Themes
+
+`themes`: a list of `{ id, name, description?, tokens }`. The tokens are a design system's:
+
+- `accent`: `#rrggbb`, at least 4.5:1 on the page;
+- `palette`: 3 to 8 different chart colors;
+- `font`: `geist`, `system`, `serif` or `mono`;
+- `display`: `space-grotesk`, `body` or `serif`;
+- `radius`: 4, 6, 8 or 12;
+- `cards`: `border`, `shadow` or `flat`;
+- `tables`: `lines` or `stripes`.
+
+A theme whose tokens do not pass keeps the plugin from loading, and the log says why. Organization admins see the themes under **Design systems › Themes from plugins**. **Add** opens the editor with the theme, to save it as one of the organization's.
+
+## Connectors
+
+`connectors`: a list of kinds of database. Each one has:
+
+- `kind`: lowercase letters and digits;
+- `title`, `description`;
+- `schemes`: the address schemes that pick it, such as `sqlite` for `sqlite:sales.db`;
+- `example`: an address, as the connection form shows it;
+- `sql`: `clickhouse`, `duckdb`, `postgres` or `mysql`. This is whose read-only checks, quoting and `{name:Type}` reading its SQL follows;
+- `placeholder`: `?`, `$1` or `:name`, how its driver takes values;
+- `notes`: for whoever writes its SQL (the assistant): how it differs from that dialect;
+- `credentials`: `false` when it has no user or password, such as a file.
+
+The server module exports `connectors`, by kind:
+
+```js
+export const connectors = {
+  sqlite: {
+    connect(settings, password) {
+      // settings: { url, username, databases, defaultDatabase, timeoutMs, maxRows }
+      return {
+        databases() {},                                          // ['main']: what the credential can read
+        tables(databases) {},                                    // [{ database, name, rows?, comment?, engine? }]
+        columns(database, table) {},                             // [{ name, type, comment? }]
+        query(sql, values, { maxRows, timeoutMs, signal }) {},   // { columns: [{ name, type }], rows: [[…]] }
+        close() {},
+      };
+    },
+  },
+};
+```
+
+Each of them may return a promise. The platform keeps the rest:
+
+- the SQL has passed the read-only checks of the dialect in `sql` (one statement that only reads, tables of the team's databases);
+- its `{name:Type}` placeholders are written as the connector's `placeholder`, with the values in `values`. A list (`Array(…)`) is one value per item; an empty one is NULL;
+- the answer is held to the connection's limits: queries at once, its time limit (past it the query is refused and `signal` aborts), rows and bytes (the rest is cut and marked);
+- values become what the rest of the platform keeps: big integers as numbers when exact, dates as text, binary as hex;
+- an error becomes a message in its own words, the plugin's title first. Write messages that say what to do.
+
+Name column types in words the dashboards read, so numbers and dates are told apart:
+
+- numbers: `INTEGER`, `BIGINT`, `REAL`, `DOUBLE`, `NUMERIC`, `Int64`, `Float64`;
+- dates: `DATE`;
+- times: `TIMESTAMP`, `DateTime`.
+
+Code that blocks (a synchronous driver) stops the whole server while it runs. Run it elsewhere, so a query past its time limit can be stopped. The `sqlite` plugin runs each query in a process of its own, and ends it at its limit.
+
+## Download formats
+
+`formats`: a list of `{ id, title, extension, contentType }`. The server module exports `formats`, by id:
+
+```js
+export const formats = {
+  xlsx: {
+    write({ title, columns, rows, locale }) {
+      // columns: [{ name, type }]; rows: [[…]] in the columns' order
+      return bytes; // a Uint8Array or a string
+    },
+  },
+};
+```
+
+A format appears next to CSV:
+
+- where a page downloads a data source (it asks which format when there is more than CSV), in a detail list and on a share link;
+- in a scheduled delivery, as the format of the attached data. A delivery whose format is gone sends CSV.
+
+Writing one file has 30 seconds. Data is as people may read it: never put anything in a file that runs when it is opened (a formula, a macro).
 
 ## The kit
 
 From the platform's folder, built (`pnpm build`):
 
 - `npm run cli -- plugin new <name> [--dir <folder>]`: a new plugin with one working component, sample data and a README, to start from.
-- `npm run cli -- plugin check <folder> [--pictures <folder>] [--browser <path>]`: reads it as the server will (manifest, contract version, code that compiles, tags no other plugin has) and draws every component's example with the sample data, light and dark, in a headless Chromium; it lists what is wrong and exits with an error when something is. `--pictures` keeps the drawings.
+- `npm run cli -- plugin check <folder> [--pictures <folder>] [--browser <path>]`: reads it as the server will (manifest, contract version, code that compiles, tags no other plugin has, themes' colors), loads its server module and writes a file in each format with the sample data, and draws every component's example with the sample data, light and dark, in a headless Chromium; it lists what is wrong and exits with an error when something is. `--pictures` keeps the drawings and the files.
 - `npm run cli -- plugin preview <folder> [--port <n>]`: a page (http://127.0.0.1:4180 by default) that draws each example in the real frame, wide and narrow, light or dark, and draws it again on every save.
 - `npm run cli -- plugin guide`: the contract, as below.
 
-None of them needs the platform's database. `check` and `preview` need a browser: Playwright's Chromium (`npx playwright install chromium`) or `--browser`.
+None of them needs the platform's database. `check` (for components) and `preview` need a browser: Playwright's Chromium (`npx playwright install chromium`) or `--browser`.
 
 ## A team's own components
 
