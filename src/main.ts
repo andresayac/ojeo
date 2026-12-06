@@ -8,6 +8,7 @@ import { ensureInstallationAdmin } from './bootstrap.js';
 import { startHousekeeping } from './housekeeping.js';
 import { startSchedules } from './schedules/service.js';
 import { startInvestigations } from './investigations/service.js';
+import { startExtracts } from './extracts.js';
 import { releaseProcessTurns } from './turns.js';
 
 loadDotEnv();
@@ -90,6 +91,8 @@ const sweep = startHousekeeping(runtime.db);
 const deliveries = mailer ? startSchedules(services, mailer, pdf) : undefined;
 // Scheduled investigations whose time came are asked, checked every minute.
 const investigations = mailer ? startInvestigations(services, mailer) : undefined;
+// Scheduled extracts whose time came save their dataset's rows, checked every minute.
+const extracts = startExtracts(services);
 
 let stopping = false;
 async function shutdown() {
@@ -98,6 +101,7 @@ async function shutdown() {
   clearInterval(sweep);
   if (deliveries) clearInterval(deliveries);
   if (investigations) clearInterval(investigations);
+  clearInterval(extracts);
   // Whatever happens below, the process ends within 20 seconds.
   setTimeout(() => {
     console.error('Shutdown took too long; stopping now.');

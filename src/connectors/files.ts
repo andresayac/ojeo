@@ -257,7 +257,7 @@ async function runRead(conn: DuckDBConnection, sql: string, options: QueryOption
 }
 
 /** A value as the appender takes it: DuckDB casts the text to the column's type. Lists and objects go as JSON text. */
-function asText(value: unknown): string {
+export function asText(value: unknown): string {
   if (typeof value === 'string') return value;
   if (typeof value === 'number' || typeof value === 'bigint' || typeof value === 'boolean') return String(value);
   return JSON.stringify(value);

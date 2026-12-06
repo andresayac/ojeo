@@ -82,6 +82,8 @@ import { clearTwoFactor } from '../two-factor.js';
 import { retentionOf, setRetention } from '../retention.js';
 import { clearAreaAccess, setAreaAccess } from '../connection-access.js';
 import { classifyTool, classifyTools, createApp, deleteApp, listApps, refreshApp, toolsWaiting, updateApp } from '../apps/apps.js';
+import { createExtract, deleteExtract, listExtracts, runExtract, updateExtract } from '../extracts.js';
+import { principalFor } from '../auth.js';
 
 /**
  * Administration API. Installation admins manage organizations and people,
@@ -1337,6 +1339,61 @@ export function adminRoutes(app: ApiApp, services: PlatformServices, options: Ad
         max_per_day: int(b['max_per_day'], 'Calls per day', 1, 100_000),
       });
       return c.json({ ok: true, ...result });
+    }),
+  );
+
+  // ---------------------------------------------------------------- extracts
+
+  // A dataset saved on a schedule into a table of imported files: a history, or a copy of a slow source.
+  const filesOf = () => {
+    if (!services.files) throw new UserError('This installation has no imported files.', 'invalid', 'import.unavailable');
+    return services.files;
+  };
+  app.get(
+    '/api/admin/teams/:org/:team/extracts',
+    guarded(async (c, s) => c.json({ extracts: await listExtracts(db, (await managedTeam(c, s.userId)).id) })),
+  );
+
+  app.post(
+    '/api/admin/teams/:org/:team/extracts',
+    guarded(async (c, s) => {
+      const team = await managedTeam(c, s.userId);
+      filesOf();
+      const who = await principalFor(db, s.userId, team.id);
+      if (!who) throw new UserError('Join the team to set an extract: it runs as you may read its dataset.', 'invalid', 'extract.not_member');
+      const b = await body(c);
+      return c.json({ extract: await createExtract(db, who, { dataset: b['dataset'], table: b['table'], mode: b['mode'], every_minutes: b['every_minutes'], keep_days: b['keep_days'] }) });
+    }),
+  );
+
+  app.patch(
+    '/api/admin/teams/:org/:team/extracts/:id',
+    guarded(async (c, s) => {
+      const team = await managedTeam(c, s.userId);
+      const b = await body(c);
+      return c.json({ extract: await updateExtract(db, team.id, c.req.param('id') ?? '', { every_minutes: b['every_minutes'], keep_days: b['keep_days'], paused: b['paused'] }) });
+    }),
+  );
+
+  app.delete(
+    '/api/admin/teams/:org/:team/extracts/:id',
+    guarded(async (c, s) => {
+      const team = await managedTeam(c, s.userId);
+      await deleteExtract(db, filesOf(), team.id, c.req.param('id') ?? '', c.req.query('table') === 'drop');
+      return c.json({ ok: true });
+    }),
+  );
+
+  app.post(
+    '/api/admin/teams/:org/:team/extracts/:id/run',
+    guarded(async (c, s) => {
+      const team = await managedTeam(c, s.userId);
+      const id = c.req.param('id') ?? '';
+      // Run now, and the next run a whole interval from now: the schedule does not run it again at once.
+      if (/^[0-9a-f-]{36}$/i.test(id)) {
+        await db.query("UPDATE dataset_extracts SET next_run_at = now() + make_interval(mins => every_minutes) WHERE team_id = $1 AND id = $2", [team.id, id]);
+      }
+      return c.json({ extract: await runExtract({ ...services, files: filesOf() }, id, team.id) });
     }),
   );
 

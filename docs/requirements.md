@@ -104,7 +104,7 @@ Connections:
 | FUE-9 | MySQL/MariaDB and PostgreSQL connectors. | Later | Done. The address says the kind (postgres://, mysql://); read-only transactions with time limits, read-only checks in each dialect, and the PostgreSQL plan checked against the team's schemas |
 | FUE-11 | Tunnel or agent for databases on another network. | Later | Not started |
 | FUE-12 | Finer split: by table or by rows. | Later | Done. A team lead gives an area of the team, on a connection, a database user of its own (tried before it is saved) or no access (**Access by area**). Its members' queries, everywhere they run, use that user, so the database's privileges and row policies decide the tables and rows they read; the platform never rewrites a query. Cached results are kept per user, no access wins over another area, and two areas with users of their own are refused rather than one chosen. Guide with ClickHouse and PostgreSQL examples: [row-access.md](row-access.md) |
-| FUE-13 | More connectors and scheduled extracts. | Later | Not started |
+| FUE-13 | More connectors and scheduled extracts. | Later | Partial: scheduled extracts done (a dataset saved on a schedule into a table of imported files, as a history with the time of each run or as a copy). More connectors are not |
 
 Datasets (the named, reusable queries behind every figure):
 

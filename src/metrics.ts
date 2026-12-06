@@ -100,6 +100,7 @@ export const metrics = {
   aiCost: new Counter('platform_ai_cost_usd_total', 'What the AI provider was paid, in US dollars, as the platform counts it.'),
   emails: new Counter('platform_emails_total', 'Emails handed to the mail server, by outcome.'),
   appCalls: new Counter('platform_app_calls_total', "Calls of the assistant to tools of the teams' applications (MCP), by outcome."),
+  extracts: new Counter('platform_extracts_total', 'Scheduled extracts run (a dataset saved into a table of imported files), by outcome.'),
   housekeeping: new Counter('platform_housekeeping_deleted_total', 'Rows the hourly housekeeping deleted, by table.'),
 };
 

@@ -1023,6 +1023,32 @@ export interface TeamDataset {
   base_of: string[];
 }
 
+/** append: each run's rows added with its time (a history); replace: the table is the last run (a copy). */
+export type ExtractMode = 'append' | 'replace';
+
+/** A dataset saved on a schedule into a table of imported files. */
+export interface DatasetExtract {
+  id: string;
+  dataset: string;
+  table: string;
+  mode: ExtractMode;
+  every_minutes: number;
+  /** Days an appended extract keeps; null for a copy. */
+  keep_days: number | null;
+  /** Whose reading of the dataset it saves. */
+  created_by: string | null;
+  next_run_at: string | null;
+  last_run_at: string | null;
+  last_status: 'ok' | 'failed' | null;
+  last_error: string | null;
+  last_rows: number | null;
+  paused: boolean;
+}
+
+/** How often an extract can run, in minutes, and how many days an appended one keeps. */
+export const EXTRACT_EVERY = [15, 30, 60, 360, 1440] as const;
+export const EXTRACT_KEEP = [7, 30, 90, 365] as const;
+
 /** The lengths a lead can choose to keep a dataset's results for, in seconds. */
 export const CACHE_CHOICES = [0, 10, 30, 60, 300, 900, 3600, 21600, 86400] as const;
 
@@ -1488,6 +1514,15 @@ export const admin = {
     request<{ ok: true }>(enabled ? 'PUT' : 'DELETE', `${teamPath(team)}/plugins/${enc(plugin)}`),
   dataset: (team: string, name: string) => request<TeamDatasetDetail>('GET', `${teamPath(team)}/datasets/${enc(name)}`),
   datasetRuns: (team: string, name: string) => request<DatasetRuns>('GET', `${teamPath(team)}/datasets/${enc(name)}/runs`),
+  /** Datasets saved on a schedule into tables of imported files. */
+  extracts: (team: string) => request<{ extracts: DatasetExtract[] }>('GET', `${teamPath(team)}/extracts`),
+  createExtract: (team: string, input: { dataset: string; table: string; mode: ExtractMode; every_minutes: number; keep_days?: number }) =>
+    request<{ extract: DatasetExtract }>('POST', `${teamPath(team)}/extracts`, input),
+  updateExtract: (team: string, id: string, input: { every_minutes?: number; keep_days?: number; paused?: boolean }) =>
+    request<{ extract: DatasetExtract }>('PATCH', `${teamPath(team)}/extracts/${enc(id)}`, input),
+  deleteExtract: (team: string, id: string) => request<{ ok: true }>('DELETE', `${teamPath(team)}/extracts/${enc(id)}`),
+  /** Runs it now; its next run is a whole interval later. */
+  runExtract: (team: string, id: string) => request<{ extract: DatasetExtract }>('POST', `${teamPath(team)}/extracts/${enc(id)}/run`, {}),
   certifyDataset: (team: string, name: string, on: boolean) =>
     request<{ ok: true }>(on ? 'PUT' : 'DELETE', `${teamPath(team)}/datasets/${enc(name)}/certified`),
   /** How long dashboards are served a dataset's results before its query runs again; null is the default. */

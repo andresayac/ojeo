@@ -91,6 +91,8 @@ SELECT name, plan, mrr
 
 **Live.** A dataset that reads an application keeps its results 30 seconds unless a lead chooses another time (**Administration › Datasets**, now also 10 and 30 seconds). A dashboard whose data is kept a minute or less reads it again by itself, every that many seconds (10 at least), while it is on screen: the bar above it says **Live** and when it was read. Many people looking at once share each read, and the same call reaches the application at most once every 10 seconds, whatever asks for it. The limits per question and per day are the assistant's; a dataset's calls are bounded by this instead. They are in the log of calls, marked **Dashboard**.
 
+**History.** A live tool says how things are now, and forgets. To keep a record (a queue's state every 15 minutes, to see the day), schedule an extract of the dataset in **Administration › Datasets**: each run adds its rows to a table of imported files with its time.
+
 ## What is recorded
 
 - **Calls.** Every call is logged: when, the application and tool, what made it (the assistant, an action, a dashboard), for whom, from which conversation, how it went (answered, error, too slow, not answering, not run), how long it took and how much came back, and its arguments (except for sensitive tools). The latest 50 are listed on the **Applications** tab, with each tool's calls and failures in the last 24 hours. Calls are kept as long as the organization keeps its query log.

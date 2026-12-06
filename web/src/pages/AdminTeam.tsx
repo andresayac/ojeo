@@ -14,6 +14,7 @@ import { AuditLog } from './AdminAudit';
 import { AreaAccess } from './AreaAccess';
 import { OwnComponents } from './AdminComponents';
 import { Apps } from './AdminApps';
+import { Extracts } from './AdminExtracts';
 
 const ROLES: Role[] = ['lead', 'editor', 'viewer'];
 /** Offered while typing; any ISO 4217 code works. */
@@ -278,7 +279,12 @@ export function AdminTeam({ team, me, onChanged }: { team: string; me: Me; onCha
           {tab === 'members' && <Members team={team} data={data} me={me} reload={refresh} />}
           {tab === 'areas' && <Areas team={team} data={data} reload={reload} />}
           {tab === 'connections' && <Connections team={team} data={data} reload={reload} active={me.active_team === team} />}
-          {tab === 'datasets' && <Datasets team={team} data={data} reload={reload} />}
+          {tab === 'datasets' && (
+            <>
+              <Datasets team={team} data={data} reload={reload} />
+              <Extracts team={team} datasets={data.datasets.map((d) => d.name)} />
+            </>
+          )}
           {tab === 'apps' && <Apps team={team} reload={reload} />}
           {tab === 'plugins' && <Plugins team={team} data={data} reload={reload} />}
           {tab === 'components' && <OwnComponents team={team} data={data} reload={reload} />}
