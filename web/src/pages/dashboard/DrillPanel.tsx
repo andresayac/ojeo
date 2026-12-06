@@ -49,7 +49,9 @@ export function DrillPanel(props: {
   }, [onClose, active]);
 
   const number = new Intl.NumberFormat(props.locale, { maximumFractionDigits: 2 });
-  const cell = (v: unknown) => (v === null || v === undefined ? '' : typeof v === 'number' ? number.format(v) : String(v));
+  // The rows behind a figure are mostly ids (a lead, an order) and counts: whole numbers as written, never 845.992.
+  const cell = (v: unknown) =>
+    v === null || v === undefined ? '' : typeof v === 'number' ? (Number.isInteger(v) ? String(v) : number.format(v)) : String(v);
   // Columns empty in every row (e.g. order fields in a list of leads) are left out.
   const shown = rows ? rows.columns.map((_c, j) => j).filter((j) => rows.rows.some((r) => cell(r[j]) !== '')) : [];
   // The key of a shared page with a password goes in a header, never in the file's address.

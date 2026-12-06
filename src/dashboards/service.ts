@@ -27,6 +27,15 @@ function sameJson(a: unknown, b: unknown): boolean {
   return JSON.stringify(canon(a)) === JSON.stringify(canon(b));
 }
 
+/** A detail list's input for a list parameter: its values one per line, none when empty; numbers for float[]. */
+export function listInput(value: string, type: string): unknown[] {
+  const items = value
+    .split('\n')
+    .map((v) => v.trim())
+    .filter(Boolean);
+  return type === 'float[]' ? items.map((v) => (Number.isFinite(Number(v)) ? Number(v) : v)) : items;
+}
+
 /** PostgreSQL refused a row because one with the same key exists (SQLSTATE 23505). */
 function isUniqueViolation(err: unknown): boolean {
   return typeof err === 'object' && err !== null && (err as { code?: unknown }).code === '23505';
@@ -1429,7 +1438,14 @@ export class Dashboards {
       if (filled.has(key)) throw new UserError(`In this view, "${key}" of the detail list "${drillName}" is fixed.`, 'forbidden', 'share.token_input', { p1: drillName, p2: key });
     }
     const { filters } = await this.#filtersOf(dashboard.doc, pins, values, signal, false, fixed);
-    const params = { ...this.#bind(entry.params, filters), ...inputs };
+    // An input that fills a list parameter (Array(String)) holds its values one per line: what a page passes as an array.
+    const defs = (await this.#ws.datasetInfo()).get(entry.dataset)?.parameters ?? [];
+    const typed: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(inputs)) {
+      const def = defs.find((d) => d.name === key);
+      typed[key] = def?.type.endsWith('[]') ? listInput(value, def.type) : value;
+    }
+    const params = { ...this.#bind(entry.params, filters), ...typed };
     const result = await this.#ws.datasetRows(entry.dataset, params, signal, { limit: options.limit ?? DRILL_ROW_LIMIT, pin: pinOf(pins, entry.dataset), pins });
     return { label: entry.label ?? drillName, headers: entry.headers ?? {}, ...result };
   }

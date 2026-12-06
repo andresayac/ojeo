@@ -117,9 +117,10 @@ describe('validation of tabs, detail lists and comparisons', () => {
     const twice = good();
     twice.drill.leads.inputs = ['campaign_ref', 'figure', 'stage', 'from'];
     expect(errorsOf(twice).join('\n')).toMatch(/both bound in params and listed in inputs/);
+    // A list parameter is an input too: its values come one per line.
     const array = good();
-    array.drill.leads.inputs = ['brands'];
-    expect(errorsOf(array).join('\n')).toMatch(/inputs take one value each/);
+    array.drill.leads.inputs = ['campaign_ref', 'figure', 'stage', 'brands'];
+    expect(errorsOf(array)).toEqual([]);
   });
 
   it('checks the attributes that open detail lists', () => {
@@ -163,8 +164,13 @@ describe('detail lists and downloads at run time', () => {
     });
     await ws.saveDataset({
       name: 'lead_list',
-      sql: "SELECT campaign, count() AS sales FROM orders WHERE day >= {from:Date} AND ({campaign:String} = '' OR campaign = {campaign:String}) AND {figure:String} != 'x' GROUP BY campaign",
-      parameters: [date('from'), { name: 'campaign', type: 'string', default: '' }, { name: 'figure', type: 'string', default: '' }] as ParamDef[],
+      sql: "SELECT campaign, count() AS sales FROM orders WHERE day >= {from:Date} AND ({campaign:String} = '' OR campaign = {campaign:String}) AND {figure:String} != 'x' AND (empty({campaigns:Array(String)}) OR campaign IN {campaigns:Array(String)}) GROUP BY campaign",
+      parameters: [
+        date('from'),
+        { name: 'campaign', type: 'string', default: '' },
+        { name: 'figure', type: 'string', default: '' },
+        { name: 'campaigns', type: 'string[]', default: [] },
+      ] as ParamDef[],
     });
     boards = new Dashboards(world.services, ana);
     const saved = await boards.save({
@@ -181,7 +187,7 @@ describe('detail lists and downloads at run time', () => {
           first: { dataset: 'by_campaign', label: 'Sales by campaign', params: { from: period, to: '{{filters.period.to}}', prev_from: '{{filters.period.previous_from}}' } },
           second: { dataset: 'by_campaign', params: { from: '2026-01-01', to: '2026-01-31' } },
         },
-        drill: { leads: { dataset: 'lead_list', label: 'Leads', params: { from: period }, inputs: ['campaign', 'figure'] } },
+        drill: { leads: { dataset: 'lead_list', label: 'Leads', params: { from: period }, inputs: ['campaign', 'figure', 'campaigns'] } },
         html: `<section data-block="A" data-tab="one"><pt-table data="first" drill="leads" drill-row="campaign" drill-cells="sales:all"></pt-table></section>
 <section data-block="B" data-tab="two"><pt-kpi label="Sales" data="second" value="sales" aggregate="sum"></pt-kpi></section>`,
       },
@@ -207,10 +213,19 @@ describe('detail lists and downloads at run time', () => {
     world.calls.length = 0;
     const list = await boards.drill('report', 'draft', range, 'leads', { campaign: 'campaign_3', figure: 'all' });
     expect(list.label).toBe('Leads');
-    expect(world.calls.at(-1)?.options.params).toEqual({ from: '2026-11-01', campaign: 'campaign_3', figure: 'all' });
+    expect(world.calls.at(-1)?.options.params).toEqual({ from: '2026-11-01', campaign: 'campaign_3', figure: 'all', campaigns: [] });
     expect(world.calls.at(-1)?.options.maxRows).toBeLessThanOrEqual(1000);
     await expect(boards.drill('report', 'draft', range, 'leads', { from: '2020-01-01' })).rejects.toThrow(/cannot be filtered by "from"/);
     await expect(boards.drill('report', 'draft', range, 'orders', {})).rejects.toThrow(/no detail list "orders"/);
+  });
+
+  it('fills a list parameter from an input with one value per line', async () => {
+    world.calls.length = 0;
+    await boards.drill('report', 'draft', range, 'leads', { campaigns: 'campaign_1\n campaign_2 \n\n' });
+    expect(world.calls.at(-1)?.options.params).toMatchObject({ campaigns: ['campaign_1', 'campaign_2'] });
+    // Empty: the whole list, as the dataset's default says.
+    await boards.drill('report', 'draft', range, 'leads', { campaigns: '' });
+    expect(world.calls.at(-1)?.options.params).toMatchObject({ campaigns: [] });
   });
 
   it('serves detail lists and CSV downloads over the web API', async () => {

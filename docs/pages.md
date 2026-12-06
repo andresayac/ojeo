@@ -121,10 +121,38 @@ platform.onData(function (s) {
 
 platform.ready.then(function (s) { /* the first state */ });
 platform.state;                                // the last state, or null
-platform.drill('orders', { campaign: 'Spring' }); // opens a detail list the page declares
+platform.drill('orders', { campaign: 'Spring' }, 'Orders of Spring'); // opens a detail list the page declares
+platform.drill('orders', { brands: ['North', 'South'] }); // an array fills a list parameter (Array(String)) of its dataset
 platform.download('sales');                      // downloads a source as CSV
 ```
 
 `onData` returns a function that stops the calls. The frame grows with the
 page; a page as tall as its own frame plus something (`height: 100vh` and a
 margin) stops growing after a few steps instead of growing forever.
+
+## A page that had its data inside
+
+A report generated on a server often carries its data in the HTML (a JSON
+block the page reads once) and changes period by loading itself again with
+other dates. To publish it here:
+
+- Turn each query behind it into a dataset, with the dates as parameters
+  (`{from:Date}`, `{to:Date}`), and declare them as data sources bound to a
+  date filter. The filter above the page replaces the page's own date form:
+  hide that form.
+- Draw from `platform.onData` instead of the JSON block. The state arrives
+  again whenever the period changes, and the first one may say it is still
+  loading. So keep the page's markup as soon as its script starts
+  (`document.body.innerHTML`), before anything is drawn or dimmed; put it
+  back before each drawing, and remove the listeners the page added on
+  `document` and `window`. A page that keeps choices of its own (a brand
+  selected) can read them before drawing again and keep them.
+- Code that shaped the rows on the server moves into the page, unchanged but
+  for where it reads the rows from (`s.data.name.rows`).
+- A detail the page asked another address for becomes a detail list
+  (`drill`): `platform.drill(name, inputs, title)` opens it in the platform's
+  panel, which downloads it too. A choice of several values (some brands)
+  goes as an array, to a list parameter of its dataset.
+- Its own downloads (a CSV made in the page) keep working: the page may
+  download files.
+

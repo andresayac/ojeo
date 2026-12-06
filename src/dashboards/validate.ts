@@ -763,7 +763,7 @@ export function validateDashboard(input: unknown, ctx: ValidationContext): Valid
       const def = ds.parameters.find((p) => p.name === input);
       if (!def) c.error(where, `inputs: dataset "${entry.dataset}" has no parameter "${input}". Parameters: ${ds.parameters.map((p) => p.name).join(', ')}.`);
       else if (entry.params && Object.hasOwn(entry.params, input)) c.error(where, `"${input}" is both bound in params and listed in inputs; keep it in one place.`);
-      else if (def.type.endsWith('[]')) c.error(where, `inputs take one value each; "${input}" is ${def.type}.`);
+      // A list parameter takes its values one per line (a page's platform.drill sends an array that way).
       else if (def.default === undefined) c.error(where, `Input "${input}" needs a default in the dataset (e.g. ''), so clicks that do not set it still work.`);
     }
     c.drills.set(name, entry.inputs);

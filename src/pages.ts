@@ -587,7 +587,8 @@ export const PAGE_BRIDGE = `(function () {
     },
     drill: function (name, inputs, title) {
       var values = {};
-      Object.keys(inputs || {}).forEach(function (k) { var v = inputs[k]; if (v !== null && v !== undefined) values[k] = String(v); });
+      // A list (for a list parameter of the detail list's dataset) goes one value per line.
+      Object.keys(inputs || {}).forEach(function (k) { var v = inputs[k]; if (v !== null && v !== undefined) values[k] = Array.isArray(v) ? v.map(String).join('\\n') : String(v); });
       send({ type: 'drill', name: String(name), inputs: values, title: title ? String(title) : undefined });
     },
     download: function (source) { send({ type: 'download', source: String(source) }); }

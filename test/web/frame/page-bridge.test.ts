@@ -93,9 +93,10 @@ describe('the platform’s script in a page', () => {
   });
 
   it('asks the app to open a detail list or download a source, with plain values', () => {
-    platform().drill('leads', { campaign: 'Spring', n: 3, none: null }, 'Leads of Spring');
+    platform().drill('leads', { campaign: 'Spring', n: 3, none: null, brands: ['North', 'South'] }, 'Leads of Spring');
     platform().download('sales');
-    expect(sent('drill')).toEqual([{ type: 'drill', name: 'leads', inputs: { campaign: 'Spring', n: '3' }, title: 'Leads of Spring' }]);
+    // A list goes one value per line: it fills a list parameter of the detail list's dataset.
+    expect(sent('drill')).toEqual([{ type: 'drill', name: 'leads', inputs: { campaign: 'Spring', n: '3', brands: 'North\nSouth' }, title: 'Leads of Spring' }]);
     expect(sent('download')).toEqual([{ type: 'download', source: 'sales' }]);
   });
 });
